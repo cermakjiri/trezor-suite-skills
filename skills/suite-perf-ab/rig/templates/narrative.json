@@ -6,6 +6,15 @@
   { "label": "<metric, size, CPU rate>", "big": "−42%", "from": "1.20 s → 0.70 s", "why": "<mechanism in one sentence; session separation and p>", "tone": "better" }
  ],
  "findings": ["<html allowed: what moved, why (attribution), what did not move>"],
+ "inputSizes": {
+  "n": "<html allowed: what one unit of size is and where the code runs, e.g. the distinct hours in one <code>updateTxsFiatRatesThunk</code> call, reduced on the UI thread inside the dispatch>",
+  "rows": [
+   { "case": "<the usual case, named as the situation: a page of transactions arrives>", "n": "25", "source": "<what fixes it: a page-size constant, a call site, a limit; how often it happens>", "measured": "<the pass or size that stands for it>", "effect": "<before → after at this size, or: within noise>" },
+   { "case": "<a large but real case: a long-used account after a fiat currency change>", "n": "2,000", "source": "<what makes n this large and who triggers it>", "measured": "<pass or size>", "effect": "<before → after>" },
+   { "case": "<the extreme: a limit, or the largest value the code allows>", "n": "<value>", "source": "<the limit and where it is set>", "effect": "<measured, modelled (say so) or not measured>" }
+  ],
+  "growth": "<html allowed: how n changes and what follows: what makes it grow (history, accounts, tokens, time), per user or per call, from which size the change is noticeable (a frame is 16 ms, a long task 50 ms), and what is left after the change>"
+ },
  "caveats": ["<anything a reviewer must know beyond the automatic caveats>"],
  "sections": [{ "title": "Root cause", "html": "<p>…</p>" }],
  "passLabels": { "main": "<scenario, size>", "ctl": "Injected-cost control" }

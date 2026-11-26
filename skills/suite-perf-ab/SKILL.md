@@ -9,8 +9,9 @@ description: >
   identical wallet state (synthetic store state, or a trezor-user-env emulator with real backends),
   replays the interaction at 4x and 1x CPU in ABBA session order, and compares session medians of
   main-thread CPU, long tasks, frames, input delay, React commits and memory, deltas in both
-  directions. Several runs can share a machine, one measured session at a time. A run only writes
-  its scenario.
+  directions. Every report states which input sizes (the `n` of the changed code) real use produces,
+  where they come from, and how the result changes across them. Several runs can share a machine,
+  one measured session at a time. A run only writes its scenario.
   Use it whenever someone wants to benchmark, profile, or A/B a Suite branch or PR, verify or
   challenge a perf claim before approving or merging, ask whether a change made Suite (web or
   desktop) faster, slower, janky or leaky, check how a surface holds up with a large seeded wallet,
@@ -37,6 +38,10 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
   CI's recipe (release profile), no coverage, every session proven to run its side's commit; React
   Compiler coverage per side; a code-identical target reported as unaffected, not timed.
 - One scenario per suspected problem class, one interaction, fresh data per iteration.
+- **Sizes that mean something**: what the changed code's `n` counts, which values real use produces
+  (usual, large, the limit) with the code that fixes each, measured sizes named after those
+  situations, and the result read across them: from which size the change is noticeable and what is
+  left after it. A number at an unexplained size answers nothing ("448× at 2,000" — who has 2,000?).
 - ≥4 sessions per side, ABBA, 4x and 1x. **The session is the unit**: call a timing difference only
   when every session median of one side lies beyond the other's (4 v 4: p 0.029). Counts need not.
 - A paired injected-cost control that lands; a negative control where one applies.
@@ -108,6 +113,11 @@ and returns a brief: entry points, thunks, selectors, testids, routes, mechanism
 Work it through `references/problem-classes.md` and `house-rules.md` (both to the subagent for a
 large diff); write the suspects down before measuring. The PR description is a hypothesis: shared
 code has consumers the author never measured.
+- **Size the workload before measuring** (`workflow-details.md`, "Input sizes in real use"): the same
+  subagent brief names, per suspect, what `n` counts, every call site with what feeds it (a page-size
+  constant, a whole account, a limit), how often and on which thread it runs. From that write the
+  cases down, usual first, and choose the measured sizes from them. This is reading code, not
+  measuring: do it first, so the sizes are not picked to flatter the change.
 - **Targets**: web; add desktop for desktop code, IPC, Electron paths, or when asked
   (`references/desktop.md`). A code-identical target (step 3) is unaffected: report, do not time.
 - Code that does not run on the renderer's main thread (a backend behind `createIpcProxy`, Electron
@@ -147,7 +157,8 @@ user-visible work is done, `after()` that restores and verifies, `valid()`. Hone
 **one dispatch**, not many; **fresh data per iteration** (`it.n`; seed `RUN.iterations + RUN.spares
 + 1`); **a known start** (the `route`; `reset()` when phases navigate away); **trusted input** for
 responsiveness (Node-side `page.click`; Event Timing ignores `dispatchEvent`); **two sizes** for
-anything size-sensitive; counting instrumentation in its own pass; a phase that waits on its own
+anything size-sensitive, taken from step 2's cases (the usual one and a large real one, not round
+numbers), a third at the limit when the old side can finish it; counting instrumentation in its own pass; a phase that waits on its own
 gives up before `H.RUN.phaseTimeoutMs` with `{ timedOut }`. Prototype against a live build with
 `open.mjs` and the MCPs (`workflow-details.md`).
 
@@ -193,7 +204,11 @@ profile where; they disagree on promise-heavy code such as IndexedDB).
 Write `narrative.json` (`rig/templates/`), run `report.mjs --run=<id> --text` and review
 **`report.txt`**, not the HTML (~8–10k vs ~40k tokens); load `artifact-design`, publish
 `report.html` with the Artifact tool. **Lead with the regression**; check the stated motivation
-apart from the result; cite the house rule behind each fix or say none covers it (a memo's value
+apart from the result; fill `inputSizes` (the "Input sizes in real use" section: what `n` counts,
+one row per real case with where its size comes from, the pass or size that stands for it and the
+effect there, then how `n` grows and from which size a user would notice; a change whose cost does
+not depend on a size gets one row saying so) — the same paragraph and table lead any PR comment
+written from an fnbench table (`sizes.<name>.inUse`); cite the house rule behind each fix or say none covers it (a memo's value
 depends on the side's compiler coverage); say what was covered and what was unaffected; caveats:
 synthetic vs emulator, sessions and k, the base SHA, the machine; never compare web with desktop.
 

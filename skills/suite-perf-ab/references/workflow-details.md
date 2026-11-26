@@ -1,7 +1,8 @@
 # Workflow details
 
 What SKILL.md keeps as one line, at length: why its rules exist (measured), the progress the user
-follows, the device choice, exploring a build with the MCPs, the performance-core gate, parallel
+follows, how to establish the input sizes real use produces, the device choice, exploring a build
+with the MCPs, the performance-core gate, parallel
 runs, deployed previews, and what each bundled file is for. Read the section you need
 (`grep '^## '`).
 
@@ -22,6 +23,61 @@ runs, deployed previews, and what each bundled file is for. Read the section you
 - **Foreground waits are expensive and fragile.** One run lost 120 min to 29 `until … sleep` loops,
   7 of them killed at the 10-minute tool limit. Background tasks re-invoke the agent when they end;
   a plan's events arrive through the Monitor tool.
+
+## Input sizes in real use
+
+A perf number is a statement about some input. "448× faster at 2,000" is true and tells a reviewer
+nothing until they know who has 2,000 of what, how often, and what happens at the 25 everyone has.
+So every run answers three questions before it measures, and the report repeats the answers next to
+the numbers.
+
+**1. What does `n` count?** One unit of the size the changed code's cost depends on, as the code
+sees it: the distinct hours among the transactions of one thunk call, the addresses in one subscribe
+call, the referenced transactions of one signing. It is rarely the obvious user-facing count
+("transactions"): find what the loop iterates over. A change can have two sizes (items added ×
+items already stored); name both. A change whose cost does not depend on any size has none: say so
+in one row and move on.
+
+**2. Which values does real use produce, and why those?** Read the code, do not guess:
+- every call site of the changed function, and for each what feeds the collection;
+- the constants and limits that bound it: a page size, a batch size, a gap limit, a protocol
+  maximum; grep them and quote the value with its file;
+- who triggers each call and how often: once at start, per arriving page, per keystroke, on every
+  block, after a settings change;
+- where it runs: the UI thread inside a dispatch (blocks input), a worker, the desktop main process,
+  behind a device round trip that costs more than the function ever will;
+- how the size differs per platform (web pages 25 at a time; mobile regroups everything loaded).
+
+Write the cases down, usual first: the everyday call, a large but real one (a long-used account, a
+consolidation, a wallet with ten accounts), and the limit. Where the code gives no bound and no data
+exists, say "unknown above X" instead of inventing a typical user. An Explore subagent does this
+reading together with the diff brief; ask it for call sites with the feeding expression and every
+bounding constant, by file.
+
+**3. How does the result change across them?** After measuring:
+- the effect per case, the usual one included even when it is within noise;
+- **where the change starts to matter**: the size from which the saving exceeds what a user can
+  notice on that thread (a frame is 16 ms, a long task 50 ms; behind a device or network round trip
+  of tens of ms, more);
+- **how `n` grows**: with history, with the number of accounts or tokens, with time since install,
+  per call or accumulated in state. A size that only ever grows (stored history) makes the large
+  case every long-time user's future;
+- **what is left after the change** and what bounds it now (hashing, a sort, a library call), so the
+  next reader does not chase the same function again.
+
+**Where it goes.** Page rig: `inputSizes` in `narrative.json` (`rig/templates/`), rendered as the
+"Input sizes in real use" section; without it the report carries a caveat that the sizes are
+unstated. fnbench: `inUse` and `sizes.<name>.inUse` in the config, printed with the table. A PR
+comment written from either starts each measured path the same way: a "Usual `n`:" paragraph, then a
+table whose rows are named after the cases.
+
+Example, the historic fiat rates reducer (PR 35504): `n` = distinct hours in one
+`updateTxsFiatRatesThunk` call. A page arriving is ≤ 25 (8 on Cardano and Solana): 50 µs → 8 µs,
+invisible. A whole account in one call (after a currency change, on mobile on list focus) is
+hundreds to a few thousand: 20 ms → 0.2 ms at 500, 326 ms → 0.7 ms at 2,000, on the UI thread. The
+change matters from a few hundred hours up, which is exactly the "after a currency change" case; a
+page arriving on 2,000 stored hours still costs 0.5 ms because both versions walk the stored map
+once per action.
 
 ## Progress the user can follow
 

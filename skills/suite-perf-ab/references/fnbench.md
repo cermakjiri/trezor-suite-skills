@@ -87,7 +87,8 @@ complete one.
 | `normalize` | identity | `output => comparable`, applied before the equivalence check (drop timestamps, sort a Map) |
 | `inputs` | `'settled'` | `'settled'`: every item gets its own input, and two full GCs settle all of them before any call (long-lived data, the same layout in every session). `'fresh'`: a new input for every call, built just before its block (data that just arrived over IPC or from a parse). `--inputs=` overrides it; give the other mode its own `--run` |
 | `metric` | `'cpu'` | What the verdict uses: thread CPU time or wall time; the other is reported below it |
-| `sizes` | required | `name: { shape, sessions, rounds, budgetMin, items, reps }` in ascending cost. `shape` goes to `makeInput` and `model.cost`; `items` restricts a size to some items |
+| `sizes` | required | `name: { shape, inUse, sessions, rounds, budgetMin, items, reps }` in ascending cost. `shape` goes to `makeInput` and `model.cost`; `inUse` says which real situation the size stands for (see "Sizes come from real use"); `items` restricts a size to some items |
+| `inUse` | – | One or two sentences: what one unit of size is, where the code runs and how the size grows. Printed above the table and kept in `summary.json`. Like `sizes.<name>.inUse` it is text only and changes no session's key |
 | `sessions`, `rounds` | `6`, `8` | Per size, unless the size sets them |
 | `budgetMin` | `10` | Minutes per size (see the plan below) |
 | `model` | – | `{ variant, fit: [sizes], cost: shape => number }`: `variant` ≈ k · cost(shape), fitted on `fit`, checked on the other measured sizes, and extrapolated where that variant did not run |
@@ -95,6 +96,38 @@ complete one.
 | `warmupMs`, `warmupCalls` | `200`, `100` | The warm-up per item: blocks until either is reached (the check's first call counts) |
 | `gc` | `false` | `true`: a full GC before every block (before its fresh inputs are built). It keeps one item's old-space garbage out of the next item's block, but it slows short allocating calls (see the traps) |
 | `nodeArgs` | `[]` | Extra Node flags for the session processes |
+
+## Sizes come from real use
+
+fnbench will time any size, and a quadratic function always produces an impressive ratio somewhere.
+The table is evidence only when a reader can tell which rows users hit. So the sizes are chosen from
+the workload, and each one says what it stands for:
+
+```js
+inUse: 'n = distinct hours among the transactions of one updateTxsFiatRatesThunk call, per coin or token; reduced on the UI thread inside the dispatch. Grows with the account history, not with time spent in the app.',
+sizes: {
+    page: { shape: { stored: 0, added: 25 }, inUse: 'a page of transactions arrives (web and desktop: 25 per page, 8 on Cardano and Solana)' },
+    account: { shape: { stored: 0, added: 500 }, inUse: 'all loaded transactions of an account at once: after a fiat currency change, on mobile when a list gets focus' },
+    longUsed: { shape: { stored: 0, added: 2000 }, inUse: 'the same for a long-used account' },
+    onStored: { shape: { stored: 2000, added: 25 }, inUse: 'a page arriving on top of a long stored history' },
+},
+```
+
+Where the values come from is the work of SKILL.md step 2 and `workflow-details.md`, "Input sizes in
+real use": the call sites, the constants and limits that bound each one, how often it runs. Rules
+for turning them into sizes:
+
+- **Start at the usual case**, even when the change does nothing there. "Within noise at 25" is a
+  result, and often the honest headline: most calls are small.
+- **Name sizes after situations** (`page`, `account`, `consolidation`), not `S`/`M`/`L`. A size
+  nobody can name is a stress test; keep at most one and label it as that.
+- **One row per shape of use**, not only per magnitude: adding a few items to a large stored
+  collection is a different case from building the collection, and often the common one.
+- **Stop at the limit the code or the protocol sets** (a page size, a gap limit, a standard
+  transaction's maximum inputs). Beyond it, say "not reachable".
+- A size the old side cannot finish gets the model, marked as a model.
+
+The run warns when no size has `inUse`. `examples/fnbench-coinjoin` predates the key.
 
 ## What a run does
 
@@ -325,6 +358,19 @@ time does not help when the thread lands on an efficiency core, though: it runs 
 the CPU time grows with it. That is why sessions take the machine slot, wait for 2 free performance
 cores and run blocks again that provably ran on efficiency cores. Read the controls and wall/cpu
 before the ratios.
+
+### Asset imports stop the bundle
+
+A Suite module's import graph reaches icons and fonts sooner than expected (`wallet-utils` pulls the
+network packages, which `require` their `.svg` files), and esbuild stops with "No loader is
+configured for ".svg" files". Bundle assets as empty modules:
+
+```js
+esbuild: { loader: Object.fromEntries(['.svg', '.png', '.jpg', '.webp', '.gif', '.mp4', '.woff2', '.ttf', '.otf', '.css'].map(ext => [ext, 'empty'])) },
+```
+
+The run then warns that untracked asset files come from disk, the same for every variant, which is
+harmless.
 
 ### Native addons crash when bundled
 

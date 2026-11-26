@@ -165,6 +165,9 @@ const loadConfig = async file => {
     if (!c.entry) fail('entry: { <export>: <repo path or package> } is required');
     if (!c.sizes || !Object.keys(c.sizes).length) fail('sizes: { <name>: { shape: {…} } } needs a size');
     for (const [s, z] of Object.entries(c.sizes)) if (!z || !z.shape || typeof z.shape !== 'object') fail(`sizes.${s}.shape is required`);
+    // what the sizes stand for in real use: text for the table and the report, never part of a session's key
+    for (const [s, z] of Object.entries(c.sizes)) if (z.inUse !== undefined && typeof z.inUse !== 'string') fail(`sizes.${s}.inUse must be a string`);
+    if (c.inUse !== undefined && typeof c.inUse !== 'string') fail('inUse must be a string');
     const variants = c.variants ?? { A: { base: 'A' }, B: { base: 'B' } };
     for (const [name, v] of Object.entries(variants)) {
         if (!/^[A-Za-z]\w*$/.test(name)) fail(`variant name '${name}': a letter, then letters, digits or _`);
@@ -1433,6 +1436,7 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
         const e = ss.map(s => s.placement.eSharePct).filter(x => x !== null);
         sizes[size] = {
             shape: p.shape,
+            inUse: cfg.sizes[size]?.inUse ?? null,
             describe: ss[0].check.describe,
             sessions: ss.length,
             planned: p.sessions,
@@ -1471,6 +1475,7 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
     }
     const power = [...powers.keys()];
     for (const [text, ok] of powers) if (ok === false) warnings.push(`sessions ran on ${text}: not comparable with AC-power runs`);
+    if (!Object.values(sizes).some(z => z.inUse)) warnings.push('no size says which real situation it stands for (sizes.<name>.inUse and inUse, references/fnbench.md "Sizes come from real use"): the table cannot tell which rows users hit');
     const summary = {
         tool: 'fnbench',
         name: cfg.name,
@@ -1481,6 +1486,7 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
         node,
         esbuild: b.esbuild,
         metric: cfg.metric,
+        inUse: cfg.inUse ?? null,
         power,
         load: loads.length ? [Math.min(...loads), Math.max(...loads)] : null,
         variants: Object.fromEntries(Object.entries(b.variants).map(([n, v]) => [n, { base: v.base, files: v.files, side: v.side, sha256: v.sha256, modules: v.modules }])),
@@ -1516,6 +1522,7 @@ const table = (cfg, s) => {
     const L = [];
     L.push(`fnbench ${s.name} · ${A} ${s.revs.A.rev} → ${B} ${s.revs.B.rev} (${s.revs.B.subject})`);
     L.push(`per call, median of session medians [session range] · ${name[m]} (${name[other]} below) · node ${s.node} · ${s.power.join(', ')} · load ${s.load ? s.load.join('–') : '–'}`);
+    if (s.inUse) L.push(`in real use: ${s.inUse.replace(/\s+/g, ' ').trim()}`);
     L.push('');
     const cmp = (z, kind, label) => z.comparisons.find(c => c.kind === kind && (!label || c.label === label));
     const hybrids = Object.keys(cfg.variants).filter(n => sideOf(cfg.variants[n]) === 'H');
@@ -1551,6 +1558,7 @@ const table = (cfg, s) => {
         const reps = Object.values(z.reps).some(r => r > 1) ? ` · reps ${Object.entries(z.reps).map(([n, r]) => `${n} ${r}`).join(', ')}` : '';
         const dropped = z.dropped.length ? ` · not run: ${z.dropped.map(d => `${d.item} (${d.reason})`).join(', ')}` : '';
         L.push(`${size}: ${[shape, ...[desc, reps].map(x => x.slice(3)), `input ${z.input}`, dropped.slice(3)].filter(Boolean).join(' · ')}`);
+        if (z.inUse) L.push(`    in use: ${z.inUse.replace(/\s+/g, ' ').trim()}`);
         const parts = z.comparisons.map(c => `${c.label} ${fmtX(c[other].ratio)} [${c[other].range.map(fmtX).join('–')}]${c.kind === 'main' || c.kind === 'hybrid' ? ` p ${c[other].p ?? '–'} ${c[other].verdict}` : ''}`);
         const gc = Object.entries(z.items).filter(([, it]) => it.gcMeanMs > 0).map(([n, it]) => `${n} ${fmtMs(it.gcMeanMs)} (${it.gcBlockPct} %)`);
         L.push(`    ${other}: ${parts.join(' · ')} · ${other === 'wall' ? 'wall/cpu' : 'cpu/wall'} ≤ ${fmtX(Math.max(...Object.values(z.items).map(it => it.wallPerCpu)))}${gc.length ? ` · GC pauses per call, mean (share of blocks with one): ${gc.join(', ')}` : ''}`);

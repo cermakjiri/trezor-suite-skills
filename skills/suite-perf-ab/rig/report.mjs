@@ -11,7 +11,11 @@
  *
  * narrative.json (all optional): { "title", "pageTitle", "summary", "verdicts": [{ "label", "big",
  * "from", "why", "tone": "better|worse|tradeoff|flat" }], "findings": [html], "caveats": [html],
- * "sections": [{ "title", "html" }], "passLabels": { "<pass>": "label" }, "metricLabels": {} }
+ * "sections": [{ "title", "html" }], "passLabels": { "<pass>": "label" }, "metricLabels": {},
+ * "inputSizes": { "n": html, "rows": [{ "case", "n", "source", "measured", "effect" }], "growth": html } }
+ * inputSizes becomes the "Input sizes in real use" section (after the findings): what one unit of size
+ * is, the sizes real use produces with where each comes from, which pass or size stands for it and
+ * what the change does there, then how n grows. Without it the caveats say the sizes are unstated.
  * Without verdicts, cards are generated from the scenario's first four headline metrics in the
  * main pass: the first timing pass (lib.mjs passRole) or --main; with none, "no timing pass yet".
  * Publish the page with the Artifact tool (load the artifact-design skill first).
@@ -261,6 +265,12 @@ const compilerDiffers = (() => {
 // page-provided tools (devtoolstooldiscovery, references/discovery.md): the sides must offer the same contract
 const sideTools = sideKeys.map(k => toolsText(S.run.sides[k].tools));
 const toolsCaveat = sideTools.length > 1 && new Set(sideTools).size > 1 ? `The sides offer different page tools (${sideKeys.map((k, i) => `${esc(k)}: ${esc(sideTools[i])}`).join('; ')}): the change touches Suite's automation tools; where a tool was missing the rig used its own helpers.` : null;
+// narrative.json inputSizes: what the measured size counts, which sizes real use produces and what the change
+// does at each. Cells are html, like findings.
+const inputSizes = N.inputSizes && Array.isArray(N.inputSizes.rows) && N.inputSizes.rows.length ? N.inputSizes : null;
+const inputSizesSection = inputSizes
+    ? `<section><h2>Input sizes in real use</h2>${inputSizes.n ? `<p>${inputSizes.n}</p>` : ''}<table><thead><tr><th>Case</th><th class="num">n</th><th>Where it comes from</th><th>Measured as</th><th>Effect of the change</th></tr></thead><tbody>${inputSizes.rows.map(r => `<tr><td>${r.case ?? ''}</td><td class="num">${r.n ?? ''}</td><td>${r.source ?? ''}</td><td>${r.measured ?? '<span class="hint">not measured</span>'}</td><td>${r.effect ?? '–'}</td></tr>`).join('')}</tbody></table>${inputSizes.growth ? `<p class="note">${inputSizes.growth}</p>` : ''}</section>`
+    : '';
 const autoCaveats = [
     baseCaveat,
     profileCaveat,
@@ -269,6 +279,7 @@ const autoCaveats = [
     'Percentiles pool iterations from several page sessions; iterations inside a session are correlated, so the session columns decide whether a timing difference is real.',
     `One machine${loads.length ? `, 1-min load average ${Math.min(...loads)}–${Math.max(...loads)} at session starts` : ''}; numbers do not transfer to other hardware, only the direction and the session separation do.`,
     `Compared against ${esc(sideLabel(KA))} at <code>${esc(short(S.run.sides[KA].sha || S.run.sides[KA].rev))}</code>.`,
+    inputSizes ? null : 'The report does not say which input sizes real use produces (narrative.json <code>inputSizes</code>): the measured sizes are the scenario\'s own, not evidence of what users hit.',
 ];
 
 // passes plan.mjs marked failed (a phase timeout, a runaway first iteration): never silently missing
@@ -309,6 +320,7 @@ ${N.summary ? `<p class="lede">${N.summary}</p>` : scenario.description ? `<p cl
 <div class="chips">${sideKeys.map(k => `<span class="chip"><b>${esc(k)}</b> ${esc(S.run.sides[k].label || '')} <code>${esc(short(S.run.sides[k].sha || S.run.sides[k].rev))}</code></span>`).join('')}${S.run.pr ? `<a class="chip" href="${esc(S.run.pr)}">${esc(prNum ? `#${prNum}` : 'PR')}</a>` : ''}<span class="chip">${esc(S.generated.slice(0, 10))}</span></div></header>
 ${verdicts.length ? `<section><h2>Verdict</h2>${verdictCards(verdicts)}</section>` : mainPass ? '' : '<section><h2>Verdict</h2><p class="note">No timing pass yet: counting, trial and control passes make no timing claim.</p></section>'}
 ${N.findings && N.findings.length ? `<section><h2>Findings</h2><ul>${N.findings.map(f => `<li>${f}</li>`).join('')}</ul></section>` : ''}
+${inputSizesSection}
 ${(N.sections || []).map(s => `<section><h2>${esc(s.title)}</h2>${s.html}</section>`).join('\n')}
 ${passSections}
 <section><h2>Builds and rig health</h2>${failedCallout}${placementFlags.length ? `<div class="callout"><p><b>Efficiency-core placement differs between the sides.</b> ${placementFlags.map(f => esc(`${passLabel(f.pass)} @ ${f.rate}x: ${f.text}.`)).join(' ')}</p></div>` : ''}${S.warnings && S.warnings.length ? `<div class="callout"><p><b>Aggregate warnings.</b> ${S.warnings.map(w => esc(w)).join(' · ')}</p></div>` : ''}<div class="sidecards">${sideKeys.map(sideCard).join('')}</div>
