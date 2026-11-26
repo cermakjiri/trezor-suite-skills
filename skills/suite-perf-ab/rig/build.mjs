@@ -24,8 +24,8 @@
  *                 @suite/app-assets browser-detection + favicon, and for desktop @trezor/transport-bridge
  *                 build:lib. The guide content (guide-pull-content clones a repo over the network) stays
  *                 as inherited; its hash is recorded and preflight compares the sides
- *   web           yarn workspace @suite/web-app build                                (~35-60 s)
- *   desktop       yarn workspace @suite/desktop-app clean, build:ui, build:app       (~80 s)
+ *   web           yarn workspace @suite-app/web-app build (@suite/web-app before 2026-11)  (~35-60 s)
+ *   desktop       yarn workspace @suite-app/desktop-app clean, build:ui, build:app   (~80 s)
  *   fingerprint   the bundle must carry the clone's HEAD commit, the profile's codesign flag and no
  *                 coverage (rig/fingerprint.mjs); its React Compiler coverage is recorded
  * with SENTRY_AUTH_TOKEN='', every knob a shell or .env.local could leak scrubbed (INSTRUMENT_CODE,
@@ -107,11 +107,20 @@ const jsFiles = dir => {
 
     return out;
 };
+/**
+ * The app packages moved from suite/<app> (@suite/<app>) to suite-app/<app> (@suite-app/<app>) in November 2026,
+ * so a revision builds whichever layout it has. Steps name the app workspace as `@app/<app>`.
+ */
+const appPackage = (clone, app) =>
+    exists(path.join(clone, 'suite-app', app, 'package.json'))
+        ? { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) }
+        : { name: `@suite/${app}`, dir: path.join(clone, 'suite', app) };
+const resolveAppArgv = (clone, argv) => argv.map(a => (a.startsWith('@app/') ? appPackage(clone, a.slice(5)).name : a));
 const TARGET = {
     web: {
         prep: ['message-system', 'app-assets'],
-        steps: [['web build', ['workspace', '@suite/web-app', 'build']]],
-        out: clone => path.join(clone, 'suite', 'web-app', 'build'),
+        steps: [['web build', ['workspace', '@app/web-app', 'build']]],
+        out: clone => path.join(appPackage(clone, 'web-app').dir, 'build'),
         check: dir => {
             const js = jsFiles(path.join(dir, 'js'));
             if (!js.some(f => /\/main\.[0-9a-f]{8,}\.js$/.test(f))) throw new Error(`web build in ${dir} has no hashed js/main.<hash>.js — a dev build?`);
@@ -123,11 +132,11 @@ const TARGET = {
         prep: ['message-system', 'app-assets', 'transport-bridge'],
         // the desktop build never cleans its own output: stale chunks with other hashes would mix two builds
         steps: [
-            ['desktop clean', ['workspace', '@suite/desktop-app', 'clean']],
-            ['desktop build:ui', ['workspace', '@suite/desktop-app', 'build:ui']],
-            ['desktop build:app', ['workspace', '@suite/desktop-app', 'build:app']],
+            ['desktop clean', ['workspace', '@app/desktop-app', 'clean']],
+            ['desktop build:ui', ['workspace', '@app/desktop-app', 'build:ui']],
+            ['desktop build:app', ['workspace', '@app/desktop-app', 'build:app']],
         ],
-        out: clone => path.join(clone, 'suite', 'desktop-app'),
+        out: clone => appPackage(clone, 'desktop-app').dir,
         check: dir => {
             if (!exists(path.join(dir, 'dist', 'app.js')) || !exists(path.join(dir, 'build', 'index.html'))) throw new Error(`desktop build in ${dir} lacks dist/app.js or build/index.html`);
 
@@ -445,7 +454,7 @@ const buildSide = async (job, later) => {
             try {
                 return await step(stepName, async () => {
                     const logFile = path.join(logs, `${stepName.replace(/[^\w.-]+/g, '-')}.log`);
-                    const r = await sh(node.bin, [yarn, ...argv], { cwd: clone, env: buildEnv(env), logFile });
+                    const r = await sh(node.bin, [yarn, ...resolveAppArgv(clone, argv)], { cwd: clone, env: buildEnv(env), logFile });
                     if (r.code !== 0) throw new Error(`${stepName} failed (exit ${r.code}, see ${logFile}):\n${r.out.split('\n').slice(-25).join('\n')}`);
 
                     return r.s;
