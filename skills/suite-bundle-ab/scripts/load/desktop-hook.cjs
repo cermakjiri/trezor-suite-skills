@@ -109,8 +109,9 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
       return {
         timeOrigin: performance.timeOrigin,
         marks: performance.getEntriesByType('mark').map(m => [m.name, m.startTime]),
+        measures: performance.getEntriesByType('measure').filter(m => m.name.startsWith('suite:')).map(m => [m.name, m.startTime, m.duration]),
         paint: performance.getEntriesByType('paint').map(m => [m.name, m.startTime]),
-        nav: nav && { domInteractive: nav.domInteractive, domContentLoadedEventEnd: nav.domContentLoadedEventEnd, loadEventEnd: nav.loadEventEnd, responseEnd: nav.responseEnd },
+        nav: nav && { requestStart: nav.requestStart, domInteractive: nav.domInteractive, domContentLoadedEventEnd: nav.domContentLoadedEventEnd, loadEventEnd: nav.loadEventEnd, responseEnd: nav.responseEnd },
         own: performance.getEntriesByType('resource').filter(e => e.name.startsWith(base)).map(e => ({ name: e.name.slice(base.length).split('?')[0], startTime: e.startTime, responseEnd: e.responseEnd, decodedBodySize: e.decodedBodySize })),
         href: location.href,
         heapMiB: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null,

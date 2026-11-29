@@ -47,6 +47,10 @@ the app **loads faster**: the web app over real HTTP, the desktop app from its l
 - Same ABBA sessions, statistics and commit proof as web; the positive control holds the
   renderer's entry chunk.
 
+Both loading reports also read Suite's own lifecycle marks (`suite:init`, `suite:ready`,
+`suite:interactive`) when a build sets them: each step A → B, the phases between them, a check of
+the measures that give the steps a duration in Sentry, and `suite:interactive` as Sentry times it.
+
 ## What it will not do
 
 Measure runtime CPU or rendering after the app has loaded (that is

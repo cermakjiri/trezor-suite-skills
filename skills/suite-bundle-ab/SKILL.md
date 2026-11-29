@@ -8,7 +8,8 @@ description: >
   load faster": for web, real-HTTP boots of both release builds (production cache headers, brotli,
   Fast 4G) timing the loading screen, the BundleLoader and the first page; for the desktop app,
   launches of both release apps timed from the process spawn through the main process, the window
-  and the renderer boot to the first page; both in ABBA sessions with a positive control. Use it
+  and the renderer boot to the first page; both with Suite's own lifecycle marks (suite:init,
+  suite:ready, suite:interactive, also as Sentry times them), in ABBA sessions with a positive control. Use it
   whenever someone asks whether a change grew or shrank the bundle, wants a
   lazy-loading, code-splitting, dynamic-import, preload/prefetch or tree-shaking change verified,
   asks how much a dependency costs, wonders why the app got heavier or slower to open, wants chunk or
@@ -17,7 +18,8 @@ description: >
   bytes between chunks, or quietly grows the total, is the thing worth catching. Reach for it on
   phrasings like bundle size, bundle bloat, initial/first load, boot cost, chunk size, gzip size,
   code splitting, lazy load, loading speed, time to first page, "loads faster", chunk waterfall,
-  BundleLoader flash, desktop startup or launch time, "the app opens slowly", or "did this make the
+  BundleLoader flash, desktop startup or launch time, suite:ready or suite:interactive timings,
+  "the app opens slowly", or "did this make the
   download smaller". Loading-speed questions, web or desktop, belong here, not in suite-perf-ab. It measures only production webpack output and ignores dev builds entirely.
   Do not use it for runtime CPU or rendering performance after the app has loaded (that is
   suite-perf-ab), for suite-native/React Native bundles, for timing builds or CI, or for writing the
@@ -71,6 +73,8 @@ network throttling. Report bytes and loading together, the bytes first.
 - With desktop loading: time from the launch to the first page, split into the main process, the
   renderer spawn and the renderer boot, each A → B with its call, the Bridge the app found, and a
   positive control that landed.
+- On both, when a build sets them: Suite's lifecycle marks per side, the phases between them, the
+  measures' check and `suite:interactive` as Sentry times it.
 
 Report a saving and a total in the same breath. Lazy-loading changes almost always shrink the boot
 set while leaving the total flat or slightly larger (code-splitting has overhead). That is a real
@@ -371,7 +375,8 @@ profile per side.
 
 `agg.mjs` leads with one row per pass: time to page A → B, Δ and its call, BundleLoader shown per
 side (boots, median ms), the page-chunk request start relative to the end of InitialLoading, the
-InitialLoading end Δ, and JS on the wire before the page. Then the control line, then per pass every
+InitialLoading end Δ, and JS on the wire before the page. Then the control line, the lifecycle marks
+block (see "Lifecycle marks in the loading report"), then per pass every
 metric with its separation and checks: timeouts, wrong path, page chunk never requested or
 requested twice, the JS cache ratio (≈0 cold, ≈1 warm), power, the commit proof and which testid
 showed the page. Read the checks before the numbers.
@@ -481,7 +486,8 @@ node $L/agg.mjs --out $OUT                          # one report, a section per 
 `agg.mjs` leads with one row per desktop pass: time to page A → B with its call, process → window
 (the main process: Electron start, `app.js`, module init), window → navigation (the renderer
 process spawn), navigation → InitialLoading end (the renderer boot: parse, store hydration, the
-IPC waits, the backends), the InitialLoading end Δ and the page after it. Details add DCL, FCP,
+IPC waits, the backends), the InitialLoading end Δ and the page after it, then the control line and
+the lifecycle marks block. Details add DCL, FCP,
 CPU per process type until the page showed, and the checks: timeouts, init script missed,
 leftovers, the transports and devices the store reported, lifecycle, the commit proof.
 
@@ -518,6 +524,54 @@ Report shape for desktop:
 Positive control (renderer entry chunk held 3 s): A lands 102 %, B 101 %.
 Checks: transport emulator (Bridge + Bluetooth registered, device 1/1), no timeout, commit proof in renderer and main.
 ```
+
+## Lifecycle marks in the loading report
+
+Suite marks its own boot with User Timing marks (`suite/suite-lifecycle`, on develop since
+5fcf0361a7): `suite:init` when `initThunk` starts (consent resolved, store hydrated), `suite:ready`
+when it finishes (connect and the backends up), `suite:interactive` when the loading screen made
+way for the app (`Preloader`). Both drivers record every `suite:*` mark and measure of every boot,
+with no flag, and each platform's section of the report gets a **Lifecycle marks** block: per pass
+the three steps A → B (web: ms from the navigation start; desktop: ms from the spawn), the call on
+`suite:interactive`, and init → ready / ready → interactive per side. The details add DCL → init.
+
+- **The marks split the renderer boot by cause.** DCL → init is parse, store hydration and the
+  IPC waits (what a boot-set change moves); init → ready is connect and the backends (the ~1 s
+  the network decides); ready → interactive is the router and the transport wait. Name the phase
+  that moved, not just the total.
+- **A side built before the marks has none**: the block says so and shows no delta; the observer's
+  timings (time to page, InitialLoading end) still compare both sides. When neither side has them,
+  the block is one line.
+- **Cross-check, every run**: `suite:interactive − InitialLoading end` is the app's mark against the
+  rig's MutationObserver for the same moment. Expect a stable negative gap, the same on both sides
+  (−13 to −15 ms on web, −20 ms on desktop): the
+  mark's effect runs in the task that removed the loading screen (a sync-lane commit), while the
+  observer reads at the end of that task (`references/pitfalls.md`). A positive gap, or one that
+  differs between the sides, means one of the instruments is wrong.
+- **Measures** (trezor-suite PR 35672): each mark gets a measure of the same name from the time
+  origin, so Sentry's span has a duration. The checks give per side the boots with measures and
+  whether each runs from the time origin to its mark (within 1 ms). A side without them reads
+  "measures none".
+- **As Sentry times them**: a measure's Sentry span starts at the navigation's `requestStart`
+  (Sentry moves an earlier start there), so the report also gives `suite:interactive` minus
+  `requestStart` per pass (init and ready in `summary.json`), the number to put next to the
+  production p75 of `span.op:measure span.description:suite:interactive`. On desktop Sentry sees
+  only the renderer: from its navigation, not from the spawn. The lab boot is localhost with this
+  machine's network; compare deltas with Sentry, never absolutes.
+- **The controls test the marks too.** The line adds how much of the hold `suite:interactive`
+  absorbs. `ctl` holds the web page chunk, which loads after the loading screen: ~0 % expected, and
+  more means the page chunk holds the loading screen (a finding). `dctl` holds the desktop entry
+  chunk, before everything: ~100 %.
+
+Validated on PR 35672 itself (develop 5fcf0361a7, marks only → a0004869c0, marks and measures,
+2026-11-29, `--platform both`, 48 sessions, ~27 min): marks on every plain boot of both sides
+(56/56 web, 40/40 desktop), measures on every B boot (3 per boot, each from the time origin to its
+mark) and none on A. Web cold: init 223 → 226, ready 1,044 → 1,037, interactive 1,080 → 1,071 ms
+(no call); init → ready ~815 ms is the backends, ready → interactive 35 ms. Desktop cold:
+interactive 1,996 → 1,999 ms from the spawn (no call), DCL → init 376 ms against web's 208.
+Controls: `ctl` time to page 96 % / 96 %, `suite:interactive` 0 % / 0 %; `dctl` 101 % / 103 % for
+both. `requestStart` was 0 ms on localhost and 2 ms on desktop, so the Sentry column is the mark
+minus almost nothing in the lab; production adds DNS, TLS and the server.
 
 ## Traps that produce confidently wrong numbers
 

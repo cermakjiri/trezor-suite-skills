@@ -6,7 +6,9 @@
  * p 0.029; 2 v 2 can never be called). The control pass reports how much of the injected delay
  * each side's time to page absorbed. Web and desktop passes (boot-desktop.mjs, meta.platform)
  * get a section each: desktop times count from the spawn of the Electron process and split into
- * the main process, the renderer spawn and the renderer boot.
+ * the main process, the renderer spawn and the renderer boot. Each section also reports Suite's
+ * lifecycle marks (suite:init, suite:ready, suite:interactive) when a build sets them, checks the
+ * measures PR 35672 adds, and gives the steps as Sentry times them.
  *
  *   node agg.mjs --out <dir>     → <out>/load/summary.json, <out>/load/report.md (also printed)
  */
@@ -39,13 +41,42 @@ const DESKTOP_METRICS = [
     'navToPageMs', 'navToLoadingEndMs', 'pageAfterLoadingMs', 'windowToNavMs', 'navToDclMs', 'dclToLoadingEndMs', 'mainToWindowMs',
     'longTaskMsBeforeLoadingEnd', 'mainCpuMs', 'rendererCpuMs', 'gpuCpuMs', 'utilityCpuMs', 'calibMs', 'heapMiB', 'exitMs',
 ];
-const METRICS = [...new Set([...WEB_METRICS, ...DESKTOP_METRICS])];
-// phases between the desktop milestones, per launch
-const phases = it => {
-    const d = (x, y) => (typeof it[x] === 'number' && typeof it[y] === 'number' ? it[y] - it[x] : null);
-    return { ...it, mainToWindowMs: d('mainStartMs', 'windowMs'), windowToNavMs: d('windowMs', 'navigationMs'), navToDclMs: d('navigationMs', 'dclMs'), dclToLoadingEndMs: d('dclMs', 'loadingEndMs') };
-};
+/**
+ * Suite's lifecycle marks, in each platform's base (web: ms from the navigation start, desktop: ms from the spawn),
+ * the phases between them, and the step as Sentry times it: PR 35672 adds a measure per mark from the time origin,
+ * and Sentry starts that span at the navigation's requestStart.
+ */
+const MARKS = { suiteInitMs: 'suite:init', suiteReadyMs: 'suite:ready', suiteInteractiveMs: 'suite:interactive' };
+const LIFECYCLE_METRICS = [
+    'suiteInitMs', 'suiteReadyMs', 'suiteInteractiveMs', 'dclToSuiteInitMs', 'suiteInitToReadyMs', 'suiteReadyToInteractiveMs',
+    'suiteInteractiveVsLoadingEndMs', 'sentryInitMs', 'sentryReadyMs', 'sentryInteractiveMs',
+];
+const METRICS = [...new Set([...WEB_METRICS, ...DESKTOP_METRICS, ...LIFECYCLE_METRICS])];
 const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const diff = (x, y) => (num(x) !== null && num(y) !== null ? y - x : null);
+// phases between the desktop milestones, per launch
+const phases = it => ({ ...it, mainToWindowMs: diff(it.mainStartMs, it.windowMs), windowToNavMs: diff(it.windowMs, it.navigationMs), navToDclMs: diff(it.navigationMs, it.dclMs), dclToLoadingEndMs: diff(it.dclMs, it.loadingEndMs) });
+const lifecycle = (it, platform) => {
+    const marks = it.marks || {};
+    const o = { ...it };
+    for (const [k, name] of Object.entries(MARKS)) o[k] = num(marks[name]);
+    o.dclToSuiteInitMs = diff(it.dclMs, o.suiteInitMs);
+    o.suiteInitToReadyMs = diff(o.suiteInitMs, o.suiteReadyMs);
+    o.suiteReadyToInteractiveMs = diff(o.suiteReadyMs, o.suiteInteractiveMs);
+    o.suiteInteractiveVsLoadingEndMs = diff(it.loadingEndMs, o.suiteInteractiveMs);
+    // Sentry sees the renderer's own clock: from its navigation's requestStart
+    const origin = platform === 'desktop' ? num(it.navigationMs) : 0;
+    const sentry = v => (v === null || origin === null || num(it.requestStartMs) === null ? null : v - origin - it.requestStartMs);
+    o.sentryInitMs = sentry(o.suiteInitMs);
+    o.sentryReadyMs = sentry(o.suiteReadyMs);
+    o.sentryInteractiveMs = sentry(o.suiteInteractiveMs);
+    o.marked = Object.values(MARKS).every(n => num(marks[n]) !== null);
+    // each measure must run from the time origin to its mark (a measure without a mark counts as off)
+    const measures = Object.entries(it.measures || {});
+    o.measured = measures.length;
+    o.measureOffMs = measures.length ? Math.max(...measures.map(([n, x]) => (num(marks[n]) === null || origin === null ? Infinity : Math.max(Math.abs(x.end - marks[n]), Math.abs(x.start - origin))))) : null;
+    return o;
+};
 const med = xs => {
     const x = xs.filter(v => v !== null);
     return x.length ? median(x) : null;
@@ -62,13 +93,18 @@ for (const [pass, sessions] of Object.entries(byPass)) {
         const ss = sessions.filter(s => s.side === side).sort((x, y) => x.n - y.n);
         if (ss.length) res.meta[side] = { label: ss[0].rec.meta.label, sha: ss[0].rec.meta.sha };
         res.sessions[side] = ss.map(s => {
-            const its = s.rec.iterations.map(it => (platform === 'desktop' ? phases(it) : it));
+            const its = s.rec.iterations.map(it => lifecycle(platform === 'desktop' ? phases(it) : it, platform));
             const plain = its.filter(it => !it.injected && ok(it));
             const o = { n: s.n, boots: its.length, power: s.rec.meta.power && s.rec.meta.power.source, commit: s.rec.meta.commitInBundle };
             for (const m of METRICS) o[m] = med(plain.map(it => num(it[m])));
             o.bundleShown = plain.filter(it => it.bundleLoaderShown).length;
             o.bundleVisible = plain.filter(it => it.bundleLoaderVisibleMs > 0).length;
             o.plainBoots = plain.length;
+            o.marked = plain.filter(it => it.marked).length;
+            o.measured = plain.filter(it => it.measured > 0).length;
+            o.measuresPerBoot = [...new Set(plain.filter(it => it.measured > 0).map(it => it.measured))];
+            o.measureOffMs = Math.max(0, ...plain.filter(it => it.measured > 0).map(it => it.measureOffMs));
+            o.requestStartMs = med(plain.map(it => num(it.requestStartMs)));
             o.timedOut = its.filter(it => it.timedOut).length;
             o.testids = [...new Set(its.map(it => it.contentTestid).filter(Boolean))];
             if (platform === 'desktop') {
@@ -92,10 +128,12 @@ for (const [pass, sessions] of Object.entries(byPass)) {
             if (isCtl) {
                 const inj = its.filter(it => it.injected && ok(it));
                 o.inj = {};
-                for (const m of ['timeToPageMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs']) o.inj[m] = med(inj.map(it => num(it[m])));
+                for (const m of ['timeToPageMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'suiteInteractiveMs']) o.inj[m] = med(inj.map(it => num(it[m])));
                 o.injBoots = inj.length;
                 o.injBundleShown = inj.filter(it => it.bundleLoaderShown).length;
-                o.landingPct = o.inj.timeToPageMs !== null && o.timeToPageMs !== null ? ((o.inj.timeToPageMs - o.timeToPageMs) / s.rec.meta.inject) * 100 : null;
+                const landing = m => (o.inj[m] !== null && o[m] !== null ? ((o.inj[m] - o[m]) / s.rec.meta.inject) * 100 : null);
+                o.landingPct = landing('timeToPageMs');
+                o.landingInteractivePct = landing('suiteInteractiveMs');
             }
             return o;
         });
@@ -113,7 +151,7 @@ for (const [pass, sessions] of Object.entries(byPass)) {
         res.control = Object.fromEntries(['A', 'B'].map(side => {
             const ss = res.sessions[side];
             const landingPct = med(ss.map(s => s.landingPct));
-            return [side, { landingPct, landed: landingPct !== null && landingPct >= LANDED_PCT[0] && landingPct <= LANDED_PCT[1], injBoots: ss.reduce((x, s) => x + s.injBoots, 0), injBundleShown: ss.reduce((x, s) => x + s.injBundleShown, 0), injBundleVisibleMs: med(ss.map(s => s.inj.bundleLoaderVisibleMs)) }];
+            return [side, { landingPct, landed: landingPct !== null && landingPct >= LANDED_PCT[0] && landingPct <= LANDED_PCT[1], landingInteractivePct: med(ss.map(s => s.landingInteractivePct)), injBoots: ss.reduce((x, s) => x + s.injBoots, 0), injBundleShown: ss.reduce((x, s) => x + s.injBundleShown, 0), injBundleVisibleMs: med(ss.map(s => s.inj.bundleLoaderVisibleMs)) }];
         }));
         res.control.valid = res.control.A.landed || res.control.B.landed;
     }
@@ -122,8 +160,9 @@ for (const [pass, sessions] of Object.entries(byPass)) {
 fs.writeFileSync(path.join(LOAD, 'summary.json'), JSON.stringify(summary, null, 1));
 
 // ------------------------------------------------------------------ report
-const ms = v => (v === null || v === undefined ? '–' : `${v < 0 ? '−' : ''}${Math.abs(Math.round(v)).toLocaleString('en-US')}`);
-const sms = v => (v === null || v === undefined ? '–' : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v)).toLocaleString('en-US')}`);
+// rounded before the sign, so −0.3 reads 0 (ms) and ±0 (sms)
+const ms = v => (v === null || v === undefined ? '–' : `${Math.round(v) < 0 ? '−' : ''}${Math.abs(Math.round(v)).toLocaleString('en-US')}`);
+const sms = v => (v === null || v === undefined ? '–' : `${Math.round(v) > 0 ? '+' : Math.round(v) < 0 ? '−' : '±'}${Math.abs(Math.round(v)).toLocaleString('en-US')}`);
 const kb = v => (v === null || v === undefined ? '–' : `${(v / 1024).toFixed(0)} KB`);
 const verdict = (m, lowerIsBetter = true) => {
     if (!m || m.sep === null) return `no call (${m ? `${m.nA} v ${m.nB} sessions` : 'no data'})`;
@@ -166,8 +205,45 @@ const metricTable = (r, keys) => {
         L.push(`| ${k} | ${isBytes ? kb(x.A) : ms(x.A)} | ${isBytes ? kb(x.B) : ms(x.B)} | ${isBytes ? (x.delta === null ? '–' : `${x.delta >= 0 ? '+' : '−'}${(Math.abs(x.delta) / 1024).toFixed(1)} KB`) : sms(x.delta)} | ${x.sep || '–'}${x.p !== null && x.p !== undefined ? `, p ${x.p.toFixed(3)}` : ''} |`);
     }
 };
+const interactiveLanding = c => (c.A.landingInteractivePct === null && c.B.landingInteractivePct === null ? '' : ` · suite:interactive absorbs A ${ms(c.A.landingInteractivePct)} %, B ${ms(c.B.landingInteractivePct)} %`);
 const controlLine = (c, what) =>
-    `**Positive control** (${what}): A absorbs ${ms(c.A.landingPct)} % of the delay in time to page, B ${ms(c.B.landingPct)} % · ${c.valid ? `the instrument sees the delay (a side lands within ${LANDED_PCT.join('–')} %)` : `**NOT VALID**: neither side lands within ${LANDED_PCT.join('–')} % — the timings above cannot be trusted`}`;
+    `**Positive control** (${what}): A absorbs ${ms(c.A.landingPct)} % of the delay in time to page, B ${ms(c.B.landingPct)} %${interactiveLanding(c)} · ${c.valid ? `the instrument sees the delay (a side lands within ${LANDED_PCT.join('–')} %)` : `**NOT VALID**: neither side lands within ${LANDED_PCT.join('–')} % — the timings above cannot be trusted`}`;
+const bootsOf = (ps, side, k) => ps.reduce((x, p) => x + summary[p].sessions[side].reduce((y, s) => y + (s[k] || 0), 0), 0);
+const lifecycleBlock = (ps, platform) => {
+    const rows = ps.filter(p => !isControl(p));
+    const has = side => bootsOf(ps, side, 'marked') > 0;
+    L.push('');
+    L.push('### Lifecycle marks');
+    L.push('');
+    if (!has('A') && !has('B')) {
+        L.push("Neither build sets Suite's lifecycle marks (`suite:init`, `suite:ready`, `suite:interactive`): both predate them.");
+        return;
+    }
+    L.push(`Suite's own User Timing marks, ms from ${platform === 'desktop' ? 'the spawn' : 'the navigation start'}: \`suite:init\` initThunk started (consent resolved, store hydrated), \`suite:ready\` initThunk finished (connect and the backends up), \`suite:interactive\` the loading screen made way for the app.${['A', 'B'].filter(x => !has(x)).map(x => ` **${x} sets none**: built before the marks existed.`).join('')}`);
+    L.push('');
+    L.push('| pass | suite:init A → B | suite:ready A → B | suite:interactive A → B | Δ interactive | call | init → ready A / B | ready → interactive A / B |');
+    L.push('|---|---|---|---|---|---|---|---|');
+    for (const p of rows) {
+        const m = summary[p].metrics;
+        L.push(`| ${label(summary[p])} | ${ms(m.suiteInitMs.A)} → ${ms(m.suiteInitMs.B)} | ${ms(m.suiteReadyMs.A)} → ${ms(m.suiteReadyMs.B)} | ${ms(m.suiteInteractiveMs.A)} → ${ms(m.suiteInteractiveMs.B)} | ${sms(m.suiteInteractiveMs.delta)} | ${verdict(m.suiteInteractiveMs)} | ${ms(m.suiteInitToReadyMs.A)} / ${ms(m.suiteInitToReadyMs.B)} | ${ms(m.suiteReadyToInteractiveMs.A)} / ${ms(m.suiteReadyToInteractiveMs.B)} |`);
+    }
+    const checks = ['A', 'B'].map(side => {
+        const ss = ps.flatMap(p => summary[p].sessions[side]);
+        const measured = bootsOf(ps, side, 'measured');
+        const off = Math.max(0, ...ss.map(s => s.measureOffMs));
+        const how = !Number.isFinite(off) ? '**a measure without its mark**' : off > 1 ? `**up to ${ms(off)} ms off the time origin or the mark**` : 'each from the time origin to its mark';
+        return `${side} marks on ${bootsOf(ps, side, 'marked')}/${bootsOf(ps, side, 'plainBoots')} plain boots, measures ${measured ? `on ${measured} (${[...new Set(ss.flatMap(s => s.measuresPerBoot))].join('/')} per boot, ${how})` : 'none'}`;
+    });
+    const vs = rows.filter(p => summary[p].metrics.suiteInteractiveVsLoadingEndMs.nA + summary[p].metrics.suiteInteractiveVsLoadingEndMs.nB > 0);
+    L.push('');
+    L.push(`Checks: ${checks.join(' · ')}${vs.length ? ` · suite:interactive − InitialLoading end A / B: ${vs.map(p => `${p} ${sms(summary[p].metrics.suiteInteractiveVsLoadingEndMs.A)} / ${sms(summary[p].metrics.suiteInteractiveVsLoadingEndMs.B)}`).join(', ')}` : ''}.`);
+    const sentry = rows.filter(p => summary[p].metrics.sentryInteractiveMs.nA + summary[p].metrics.sentryInteractiveMs.nB > 0);
+    if (sentry.length) {
+        const rs = side => med(ps.flatMap(p => summary[p].sessions[side].map(s => s.requestStartMs)));
+        L.push('');
+        L.push(`As Sentry times them (from PR 35672, a measure's span starts at the ${platform === 'desktop' ? "renderer's " : ''}navigation requestStart: A ${ms(rs('A'))} ms, B ${ms(rs('B'))} ms after the time origin): suite:interactive ${sentry.map(p => `${p} ${ms(summary[p].metrics.sentryInteractiveMs.A)} → ${ms(summary[p].metrics.sentryInteractiveMs.B)}`).join(', ')}; init and ready are in summary.json.`);
+    }
+};
 
 if (webPasses.length) {
 const any = summary[webPasses[0]];
@@ -189,15 +265,16 @@ for (const p of webPasses.filter(x => x !== 'ctl')) {
 if (summary.ctl) {
     const c = summary.ctl.control;
     L.push('');
-    L.push(`**Positive control** (page chunk ${summary.ctl.meta.spec.pageChunk} held ${summary.ctl.meta.inject} ms on boots 1, 2 of every 4): A absorbs ${ms(c.A.landingPct)} % of the delay in time to page, B ${ms(c.B.landingPct)} % · BundleLoader in injected boots A ${c.A.injBundleShown}/${c.A.injBoots}, B ${c.B.injBundleShown}/${c.B.injBoots} · ${c.valid ? `the instrument sees a page-chunk delay (a side lands within ${LANDED_PCT.join('–')} %)` : `**NOT VALID**: neither side lands within ${LANDED_PCT.join('–')} % — the timings above cannot be trusted`}.`);
+    L.push(`**Positive control** (page chunk ${summary.ctl.meta.spec.pageChunk} held ${summary.ctl.meta.inject} ms on boots 1, 2 of every 4): A absorbs ${ms(c.A.landingPct)} % of the delay in time to page, B ${ms(c.B.landingPct)} %${interactiveLanding(c)} · BundleLoader in injected boots A ${c.A.injBundleShown}/${c.A.injBoots}, B ${c.B.injBundleShown}/${c.B.injBoots} · ${c.valid ? `the instrument sees a page-chunk delay (a side lands within ${LANDED_PCT.join('–')} %)` : `**NOT VALID**: neither side lands within ${LANDED_PCT.join('–')} % — the timings above cannot be trusted`}.`);
 }
+lifecycleBlock(webPasses, 'web');
 L.push('');
 L.push('### Details per pass');
 for (const p of webPasses) {
     const r = summary[p];
     L.push('');
     L.push(`**${label(r)}** — ${r.sessions.A.length} v ${r.sessions.B.length} sessions × k ${r.meta.k} · page ${r.meta.spec.page || '–'} → group ${r.meta.spec.group}, chunks ${r.meta.spec.chunkIds.join(', ')} (page chunk ${r.meta.spec.pageChunk})`);
-    metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'loadingEndMs', 'pageAfterLoadingMs', 'chunkStartVsLoadingEndMs', 'chunkEndVsLoadingEndMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'longTaskMsBeforeLoadingEnd', 'fcpMs', 'jsBytesBeforePage', 'bytesBeforePage', 'requestsBeforePage', 'bytesTotal', 'calibMs']);
+    metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'dclMs', 'dclToSuiteInitMs', 'suiteInitMs', 'suiteInitToReadyMs', 'suiteReadyMs', 'suiteReadyToInteractiveMs', 'suiteInteractiveMs', 'loadingEndMs', 'suiteInteractiveVsLoadingEndMs', 'pageAfterLoadingMs', 'chunkStartVsLoadingEndMs', 'chunkEndVsLoadingEndMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'longTaskMsBeforeLoadingEnd', 'fcpMs', 'jsBytesBeforePage', 'bytesBeforePage', 'requestsBeforePage', 'bytesTotal', 'calibMs']);
     for (const side of ['A', 'B']) {
         const ss = r.sessions[side];
         const sumOf = k => ss.reduce((x, s) => x + s[k], 0);
@@ -234,13 +311,14 @@ if (desktopPasses.length) {
         L.push('');
         L.push(`${controlLine(r.control, `${r.meta.injectFile || 'the entry chunk'} held ${r.meta.inject} ms on launches 1, 2 of every 4`)}.`);
     }
+    lifecycleBlock(desktopPasses, 'desktop');
     L.push('');
     L.push('### Details per desktop pass');
     for (const p of desktopPasses) {
         const r = summary[p];
         L.push('');
         L.push(`**${label(r)}** — ${r.sessions.A.length} v ${r.sessions.B.length} sessions × k ${r.meta.k} · page ${r.meta.spec.page || '–'} (${r.meta.spec.content === 'auto' ? `${r.meta.spec.testidsTotal} page testids` : r.meta.spec.content})`);
-        metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'mainStartMs', 'mainToWindowMs', 'readyMs', 'windowMs', 'windowToNavMs', 'navigationMs', 'navToDclMs', 'dclMs', 'dclToLoadingEndMs', 'fcpMs', 'loadingEndMs', 'navToLoadingEndMs', 'pageAfterLoadingMs', 'navToPageMs', 'longTaskMsBeforeLoadingEnd', 'mainCpuMs', 'rendererCpuMs', 'gpuCpuMs', 'utilityCpuMs', 'calibMs', 'exitMs']);
+        metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'mainStartMs', 'mainToWindowMs', 'readyMs', 'windowMs', 'windowToNavMs', 'navigationMs', 'navToDclMs', 'dclMs', 'dclToLoadingEndMs', 'dclToSuiteInitMs', 'suiteInitMs', 'suiteInitToReadyMs', 'suiteReadyMs', 'suiteReadyToInteractiveMs', 'suiteInteractiveMs', 'suiteInteractiveVsLoadingEndMs', 'fcpMs', 'loadingEndMs', 'navToLoadingEndMs', 'pageAfterLoadingMs', 'navToPageMs', 'longTaskMsBeforeLoadingEnd', 'mainCpuMs', 'rendererCpuMs', 'gpuCpuMs', 'utilityCpuMs', 'calibMs', 'exitMs']);
         for (const side of ['A', 'B']) {
             const ss = r.sessions[side];
             const sumOf = k => ss.reduce((x, s) => x + s[k], 0);

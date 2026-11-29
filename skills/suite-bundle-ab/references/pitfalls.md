@@ -347,3 +347,44 @@ zip is missing, run `node node_modules/electron/install.js` in a checkout that l
 (`desktop-file-scheme-no-code-cache`), and after the first launch of a session the OS has every
 file in its page cache. A cold desktop launch is a fresh profile, not a cold disk, and a warm one
 differs from it in stored state and GPU caches rather than in compiled code.
+
+## Lifecycle marks
+
+**A mark is a moment, not a duration.** `performance.mark` records a point; Sentry turns it into a
+span with no duration, so before trezor-suite PR 35672 dashboards could only count the steps.
+That PR adds a `performance.measure` of the same name from the time origin. The load scripts read
+the marks (the moment is the same in every build that has them) and only check the measures.
+
+**Sentry starts the measure at `requestStart`, not at the time origin.** Sentry moves a span that
+starts before the navigation's `requestStart` up to it, so its duration is the step minus
+`requestStart`. Subtract it before putting a lab number next to a Sentry one; the report does it
+for `suite:interactive`. On desktop Sentry's clock is the renderer's: the main process and the
+renderer spawn before it never appear in Sentry.
+
+**Sentry's slow boots were missing.** Sentry ends the pageload span after 1 s without a child span
+and drops User Timing entries made after it. Web boots go quiet while the backends connect, so a
+slow boot's `suite:ready` and `suite:interactive` often never reached Sentry (PR 35672's second
+commit holds the pageload until `suite:interactive`). Production percentiles from before that are
+biased towards fast boots; the lab boots have no such filter.
+
+**The first mark wins.** `Preloader` marks `suite:interactive` from an effect each time the loading
+screen goes away, so a boot whose loading screen came back marks it twice. The app's reader
+(`getSuiteLifecycleMarkTime`) takes the first entry; the drivers keep the first too (a plain
+`Object.fromEntries` kept the last).
+
+**`suite:interactive` lands before the observer's InitialLoading end** (13–15 ms on web, 20 ms on
+desktop). Expected the
+other way round, measured this way in every boot (2026-11-29); only `InitialLoading` renders
+`@suite/loading` during a boot. The likely cause (read from the code, not traced): react-redux
+updates through `useSyncExternalStore`, a sync-lane commit, so React flushes the `Preloader`
+effect that marks right after removing `@suite/loading`, in the same task, while a
+MutationObserver callback only runs at that task's microtask checkpoint, after the rest of React's
+synchronous work. So the mark is the removal (just after it), the observer reads at the end of
+that task, and the paint comes later still. Both sides carry the same offset, so deltas stand. The report prints the gap as a
+cross-check: a stable negative gap is the two instruments agreeing; a positive gap or one that
+moves between sides means one of them is wrong. The page's time is read the same way: at the end
+of the task that added the page, not when the element was inserted.
+
+**No consent, no marks.** `initThunk` waits for the analytics consent, so a fresh profile never
+marks `suite:init` or anything after it. Every prepared profile has consent; a boot without it
+waits at the consent screen until the timeout.

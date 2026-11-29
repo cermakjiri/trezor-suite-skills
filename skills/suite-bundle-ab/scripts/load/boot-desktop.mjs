@@ -121,7 +121,12 @@ const derive = (b, injected) => {
         utilityCpuMs: r.processes ? cpuOf('Utility') : null,
         processes: (r.processes || []).map(p => `${p.type}${p.service ? `:${p.service}` : ''}`),
         store: c.store || null,
-        marks: Object.fromEntries((c.marks || []).filter(([n]) => n.startsWith('suite:')).map(([n, t]) => [n, abs(t)])),
+        // Suite's lifecycle marks and, from PR 35672 on, their measures, ms since the spawn like the rest;
+        // the first entry of a name, as the app's own reader takes it
+        marks: Object.fromEntries((c.marks || []).filter(([n]) => n.startsWith('suite:')).map(([n, t]) => [n, abs(t)]).reverse()),
+        measures: Object.fromEntries((c.measures || []).map(([n, s, du]) => [n, { start: abs(s), end: abs(s + du) }]).reverse()),
+        // relative to the renderer's time origin: Sentry starts a measure's span here
+        requestStartMs: c.nav?.requestStart ?? null,
         calibMs: T.calibMs ?? null,
         heapMiB: c.heapMiB ?? null,
         href: c.href || null,
@@ -200,7 +205,7 @@ try {
         fs.rmSync(dir, { recursive: true, force: true });
         const f = v => (typeof v === 'number' ? v.toFixed(0) : '–');
         const st = it.store || {};
-        log(`${a.side} desktop ${a.case} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · main ${f(it.mainStartMs)} · ready ${f(it.readyMs)} · window ${f(it.windowMs)} · navigation ${f(it.navigationMs)} · DCL ${f(it.dclMs)} · loading end ${f(it.loadingEndMs)} · transports ${(st.transports || []).map(t => t.type).join('+') || '–'} · devices ${st.connected ?? '–'}/${st.devices ?? '–'}${it.injectedServed ? ` · held ${it.injectedServed}` : ''}${it.leftovers ? ` · ${it.leftovers} LEFTOVER processes killed` : ''}${it.errors.length ? ` · ERRORS ${it.errors.join('; ').slice(0, 200)}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`);
+        log(`${a.side} desktop ${a.case} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · main ${f(it.mainStartMs)} · ready ${f(it.readyMs)} · window ${f(it.windowMs)} · navigation ${f(it.navigationMs)} · DCL ${f(it.dclMs)} · loading end ${f(it.loadingEndMs)} · suite:interactive ${f(it.marks['suite:interactive'])} · transports ${(st.transports || []).map(t => t.type).join('+') || '–'} · devices ${st.connected ?? '–'}/${st.devices ?? '–'}${it.injectedServed ? ` · held ${it.injectedServed}` : ''}${it.leftovers ? ` · ${it.leftovers} LEFTOVER processes killed` : ''}${it.errors.length ? ` · ERRORS ${it.errors.join('; ').slice(0, 200)}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`);
     }
     fs.rmSync(sessionDir, { recursive: true, force: true });
     record.meta.powerEnd = rig.powerState();

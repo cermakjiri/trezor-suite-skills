@@ -132,8 +132,9 @@ const visit = async (dir, { net }) => {
             return {
                 T: { loading: T.loading, bundle: T.bundle, content: T.content, contentTestid: T.contentTestid, contentFrame: T.contentFrame, longtasks: T.longtasks, calibMs: T.calibMs, bundleOpacity: T.bundleOpacity },
                 marks: performance.getEntriesByType('mark').map(m => [m.name, m.startTime]),
+                measures: performance.getEntriesByType('measure').filter(m => m.name.startsWith('suite:')).map(m => [m.name, m.startTime, m.duration]),
                 paint: performance.getEntriesByType('paint').map(m => [m.name, m.startTime]),
-                nav: nav && { responseEnd: nav.responseEnd, transferSize: nav.transferSize },
+                nav: nav && { requestStart: nav.requestStart, responseEnd: nav.responseEnd, domContentLoadedEventEnd: nav.domContentLoadedEventEnd, transferSize: nav.transferSize },
                 own: res.filter(r => r.name.startsWith('/')),
                 path: location.pathname,
                 heapMiB: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null,
@@ -199,7 +200,12 @@ const derive = (d, injected) => {
         bundleLoaderVisibleMs: visibleMs,
         longTaskMsBeforeLoadingEnd: lt.reduce((s, [, du]) => s + du, 0),
         longTasksBeforeLoadingEnd: lt.length,
-        marks: Object.fromEntries((d.marks || []).filter(([n]) => n.startsWith('suite:'))),
+        // Suite's lifecycle marks (suite:init, suite:ready, suite:interactive) and, from PR 35672 on, a measure of each;
+        // the first entry of a name, as the app's own reader takes it
+        marks: Object.fromEntries((d.marks || []).filter(([n]) => n.startsWith('suite:')).reverse()),
+        measures: Object.fromEntries((d.measures || []).map(([n, s, du]) => [n, { start: s, end: s + du }]).reverse()),
+        requestStartMs: d.nav?.requestStart ?? null,
+        dclMs: d.nav?.domContentLoadedEventEnd ?? null,
         fcpMs: ((d.paint || []).find(([n]) => n === 'first-contentful-paint') || [])[1] ?? null,
         navTransfer: d.nav ? d.nav.transferSize : null,
         jsRequests: js.length,
@@ -278,7 +284,7 @@ try {
         fs.rmSync(dir, { recursive: true, force: true });
         const f = v => (typeof v === 'number' ? v.toFixed(0) : '–');
         const failedText = Object.entries(it.failedByHost).map(([h, x]) => `${h} ×${x.n} ${x.error || ''}`.trim()).join(', ');
-        log(`${a.side} ${a.case}${a.rate !== 1 ? `@${a.rate}x` : ''} ${a.route} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · loading end ${f(it.loadingEndMs)} · chunks ${f(it.chunkStartMs)}→${f(it.chunkEndMs)} (start vs loading end ${f(it.chunkStartVsLoadingEndMs)}) · BundleLoader ${it.bundleLoaderShown ? `${f(it.bundleLoaderMs)} ms, visible ${f(it.bundleLoaderVisibleMs)}` : 'no'} · js before page ${(it.jsBytesBeforePage / 1024).toFixed(0)} KB · cache ${it.jsFromCache}/${it.jsRequests}${failedText ? ` · FAILED REQUESTS ${failedText}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`);
+        log(`${a.side} ${a.case}${a.rate !== 1 ? `@${a.rate}x` : ''} ${a.route} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · loading end ${f(it.loadingEndMs)} · suite:interactive ${f(it.marks['suite:interactive'])} · chunks ${f(it.chunkStartMs)}→${f(it.chunkEndMs)} (start vs loading end ${f(it.chunkStartVsLoadingEndMs)}) · BundleLoader ${it.bundleLoaderShown ? `${f(it.bundleLoaderMs)} ms, visible ${f(it.bundleLoaderVisibleMs)}` : 'no'} · js before page ${(it.jsBytesBeforePage / 1024).toFixed(0)} KB · cache ${it.jsFromCache}/${it.jsRequests}${failedText ? ` · FAILED REQUESTS ${failedText}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`);
     }
     fs.rmSync(sessionDir, { recursive: true, force: true });
     record.meta.powerEnd = rig.powerState();
