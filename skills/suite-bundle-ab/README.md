@@ -1,0 +1,94 @@
+# suite-bundle-ab
+
+> **Status: alpha.** Shared for early testing. Expect rough edges, and please report what breaks.
+
+An [Agent Skill](https://agentskills.io) that compares the **production bundle** of two
+**Trezor Suite** revisions, for the web app and the Electron desktop renderer, and for web also
+measures whether the app **loads faster**.
+
+## What it does
+
+**Bytes** (`scripts/ab.sh`)
+
+- Builds both revisions as production webpack builds, each with the dependency tree its own
+  lockfile declares, and proves it: the toolchain and every bundled package are checked against
+  the checked-out `yarn.lock`, and the output must be a real production build.
+- Reports the **boot set** (what a user downloads before the app renders), total JS and a
+  per-chunk breakdown, in raw and gzip bytes, with what moved between the boot set and the
+  on-demand chunks and which source areas did it.
+- Can also compare the whole branch against its merge base (`--base`), isolate the React Compiler
+  (`--compiler-control`), measure the uncommitted working tree (`--worktree`) and build in
+  per-commit clones that never touch the working tree (`--clones`).
+- Restores the checkout, the stash, earlier build output and `node_modules` afterwards, also when a
+  build fails.
+
+**Loading speed, web only** (`ab.sh --load`, then `scripts/load/`)
+
+- Serves a release-profile build of each side over real HTTP with production cache headers and
+  brotli, on `http://localhost:8000`.
+- Starts a fresh Chromium for every boot from a prepared profile (a remembered wallet, or consent
+  only): cold cache, Fast 4G, warm cache and 4x CPU.
+- Times the loading screen, the `BundleLoader` and the first page, and records when the page chunk
+  is requested and how many bytes cross the wire before the page shows.
+- Runs sessions in ABBA order and calls a difference only when the sessions of the two sides
+  separate (permutation p ≤ 0.1). A positive control holds the page chunk for 6 s to prove the
+  instrument sees a delay.
+- Proves in every session that the served build carries its own commit and not the other side's,
+  and reports failed requests and timeouts per side.
+
+## What it will not do
+
+Measure runtime CPU or rendering after the app has loaded (that is
+[`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill)), compare suite-native
+bundles or dev builds, time builds or CI, or write the optimization.
+
+## Requirements
+
+| | |
+| --- | --- |
+| A `trezor-suite` checkout with `node_modules` (`yarn`) | builds run in it, or in clones of it |
+| Node.js, bash, git | `ab.sh` and the zero-dependency scripts |
+| [`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill) installed at `~/.claude/skills/suite-perf-ab` | only for `--clones` and the loading part: they use its clones, its machine and emulator locks, its power gate and its statistics |
+| macOS on APFS | clones and browser profiles are `clonefile()` copies |
+| Playwright Chromium (`yarn playwright install chromium`) | the loading part |
+| Docker Desktop | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`) |
+
+Clones live in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`). Keep loading runs
+there too (`runs/<name>`), not in a temporary folder.
+
+## Install
+
+The repo **is** the skill folder, so installing is one `git clone` into a skills directory:
+
+```bash
+git clone https://github.com/cermakjiri/suite-bundle-ab-skill.git ~/.claude/skills/suite-bundle-ab
+```
+
+Start a new session, then check it is there by typing `/suite-bundle-ab`.
+
+## Use it
+
+Run your agent from the `trezor-suite` checkout. The skill triggers on intent:
+
+- `did my last commit make the bundle bigger?`
+- `how much of the boot set does this branch add?`
+- `does this preload make the web app load faster?`
+
+The scripts also run by hand:
+
+```bash
+SK=~/.claude/skills/suite-bundle-ab/scripts
+bash $SK/ab.sh                              # HEAD~1 → HEAD, web + desktop
+bash $SK/ab.sh --old <ref> --new <ref>
+bash $SK/ab.sh --clones --load --platform web --out ~/.local/share/suite-bundle-ab/runs/<name>
+
+L=$SK/load
+OUT=~/.local/share/suite-bundle-ab/runs/<name>
+node $L/prep.mjs --out $OUT --device        # remembered-wallet profile (wipes the emulator)
+node $L/prep.mjs --out $OUT                 # consent-only profile
+node $L/plan.mjs --out $OUT                 # cold, Fast 4G, warm, control
+node $L/agg.mjs --out $OUT                  # → $OUT/load/report.md
+```
+
+`SKILL.md` has the method and how to read a result. `references/pitfalls.md` lists the ways this
+repo has already produced confidently wrong numbers.
