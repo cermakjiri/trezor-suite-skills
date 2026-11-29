@@ -4,7 +4,9 @@
  * median of one side beyond every one of the other) and the permutation p over session medians.
  * A direction is called only when the sessions separate fully and p ≤ 0.1 (4 v 4 separated is
  * p 0.029; 2 v 2 can never be called). The control pass reports how much of the injected delay
- * each side's time to page absorbed.
+ * each side's time to page absorbed. Web and desktop passes (boot-desktop.mjs, meta.platform)
+ * get a section each: desktop times count from the spawn of the Electron process and split into
+ * the main process, the renderer spawn and the renderer boot.
  *
  *   node agg.mjs --out <dir>     → <out>/load/summary.json, <out>/load/report.md (also printed)
  */
@@ -26,11 +28,23 @@ for (const f of fs.readdirSync(SESSIONS).filter(x => /^[a-z0-9_]+-\d+-[AB]\.json
 }
 if (!Object.keys(byPass).length) throw new Error(`no complete sessions in ${SESSIONS}`);
 
-const METRICS = [
+const WEB_METRICS = [
     'timeToPageMs', 'timeToPageFrameMs', 'loadingEndMs', 'pageAfterLoadingMs', 'chunkStartMs', 'chunkEndMs', 'chunkStartVsLoadingEndMs',
     'chunkEndVsLoadingEndMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'longTaskMsBeforeLoadingEnd', 'fcpMs', 'calibMs', 'heapMiB',
     'bytesBeforePage', 'jsBytesBeforePage', 'jsDecodedBeforePage', 'requestsBeforePage', 'bytesTotal',
 ];
+// desktop: every time is ms since the spawn of the Electron process (boot-desktop.mjs)
+const DESKTOP_METRICS = [
+    'timeToPageMs', 'timeToPageFrameMs', 'mainStartMs', 'readyMs', 'windowMs', 'navigationMs', 'dclMs', 'fcpMs', 'loadingStartMs', 'loadingEndMs',
+    'navToPageMs', 'navToLoadingEndMs', 'pageAfterLoadingMs', 'windowToNavMs', 'navToDclMs', 'dclToLoadingEndMs', 'mainToWindowMs',
+    'longTaskMsBeforeLoadingEnd', 'mainCpuMs', 'rendererCpuMs', 'gpuCpuMs', 'utilityCpuMs', 'calibMs', 'heapMiB', 'exitMs',
+];
+const METRICS = [...new Set([...WEB_METRICS, ...DESKTOP_METRICS])];
+// phases between the desktop milestones, per launch
+const phases = it => {
+    const d = (x, y) => (typeof it[x] === 'number' && typeof it[y] === 'number' ? it[y] - it[x] : null);
+    return { ...it, mainToWindowMs: d('mainStartMs', 'windowMs'), windowToNavMs: d('windowMs', 'navigationMs'), navToDclMs: d('navigationMs', 'dclMs'), dclToLoadingEndMs: d('dclMs', 'loadingEndMs') };
+};
 const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const med = xs => {
     const x = xs.filter(v => v !== null);
@@ -41,13 +55,14 @@ const ok = it => !it.timedOut;
 const summary = {};
 for (const [pass, sessions] of Object.entries(byPass)) {
     const meta = sessions[0].rec.meta;
+    const platform = meta.platform || 'web';
     const isCtl = sessions.some(s => s.rec.meta.inject > 0);
-    const res = { pass, meta: { case: meta.case, route: meta.route, rate: meta.rate, k: meta.k, inject: meta.inject, profile: path.basename(meta.profile), origin: meta.origin, transport: meta.transport || null, spec: meta.spec, A: null, B: null }, sessions: {}, metrics: {}, control: null };
+    const res = { pass, platform, meta: { case: meta.case, route: meta.route, rate: meta.rate, k: meta.k, inject: meta.inject, injectFile: meta.injectFile || null, profile: path.basename(meta.profile), origin: meta.origin || null, transport: meta.transport || null, electron: ['A', 'B'].map(x => sessions.find(s => s.side === x)?.rec.meta.electron).filter(Boolean).join(' → ') || null, spec: meta.spec, A: null, B: null }, sessions: {}, metrics: {}, control: null };
     for (const side of ['A', 'B']) {
         const ss = sessions.filter(s => s.side === side).sort((x, y) => x.n - y.n);
         if (ss.length) res.meta[side] = { label: ss[0].rec.meta.label, sha: ss[0].rec.meta.sha };
         res.sessions[side] = ss.map(s => {
-            const its = s.rec.iterations;
+            const its = s.rec.iterations.map(it => (platform === 'desktop' ? phases(it) : it));
             const plain = its.filter(it => !it.injected && ok(it));
             const o = { n: s.n, boots: its.length, power: s.rec.meta.power && s.rec.meta.power.source, commit: s.rec.meta.commitInBundle };
             for (const m of METRICS) o[m] = med(plain.map(it => num(it[m])));
@@ -55,14 +70,25 @@ for (const [pass, sessions] of Object.entries(byPass)) {
             o.bundleVisible = plain.filter(it => it.bundleLoaderVisibleMs > 0).length;
             o.plainBoots = plain.length;
             o.timedOut = its.filter(it => it.timedOut).length;
-            o.wrongPath = its.filter(it => it.path !== s.rec.meta.route).length;
-            o.chunkMissing = its.filter(it => it.chunkStartMs === null).length;
-            o.pageChunkRequestsMax = Math.max(0, ...its.map(it => it.pageChunkRequests || 0));
-            o.jsCacheRatio = med(its.map(it => (it.jsRequests ? it.jsFromCache / it.jsRequests : null)));
             o.testids = [...new Set(its.map(it => it.contentTestid).filter(Boolean))];
-            // null: a session recorded before boots counted failed requests
-            o.failedRequests = med(its.map(it => num(it.failedRequests)));
-            o.failedHosts = [...new Set(its.flatMap(it => Object.keys(it.failedByHost || {})))];
+            if (platform === 'desktop') {
+                o.initScriptMissed = its.filter(it => it.initScriptMissed).length;
+                o.leftovers = its.reduce((x, it) => x + (it.leftovers || 0), 0);
+                o.errors = [...new Set(its.flatMap(it => it.errors || []))];
+                o.transports = [...new Set(its.map(it => ((it.store && it.store.transports) || []).map(t => t.type).join('+') || '–'))];
+                o.devices = [...new Set(its.map(it => (it.store ? `${it.store.connected}/${it.store.devices}` : '?')))];
+                o.lifecycle = [...new Set(its.map(it => (it.store && it.store.lifecycle) || '?'))];
+                o.transport = s.rec.meta.transport;
+                o.injectedServed = its.filter(it => it.injected).map(it => it.injectedServed);
+            } else {
+                o.wrongPath = its.filter(it => it.path !== s.rec.meta.route).length;
+                o.chunkMissing = its.filter(it => it.chunkStartMs === null).length;
+                o.pageChunkRequestsMax = Math.max(0, ...its.map(it => it.pageChunkRequests || 0));
+                o.jsCacheRatio = med(its.map(it => (it.jsRequests ? it.jsFromCache / it.jsRequests : null)));
+                // null: a session recorded before boots counted failed requests
+                o.failedRequests = med(its.map(it => num(it.failedRequests)));
+                o.failedHosts = [...new Set(its.flatMap(it => Object.keys(it.failedByHost || {})))];
+            }
             if (isCtl) {
                 const inj = its.filter(it => it.injected && ok(it));
                 o.inj = {};
@@ -111,22 +137,43 @@ const shown = (r, side) => {
     const of = ss.reduce((x, s) => x + s.plainBoots, 0);
     return `${n}/${of}${n ? `, ${ms(r.metrics.bundleLoaderMs[side])} ms` : ''}`;
 };
-const ORDER = ['cold', 'thr', 'warm', 'cold4x', 'connect'];
+const ORDER = ['cold', 'thr', 'warm', 'cold4x', 'connect', 'dcold', 'dwarm'];
+const isControl = x => x === 'ctl' || x === 'dctl';
 const passes = Object.keys(summary).sort((x, y) => {
-    const ix = ORDER.indexOf(x) < 0 ? (x === 'ctl' ? 99 : 50) : ORDER.indexOf(x);
-    const iy = ORDER.indexOf(y) < 0 ? (y === 'ctl' ? 99 : 50) : ORDER.indexOf(y);
+    const ix = ORDER.indexOf(x) < 0 ? (isControl(x) ? 99 : 50) : ORDER.indexOf(x);
+    const iy = ORDER.indexOf(y) < 0 ? (isControl(y) ? 99 : 50) : ORDER.indexOf(y);
     return ix - iy || x.localeCompare(y);
 });
+const webPasses = passes.filter(p => summary[p].platform !== 'desktop');
+const desktopPasses = passes.filter(p => summary[p].platform === 'desktop');
 const CASES = { cold: 'cold cache', throttled: 'cold cache, Fast 4G', warm: 'warm cache (3rd visit)' };
+const DESKTOP_CASES = { cold: 'cold launch', warm: 'warm launch (3rd)' };
 const label = r =>
-    `${r.pass}: ${CASES[r.meta.case] || r.meta.case}, ${r.meta.rate}x CPU, ${r.meta.route}` +
-    `${r.meta.inject ? `, +${r.meta.inject} ms on the page chunk` : ''}${r.meta.profile !== 'wallet' ? `, profile ${r.meta.profile}` : ''}` +
-    `${/emulator/.test(r.meta.transport || '') ? ', emulator connected through the Bridge' : ''}`;
-const any = Object.values(summary)[0];
-const origins = [...new Set(Object.values(summary).map(r => r.meta.origin).filter(Boolean))];
-// sessions recorded before boots named their transport ran against whatever Bridge was up
-const untold = Object.values(summary).some(r => !r.meta.transport);
+    r.platform === 'desktop'
+        ? `${r.pass}: ${DESKTOP_CASES[r.meta.case] || r.meta.case}${r.meta.rate !== 1 ? `, renderer ${r.meta.rate}x CPU` : ''}${r.meta.inject ? `, +${r.meta.inject} ms on ${r.meta.injectFile || 'the entry chunk'}` : ''}${r.meta.profile !== 'desktop-wallet' ? `, profile ${r.meta.profile}` : ''}`
+        : `${r.pass}: ${CASES[r.meta.case] || r.meta.case}, ${r.meta.rate}x CPU, ${r.meta.route}` +
+          `${r.meta.inject ? `, +${r.meta.inject} ms on the page chunk` : ''}${r.meta.profile !== 'wallet' ? `, profile ${r.meta.profile}` : ''}` +
+          `${/emulator/.test(r.meta.transport || '') ? ', emulator connected through the Bridge' : ''}`;
 const L = [];
+const metricTable = (r, keys) => {
+    L.push('');
+    L.push('| metric | A | B | Δ | sessions |');
+    L.push('|---|---|---|---|---|');
+    for (const k of keys) {
+        const x = r.metrics[k];
+        if (!x || (x.A === null && x.B === null)) continue;
+        const isBytes = /bytes/i.test(k) && k !== 'requestsBeforePage';
+        L.push(`| ${k} | ${isBytes ? kb(x.A) : ms(x.A)} | ${isBytes ? kb(x.B) : ms(x.B)} | ${isBytes ? (x.delta === null ? '–' : `${x.delta >= 0 ? '+' : '−'}${(Math.abs(x.delta) / 1024).toFixed(1)} KB`) : sms(x.delta)} | ${x.sep || '–'}${x.p !== null && x.p !== undefined ? `, p ${x.p.toFixed(3)}` : ''} |`);
+    }
+};
+const controlLine = (c, what) =>
+    `**Positive control** (${what}): A absorbs ${ms(c.A.landingPct)} % of the delay in time to page, B ${ms(c.B.landingPct)} % · ${c.valid ? `the instrument sees the delay (a side lands within ${LANDED_PCT.join('–')} %)` : `**NOT VALID**: neither side lands within ${LANDED_PCT.join('–')} % — the timings above cannot be trusted`}`;
+
+if (webPasses.length) {
+const any = summary[webPasses[0]];
+const origins = [...new Set(webPasses.map(p => summary[p].meta.origin).filter(Boolean))];
+// sessions recorded before boots named their transport ran against whatever Bridge was up
+const untold = webPasses.some(p => !summary[p].meta.transport);
 L.push(`## Loading speed — web, release builds: A = ${any.meta.A?.label} ${any.meta.A?.sha?.slice(0, 10)} → B = ${any.meta.B?.label} ${any.meta.B?.sha?.slice(0, 10)}`);
 L.push('');
 L.push('Median of session medians (ms, KB brotli on the wire), ABBA sessions. "Page" is the first element only the page chunk defines; "InitialLoading end" is when `@suite/loading` left the DOM.');
@@ -134,7 +181,7 @@ L.push(`Served on ${origins.join(', ') || '?'}. ${untold ? '**Recorded before bo
 L.push('');
 L.push('| pass | time to page A → B | Δ | call | BundleLoader shown A / B | page-chunk request vs InitialLoading end A / B | InitialLoading end Δ | JS before page A → B |');
 L.push('|---|---|---|---|---|---|---|---|');
-for (const p of passes.filter(x => x !== 'ctl')) {
+for (const p of webPasses.filter(x => x !== 'ctl')) {
     const r = summary[p];
     const m = r.metrics;
     L.push(`| ${label(r)} | ${ms(m.timeToPageMs.A)} → ${ms(m.timeToPageMs.B)} | ${sms(m.timeToPageMs.delta)} | ${verdict(m.timeToPageMs)} | ${shown(r, 'A')} / ${shown(r, 'B')} | ${sms(m.chunkStartVsLoadingEndMs.A)} / ${sms(m.chunkStartVsLoadingEndMs.B)} | ${sms(m.loadingEndMs.delta)} (${m.loadingEndMs.called ? `**${m.loadingEndMs.sep}**` : m.loadingEndMs.sep || '–'}) | ${kb(m.jsBytesBeforePage.A)} → ${kb(m.jsBytesBeforePage.B)} |`);
@@ -146,18 +193,11 @@ if (summary.ctl) {
 }
 L.push('');
 L.push('### Details per pass');
-for (const p of passes) {
+for (const p of webPasses) {
     const r = summary[p];
     L.push('');
     L.push(`**${label(r)}** — ${r.sessions.A.length} v ${r.sessions.B.length} sessions × k ${r.meta.k} · page ${r.meta.spec.page || '–'} → group ${r.meta.spec.group}, chunks ${r.meta.spec.chunkIds.join(', ')} (page chunk ${r.meta.spec.pageChunk})`);
-    L.push('');
-    L.push('| metric | A | B | Δ | sessions |');
-    L.push('|---|---|---|---|---|');
-    for (const k of ['timeToPageMs', 'timeToPageFrameMs', 'loadingEndMs', 'pageAfterLoadingMs', 'chunkStartVsLoadingEndMs', 'chunkEndVsLoadingEndMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'longTaskMsBeforeLoadingEnd', 'fcpMs', 'jsBytesBeforePage', 'bytesBeforePage', 'requestsBeforePage', 'bytesTotal', 'calibMs']) {
-        const x = r.metrics[k];
-        const isBytes = /bytes/i.test(k) && k !== 'requestsBeforePage';
-        L.push(`| ${k} | ${isBytes ? kb(x.A) : ms(x.A)} | ${isBytes ? kb(x.B) : ms(x.B)} | ${isBytes ? (x.delta === null ? '–' : `${x.delta >= 0 ? '+' : '−'}${(Math.abs(x.delta) / 1024).toFixed(1)} KB`) : sms(x.delta)} | ${x.sep || '–'}${x.p !== null && x.p !== undefined ? `, p ${x.p.toFixed(3)}` : ''} |`);
-    }
+    metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'loadingEndMs', 'pageAfterLoadingMs', 'chunkStartVsLoadingEndMs', 'chunkEndVsLoadingEndMs', 'bundleLoaderMs', 'bundleLoaderVisibleMs', 'longTaskMsBeforeLoadingEnd', 'fcpMs', 'jsBytesBeforePage', 'bytesBeforePage', 'requestsBeforePage', 'bytesTotal', 'calibMs']);
     for (const side of ['A', 'B']) {
         const ss = r.sessions[side];
         const sumOf = k => ss.reduce((x, s) => x + s[k], 0);
@@ -169,6 +209,50 @@ for (const p of passes) {
 }
 L.push('');
 L.push('KB are 1024 bytes of brotli-compressed transfer. A call needs every session median of one side beyond every one of the other and p ≤ 0.1.');
+}
+
+// ------------------------------------------------------------------ desktop
+if (desktopPasses.length) {
+    const any = summary[desktopPasses[0]];
+    const transports = [...new Set(desktopPasses.map(p => summary[p].meta.transport))];
+    const electrons = [...new Set(desktopPasses.map(p => summary[p].meta.electron))];
+    if (L.length) L.push('');
+    L.push(`## Loading speed — desktop, release builds: A = ${any.meta.A?.label} ${any.meta.A?.sha?.slice(0, 10)} → B = ${any.meta.B?.label} ${any.meta.B?.sha?.slice(0, 10)}`);
+    L.push('');
+    L.push('Median of session medians, ms from the spawn of the Electron process, ABBA sessions. "Page" is the first element only the page defines (its testids from the web build\'s page chunk: the same source); "InitialLoading end" is when `@suite/loading` left the DOM.');
+    L.push(`Unpacked release app (dist/ + build/, no asar), Electron ${electrons.join(', ')}. ${transports.map(t => (t === 'own' ? 'Nothing answered on 127.0.0.1:21328: the app started its bundled Bridge and found no device.' : t === 'emulator' ? "The rig's trezor-user-env Bridge answered on 127.0.0.1:21328: the app used it, with the emulator connected (the remembered device: the loading screen does not wait for it)." : `Transport ${t}.`)).join(' ')}`);
+    L.push('');
+    L.push('| pass | time to page A → B | Δ | call | process → window A / B | window → navigation A / B | navigation → InitialLoading end A / B | InitialLoading end Δ | page after InitialLoading A / B |');
+    L.push('|---|---|---|---|---|---|---|---|---|');
+    for (const p of desktopPasses.filter(x => !isControl(x))) {
+        const r = summary[p];
+        const m = r.metrics;
+        L.push(`| ${label(r)} | ${ms(m.timeToPageMs.A)} → ${ms(m.timeToPageMs.B)} | ${sms(m.timeToPageMs.delta)} | ${verdict(m.timeToPageMs)} | ${ms(m.windowMs.A)} / ${ms(m.windowMs.B)} | ${ms(m.windowToNavMs.A)} / ${ms(m.windowToNavMs.B)} | ${ms(m.navToLoadingEndMs.A)} / ${ms(m.navToLoadingEndMs.B)} | ${sms(m.loadingEndMs.delta)} (${m.loadingEndMs.called ? `**${m.loadingEndMs.sep}**` : m.loadingEndMs.sep || '–'}) | ${ms(m.pageAfterLoadingMs.A)} / ${ms(m.pageAfterLoadingMs.B)} |`);
+    }
+    for (const p of desktopPasses.filter(isControl)) {
+        const r = summary[p];
+        L.push('');
+        L.push(`${controlLine(r.control, `${r.meta.injectFile || 'the entry chunk'} held ${r.meta.inject} ms on launches 1, 2 of every 4`)}.`);
+    }
+    L.push('');
+    L.push('### Details per desktop pass');
+    for (const p of desktopPasses) {
+        const r = summary[p];
+        L.push('');
+        L.push(`**${label(r)}** — ${r.sessions.A.length} v ${r.sessions.B.length} sessions × k ${r.meta.k} · page ${r.meta.spec.page || '–'} (${r.meta.spec.content === 'auto' ? `${r.meta.spec.testidsTotal} page testids` : r.meta.spec.content})`);
+        metricTable(r, ['timeToPageMs', 'timeToPageFrameMs', 'mainStartMs', 'mainToWindowMs', 'readyMs', 'windowMs', 'windowToNavMs', 'navigationMs', 'navToDclMs', 'dclMs', 'dclToLoadingEndMs', 'fcpMs', 'loadingEndMs', 'navToLoadingEndMs', 'pageAfterLoadingMs', 'navToPageMs', 'longTaskMsBeforeLoadingEnd', 'mainCpuMs', 'rendererCpuMs', 'gpuCpuMs', 'utilityCpuMs', 'calibMs', 'exitMs']);
+        for (const side of ['A', 'B']) {
+            const ss = r.sessions[side];
+            const sumOf = k => ss.reduce((x, s) => x + s[k], 0);
+            const proofs = ss.map(s => (s.commit ? `${s.commit.own}/${s.commit.other}${s.commit.mainOwn ? '' : ' **main lacks its commit**'}${s.commit.mainOther ? " **main has the other side's**" : ''}` : '?')).join(' ');
+            const errors = [...new Set(ss.flatMap(s => s.errors))];
+            L.push('');
+            L.push(`${side} checks: timeouts ${sumOf('timedOut')} · init script missed ${sumOf('initScriptMissed')} · leftover processes killed ${sumOf('leftovers')} · transports ${[...new Set(ss.flatMap(s => s.transports))].join(', ')} · devices connected/known ${[...new Set(ss.flatMap(s => s.devices))].join(', ')} · lifecycle ${[...new Set(ss.flatMap(s => s.lifecycle))].join(', ')}${r.control ? ` · held launches served the file ${ss.flatMap(s => s.injectedServed).join(' ')}` : ''} · power ${[...new Set(ss.map(s => s.power))].join(',')} · renderer files with the commit own/other per session ${proofs} (dist/app.js checked too) · page shown by ${[...new Set(ss.flatMap(s => s.testids))].join(', ') || '–'}${errors.length ? ` · **errors** ${errors.slice(0, 4).join('; ')}` : ''}`);
+        }
+    }
+    L.push('');
+    L.push('A call needs every session median of one side beyond every one of the other and p ≤ 0.1. Process → window is the main process (Electron start, app.js, modules) before the window exists; window → navigation is the renderer process spawn until the first document; the rest is the renderer.');
+}
 const text = L.join('\n');
 fs.writeFileSync(path.join(LOAD, 'report.md'), `${text}\n`);
 console.log(text);

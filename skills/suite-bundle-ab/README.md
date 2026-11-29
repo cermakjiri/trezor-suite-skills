@@ -3,8 +3,8 @@
 > **Status: alpha.** Shared for early testing. Expect rough edges, and please report what breaks.
 
 An [Agent Skill](https://agentskills.io) that compares the **production bundle** of two
-**Trezor Suite** revisions, for the web app and the Electron desktop renderer, and for web also
-measures whether the app **loads faster**.
+**Trezor Suite** revisions, for the web app and the Electron desktop renderer, and measures whether
+the app **loads faster**: the web app over real HTTP, the desktop app from its launch.
 
 ## What it does
 
@@ -36,6 +36,17 @@ measures whether the app **loads faster**.
 - Proves in every session that the served build carries its own commit and not the other side's,
   and reports failed requests and timeouts per side.
 
+**Loading speed, desktop** (`ab.sh --load --platform desktop`, then `scripts/load --platform desktop`)
+
+- Builds each side's desktop app in the release profile (renderer and main process) and runs it
+  unpacked with the Electron version its lockfile declares.
+- Launches it on a copy of a prepared profile and times it from the process spawn: the main
+  process until the window exists, the renderer spawn, the boot until the loading screen ends and
+  the first page. A small hook preloaded into the main process records it; no test driver sits in
+  the launch.
+- Same ABBA sessions, statistics and commit proof as web; the positive control holds the
+  renderer's entry chunk.
+
 ## What it will not do
 
 Measure runtime CPU or rendering after the app has loaded (that is
@@ -52,6 +63,7 @@ bundles or dev builds, time builds or CI, or write the optimization.
 | macOS on APFS | clones and browser profiles are `clonefile()` copies |
 | Playwright Chromium (`yarn playwright install chromium`) | the loading part |
 | Docker Desktop | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`) |
+| Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`) | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it |
 
 Clones live in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`). Keep loading runs
 there too (`runs/<name>`), not in a temporary folder.
@@ -88,6 +100,11 @@ node $L/prep.mjs --out $OUT --device        # remembered-wallet profile (wipes t
 node $L/prep.mjs --out $OUT                 # consent-only profile
 node $L/plan.mjs --out $OUT                 # cold, Fast 4G, warm, control
 node $L/agg.mjs --out $OUT                  # → $OUT/load/report.md
+
+# desktop: build with --platform desktop (or both), then
+node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator
+node $L/plan.mjs --out $OUT --platform desktop   # cold launch, warm launch, control
+node $L/agg.mjs --out $OUT
 ```
 
 `SKILL.md` has the method and how to read a result. `references/pitfalls.md` lists the ways this

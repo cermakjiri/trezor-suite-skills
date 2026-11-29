@@ -20,14 +20,18 @@
  * the same origin (IndexedDB belongs to it). If the change under test migrates storage, prepare
  * one profile per side (--label, --name) and boot each side with its own.
  * Writes <out>/load/profiles/<name>/ and <name>.json. Run outside the Bash sandbox.
+ *
+ * --platform desktop prepares an Electron profile for the desktop boots instead (prep-desktop.mjs):
+ * "desktop-wallet" with --device, "desktop-consent" without; --port and --host do not apply.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { cli, log, sideOf, loadDir, pageSpec, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, contextOptions, CACHE_DIRS, RIG, locks } from './lib.mjs';
 
-const USAGE = 'node prep.mjs --out <dir> [--device [--keep-emulator]] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
+const USAGE = 'node prep.mjs --out <dir> [--platform web|desktop] [--device [--keep-emulator]] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
 const a = cli({
     out: { required: true },
+    platform: { default: 'web' },
     device: { type: 'boolean', default: false },
     'keep-emulator': { type: 'boolean', default: false },
     label: { default: 'old' },
@@ -37,6 +41,12 @@ const a = cli({
     repo: {},
 }, USAGE);
 if (a.keepEmulator && !a.device) throw new Error('--keep-emulator goes with --device');
+if (!['web', 'desktop'].includes(a.platform)) throw new Error('--platform is web or desktop');
+if (a.platform === 'desktop') {
+    const { prepDesktop } = await import('./prep-desktop.mjs');
+    await prepDesktop(a);
+    process.exit(0);
+}
 const side = sideOf(a.out, a.label);
 const NAME = a.name || (a.device ? 'wallet' : 'consent');
 const PROFILES = path.join(loadDir(a.out), 'profiles');

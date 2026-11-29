@@ -290,3 +290,60 @@ They did not hold the spinner, but the boot was not the one users get. The scrip
 each boot counts failed requests per host, and `agg.mjs` prints them in every side's checks. A
 profile still belongs to the origin it was prepared on; `--host` and `--port` exist to read an old
 profile, not to pick another origin.
+
+## Loading speed (desktop)
+
+**Playwright's Electron launcher holds `ready`.** `_electron.launch` adds `-r loader.js`, and the
+loader swallows the app's `ready` event until Playwright has connected over the inspector and CDP
+(`playwright-core/lib/server/electron/loader.js`), then also appends Playwright's Chromium switches.
+Every main-process milestone after `ready` carries that connection time. The timed launches start
+Electron themselves with their own `-r desktop-hook.cjs`, which only listens; Playwright drives
+prep, which is not timed. The perf-ab rig's desktop sessions use `_electron.launch`: fine for an
+interaction on a loaded app, not for the launch itself.
+
+**A Bridge on 127.0.0.1:21328 decides the desktop boot.** Desktop main checks that address before
+it starts its bundled Bridge and uses whatever answers (`suite-app/desktop-app-main/src/modules/bridge.ts`).
+Docker Desktop publishes the port for as long as a trezor-user-env container runs, Bridge started
+or not. So on this machine a desktop launch either connects the emulator through that Bridge, or
+(the container up, its Bridge stopped) finds the port taken and nothing answering. An installed
+Trezor Suite holds the port too. `desktop.mjs bridgeState` names the state, the plan fixes it for
+the run, each session checks it again, and the web lesson applies: an emulator stopped behind the
+Bridge would add 4 s to every launch, so emulator sessions go through `ensureDevice`.
+
+**An init script sent over the window's DevTools protocol misses the first document.** Attaching
+`webContents.debugger` the moment the window's webContents exists and sending
+`Page.addScriptToEvaluateOnNewDocument` completed ~100 ms after the first navigation had started,
+in all three launches of a stand-in app (2026-11-29): no record, every launch timed out. The same
+race is why the perf-ab rig relaunches when its probes miss. The hook registers the init script as
+a session preload at `ready`, before any window exists, and reads it back from the preload world
+(999); the DOM and the performance timeline are the page's there. A CPU throttle sent the same way
+never reached the renderer (the calibration loop read 10–12 ms at "4x"), so desktop offers none.
+
+**Desktop Suite speaks the Mac's language.** Without `--lang`, the app follows the system
+language: on a Mac set to another language prep's "Continue" button did not exist and prep waited
+for discovery that never started. Every desktop launch passes `--lang=en-US` (web pins `en-US` through the browser
+context) and prep clicks by test id.
+
+**The desktop app checks where its page lives.** Main validates every IPC sender as
+`relative(dirname of dist/app.js, page path) === '../build/index.html'`
+(`packages/ipc-proxy/src/validateIpcMessage.ts`). Node resolves symlinks for the main script, so an
+app dir whose `dist` or `build` is a symlink to the kept builds fails the handshake: a blank window,
+no store, a hang dialog after 30 s. The load scripts assemble a real directory with clonefile
+copies (`load/apps/<name>/`).
+
+**An unpacked app is version 1.0.0.** `app.getVersion()` reads the app dir's `package.json`, and
+`suite-app/desktop-app/package.json` says 1.0.0; electron-builder writes the Suite version in
+(`extraMetadata`), and Suite's e2e set it through `PLAYWRIGHT_RUN`, which also changes other code
+paths. `build-main.js` writes `version` and `name` into the kept `package.json` the way the
+packaged app has them, so the message system and analytics see the real version.
+
+**Clones have no Electron binary.** They are installed with `yarn install --mode=skip-build`, so
+`electron/install.js` never ran and `node_modules/electron/dist` does not exist (in the main
+checkout either, at the time of writing). `desktop.mjs electronBinary` extracts the zip of the
+version the side locks from `~/Library/Caches/electron` into `$BUNDLE_AB_HOME/electron`; when the
+zip is missing, run `node node_modules/electron/install.js` in a checkout that locks it.
+
+**The renderer of a desktop launch reads `file://`.** Chromium keeps no V8 code cache for it
+(`desktop-file-scheme-no-code-cache`), and after the first launch of a session the OS has every
+file in its page cache. A cold desktop launch is a fresh profile, not a cold disk, and a warm one
+differs from it in stored state and GPU caches rather than in compiled code.

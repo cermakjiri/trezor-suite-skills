@@ -9,7 +9,8 @@
 #   bash ab.sh --worktree            # the uncommitted working tree (new) vs HEAD (old)
 #   bash ab.sh --no-install          # one node_modules for every side (a toolchain-fixed comparison)
 #   bash ab.sh --clones [auto|rig|fresh]  # build in per-SHA clones; the working tree is never touched
-#   bash ab.sh --load                # also a release-profile web build per side, kept for scripts/load
+#   bash ab.sh --load                # also release-profile builds per side, kept for scripts/load: web,
+#                                    # and with desktop among the platforms the desktop app (renderer + main)
 #   bash ab.sh --out <dir>           # default: $TMPDIR/suite-bundle-ab/<timestamp>-<pid>
 #   (--upstream <ref> changes the --base upstream; --allow-stale-deps measures a mismatched tree)
 #
@@ -59,7 +60,7 @@ while [ $# -gt 0 ]; do
     --no-install) INSTALL=0; shift ;;
     --allow-stale-deps) STALE_OK=1; shift ;;
     --out) OUT="${2:?--out needs a directory}"; shift 2 ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown arg: $1"; exit 2 ;;
   esac
 done
@@ -163,8 +164,12 @@ app_dir_at() { # sha platform → the repo-relative app directory holding webpac
 # Every directory any layout builds into: pre-existing ones are parked, ours removed on restore.
 build_dirs() { # platform
   if [ "$1" = web ]; then echo "suite-app/web-app/build suite/web-app/build packages/suite-web/build"
-  else echo "suite-app/desktop-app/build suite/desktop-app/build packages/suite-desktop/build"; fi
+  else echo "suite-app/desktop-app/build suite/desktop-app/build packages/suite-desktop/build suite-app/desktop-app/dist suite/desktop-app/dist"; fi
 }
+# --load keeps release builds for scripts/load: web always (its page map names the page testids
+# the desktop boots wait for too), the desktop app when desktop is among the platforms.
+LOAD_PLATFORMS="web"
+case " $PLATFORMS " in *" desktop "*) LOAD_PLATFORMS="web desktop desktop-main" ;; esac
 
 for side in "${SIDES[@]}"; do
   IFS='|' read -r label sha mode variant <<< "$side"
@@ -230,7 +235,12 @@ fi
 if [ -n "$CLONES" ]; then say "preflight: --clones $CLONES — each side builds in its own clone with its own node_modules; the working tree is not touched"
 elif [ "$INSTALL" = 1 ]; then say "preflight: yarn install --immutable follows every checkout, including the restore (--no-install skips it)"
 else say "preflight: --no-install — one node_modules serves every side"; fi
-[ "$LOAD" = 1 ] && say "preflight: --load — every side but new-nocompiler also builds web in the release profile (IS_CODESIGN_BUILD=true), kept as <label>-release-web-build for scripts/load"
+if [ "$LOAD" = 1 ]; then
+  say "preflight: --load — every side but new-nocompiler also builds web in the release profile (IS_CODESIGN_BUILD=true), kept as <label>-release-web-build for scripts/load"
+  case " $LOAD_PLATFORMS " in *" desktop "*)
+    say "preflight: --load — and the desktop app in the release profile: renderer (<label>-release-desktop-build) and main process with its runtime modules (<label>-release-desktop-main, build-main.js)" ;;
+  esac
+fi
 
 # --- helpers --------------------------------------------------------------------------------------
 parked_as() { echo "$OUT/orig/$(echo "$1" | tr / _)"; } # repo-relative build dir → its parking spot
@@ -334,6 +344,10 @@ build() { # label platform sha mode variant [release] [clone dir]
     ALLOW_STALE_DEPS="$stale" NO_REACT_COMPILER="$nocompiler" CODESIGN="$codesign" KEEP_BUILD="$keep" \
       node "$SCRIPT_DIR/clones.mjs" build --clone "$clone" --sha "$sha" --platform "$p" --label "$label" --out "$OUT" \
       < /dev/null > "$OUT/$label-$p.log" 2>&1
+  elif [ "$p" = desktop-main ]; then
+    ALLOW_DIRTY="$dirty" CODESIGN="$codesign" NODE_OPTIONS=--max-old-space-size=8192 \
+      node "$SCRIPT_DIR/build-main.js" "$REPO" "$label" "$OUT" "$sha" \
+      < /dev/null > "$OUT/$label-$p.log" 2>&1
   else
     ALLOW_DIRTY="$dirty" NO_REACT_COMPILER="$nocompiler" ALLOW_STALE_DEPS="$stale" CODESIGN="$codesign" KEEP_BUILD="$keep" \
       NODE_OPTIONS=--max-old-space-size=8192 \
@@ -417,13 +431,15 @@ if [ -n "$CLONES" ]; then
     if [ $rc -ne 0 ] || [ -z "$clone" ]; then say "ABORT no clone for $label (exit $rc) — see $OUT/clone-$label.log"; exit 1; fi
     for p in $PLATFORMS; do build "$label" "$p" "$sha" "$mode" "$variant" "" "$clone" || exit 1; done
     if [ "$LOAD" = 1 ] && [ "$variant" = as-configured ]; then
-      build "$label-release" web "$sha" "$mode" "$variant" release "$clone" || exit 1
+      for p in $LOAD_PLATFORMS; do build "$label-release" "$p" "$sha" "$mode" "$variant" release "$clone" || exit 1; done
     fi
   done
 fi
 
 # Park pre-existing build output instead of deleting it: it can belong to another session.
-[ -z "$CLONES" ] && for p in $PLATFORMS; do
+PARK_PLATFORMS="$PLATFORMS"
+[ "$LOAD" = 1 ] && case " $PARK_PLATFORMS " in *" web "*) ;; *) PARK_PLATFORMS="web $PARK_PLATFORMS" ;; esac
+[ -z "$CLONES" ] && for p in $PARK_PLATFORMS; do
   for d in $(build_dirs "$p"); do
     if [ -e "$REPO/$d" ]; then
       mv "$REPO/$d" "$(parked_as "$d")" || { say "ABORT could not park $d"; exit 1; }
@@ -464,7 +480,7 @@ done
   fi
   for p in $PLATFORMS; do build "$label" "$p" "$sha" "$mode" "$variant" || exit 1; done
   if [ "$LOAD" = 1 ] && [ "$variant" = as-configured ]; then
-    build "$label-release" web "$sha" "$mode" "$variant" release || exit 1
+    for p in $LOAD_PLATFORMS; do build "$label-release" "$p" "$sha" "$mode" "$variant" release || exit 1; done
   fi
 done
 say "=== builds done"
@@ -480,8 +496,12 @@ report() { # old new [platforms]
   [ "$CONTROL" = 1 ] && report new-nocompiler new
   if [ "$LOAD" = 1 ]; then
     echo
-    echo "_The release-profile web builds below are what scripts/load serves; the delta should match the one above._"
-    report old-release new-release web
+    echo "_The release-profile builds below are what scripts/load serves and launches; the delta should match the one above._"
+    case " $LOAD_PLATFORMS " in
+      *" desktop "*) report old-release new-release "web desktop"
+        node "$SCRIPT_DIR/mainsize.mjs" "$OUT" old-release new-release ;;
+      *) report old-release new-release web ;;
+    esac
   fi
 } > "$OUT/report.md" 2>&1
 cat "$OUT/report.md"
@@ -490,5 +510,8 @@ if [ "$LOAD" = 1 ]; then
   say "loading part (outside the sandbox, in the background; see SKILL.md):"
   say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT --device       # remembered-wallet profile (emulator)"
   say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT                # consent-only profile (connect screen)"
-  say "  node $SCRIPT_DIR/load/plan.mjs --out $OUT && node $SCRIPT_DIR/load/agg.mjs --out $OUT"
+  case " $LOAD_PLATFORMS " in *" desktop "*)
+    say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT --platform desktop --device   # desktop remembered-wallet profile" ;;
+  esac
+  say "  node $SCRIPT_DIR/load/plan.mjs --out $OUT$([ "$LOAD_PLATFORMS" != web ] && echo ' --platform both') && node $SCRIPT_DIR/load/agg.mjs --out $OUT"
 fi

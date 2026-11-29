@@ -4,10 +4,12 @@ description: >
   Compare the production bundle size of two Trezor Suite revisions — by default the current commit
   against its parent — for both the web app and the Electron desktop renderer, and report what
   actually changed: the boot set (what a user downloads before the app renders), total JS, and a
-  per-chunk breakdown, each in raw and gzip bytes with relative deltas. For web it also answers
-  "does it load faster": real-HTTP boots of both release builds (production cache headers, brotli,
-  Fast 4G) timing the loading screen, the BundleLoader and the first page, in ABBA sessions with a
-  positive control. Use it whenever someone asks whether a change grew or shrank the bundle, wants a
+  per-chunk breakdown, each in raw and gzip bytes with relative deltas. It also answers "does it
+  load faster": for web, real-HTTP boots of both release builds (production cache headers, brotli,
+  Fast 4G) timing the loading screen, the BundleLoader and the first page; for the desktop app,
+  launches of both release apps timed from the process spawn through the main process, the window
+  and the renderer boot to the first page; both in ABBA sessions with a positive control. Use it
+  whenever someone asks whether a change grew or shrank the bundle, wants a
   lazy-loading, code-splitting, dynamic-import, preload/prefetch or tree-shaking change verified,
   asks how much a dependency costs, wonders why the app got heavier or slower to open, wants chunk or
   vendor sizes compared across commits or branches, or claims a bundle or loading win that should be
@@ -15,8 +17,8 @@ description: >
   bytes between chunks, or quietly grows the total, is the thing worth catching. Reach for it on
   phrasings like bundle size, bundle bloat, initial/first load, boot cost, chunk size, gzip size,
   code splitting, lazy load, loading speed, time to first page, "loads faster", chunk waterfall,
-  BundleLoader flash, or "did this make the download smaller". Loading-speed questions belong here,
-  not in suite-perf-ab. It measures only production webpack output and ignores dev builds entirely.
+  BundleLoader flash, desktop startup or launch time, "the app opens slowly", or "did this make the
+  download smaller". Loading-speed questions, web or desktop, belong here, not in suite-perf-ab. It measures only production webpack output and ignores dev builds entirely.
   Do not use it for runtime CPU or rendering performance after the app has loaded (that is
   suite-perf-ab), for suite-native/React Native bundles, for timing builds or CI, or for writing the
   optimization itself.
@@ -41,8 +43,14 @@ silently hands you the wrong bytes.
   now sit on the critical path, does the BundleLoader still flash. Bytes alone cannot answer that:
   a change can add no byte and still save 250 ms (a preload moves a request earlier), or save 200 KB
   that no user waits for (an on-demand chunk). Builds take minutes, the boots ~15 min, outside the
-  sandbox, in the background. Web only: the desktop renderer reads its chunks from the asar on
-  disk, with no network or HTTP cache in the way, so this part does not apply to it.
+  sandbox, in the background.
+- **Desktop loading** (`ab.sh --load --platform desktop` or `both`, then `scripts/load` with
+  `--platform desktop`) — the question is how long the Electron app takes from launch to its first
+  page: the main process before the window exists (`dist/app.js`, its modules), the renderer
+  process spawn, the boot set parsed from disk, the IPC waits and helpers before the loading screen
+  ends. No network carries chunks there, so a preload or lazy split matters far less than on web;
+  what moves desktop is main-process work, renderer parse/compile and what the boot awaits. A
+  change to shared renderer code moves both platforms: run both.
 
 Loading speed is not suite-perf-ab's job: that rig measures runtime CPU of an interaction on a
 loaded app and serves builds through Playwright routes, which turn the HTTP cache off and bypass
@@ -60,6 +68,9 @@ network throttling. Report bytes and loading together, the bytes first.
 - With `--load` (web): time to the first page per case, what the user sees on the way (the
   loading screen, the BundleLoader), when the page chunk is requested, bytes on the wire before
   the page, each A → B with its call, a positive control that landed, and the regressions first.
+- With desktop loading: time from the launch to the first page, split into the main process, the
+  renderer spawn and the renderer boot, each A → B with its call, the Bridge the app found, and a
+  positive control that landed.
 
 Report a saving and a total in the same breath. Lazy-loading changes almost always shrink the boot
 set while leaving the total flat or slightly larger (code-splitting has overhead). That is a real
@@ -99,7 +110,8 @@ bash $SK/ab.sh --platform web        # or desktop; default is both
 bash $SK/ab.sh --worktree            # uncommitted working tree vs HEAD
 bash $SK/ab.sh --no-install          # one node_modules for every side: a toolchain-fixed comparison
 bash $SK/ab.sh --clones              # build in per-SHA clones; the working tree is never touched
-bash $SK/ab.sh --load                # also keep a release-profile web build per side for scripts/load
+bash $SK/ab.sh --load                # also keep release-profile builds per side for scripts/load:
+                                     #   web always, the desktop app too with desktop among the platforms
 ```
 
 `ab.sh` runs a preflight that touches nothing, then checks out each revision (oldest first), runs
@@ -393,6 +405,120 @@ Positive control (page chunk held 6 s): A lands 96 %, B 85 % (B requests the chu
 Checks: no timeout, no failed request, commit proof 6/0 in every session.
 ```
 
+## Loading speed (desktop): `--load --platform desktop` and `scripts/load --platform desktop`
+
+With desktop among the platforms, `ab.sh --load` keeps per side, besides the release web build
+(its page map names the page the desktop boots wait for): the release renderer
+(`<label>-release-desktop-build/`, `build-one.js`) and the release main process with what it
+`require()`s at run time (`<label>-release-desktop-main/`, `build-main.js`: `dist/`, the runtime
+modules copied from the tree they were installed in, and `package.json` with the version
+electron-builder writes into a packaged app). The load scripts put the two together into one
+unpacked app, `load/apps/<label>-release/`. `report.md` gains the main process's bytes beside the
+renderer's (`mainsize.mjs`).
+
+Then, outside the sandbox, in the background:
+
+```bash
+node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator   # profile "desktop-wallet"
+node $L/plan.mjs --out $OUT --platform desktop      # dcold, dwarm, dctl
+node $L/plan.mjs --out $OUT --platform both         # web and desktop passes in one plan
+node $L/agg.mjs --out $OUT                          # one report, a section per platform
+```
+
+### What makes the desktop numbers valid
+
+- **A plain launch, timed from the spawn.** `boot-desktop.mjs` starts
+  `Electron -r desktop-hook.cjs <app dir> --user-data-dir=<profile copy> --expose-store` itself.
+  The hook runs in the main process before the app's entry and records `ready`, the window's
+  webContents and its first navigation; it registers the same init script as web
+  (`lib.mjs initScript`) as a session preload before the window exists, so it runs in the first
+  document before any app script, reads it back once the page showed, and quits the app.
+  Registering it over the webContents' DevTools protocol lands ~100 ms after the first navigation
+  started and missed the first document in every launch. Every time is an epoch, so main-process
+  and renderer events line up with the spawn. Playwright is never in a timed launch: its Electron
+  loader holds the app's `ready` event until Playwright has connected. Prep uses it.
+- **No CPU throttling and no byte counts on desktop.** The DevTools protocol cannot reach a
+  renderer's start (the init script's calibration loop showed no 4x), the main process cannot be
+  throttled at all, and a `file://` read makes no resource-timing entry. Desktop passes run at 1x
+  and report time, phases and CPU per process; the bytes are in `report.md`.
+- **The app as it ships, unpacked.** `dist/` and `build/` side by side in one real directory:
+  main accepts an IPC sender only at `../build/index.html` from `dist/app.js`, so a symlinked
+  layout leaves the window without a store. An unpacked app resolves its helper binaries from
+  `build/static` (the Bluetooth helper starts as in the packaged app). Not measured: the asar
+  archive, code signing, the auto-updater (it skips unpacked apps).
+- **Each side's own Electron**, the version its lockfile declares, extracted once from Electron's
+  download cache into `$BUNDLE_AB_HOME/electron`: clones are installed with `--mode=skip-build`, so
+  none of them has the binary. The report names the version per side.
+- **The Bridge the app finds is part of the boot.** Desktop Suite uses whatever answers on
+  `127.0.0.1:21328` and starts its bundled Bridge only when nothing does (`modules/bridge.ts`). The
+  plan reads the port once (`desktop.mjs bridgeState`) and every session must find the same:
+  `own` (nothing there: the app's own Bridge, no device unless a real Trezor is plugged into the
+  Mac — the boots record what they saw) or `emulator` (the rig's trezor-user-env answers: the
+  session holds the `emulator` lock, `ensureDevice` checks it is the device the profile remembers
+  and that it enumerates at once). Another Bridge (an installed Suite, trezord) is refused. With a
+  remembered wallet the loading screen does not wait for a connected device
+  (`useWaitForTransport` counts the remembered one), so both states end the loading screen at
+  the same point; the emulator state adds the device handshake in the main process, after it.
+  Docker publishes 21328 for as long as the trezor-user-env container runs, so on a machine with
+  that container the desktop boots run in the emulator state.
+- **A fresh profile copy per launch** (`cold`: caches, crash and Sentry queues removed) or the
+  third launch on one copy (`warm`). The renderer loads from `file://`, where Chromium keeps no V8
+  code cache, and the OS file cache is warm after the first launch of a session either way: "cold"
+  is a fresh profile, not a cold disk.
+- **Instruments that do not depend on the screen or the Mac's settings.** Electron cannot run
+  headless on macOS: every launch opens the window. Occlusion and background throttling are
+  switched off (`desktop.mjs DESKTOP_SWITCHES`), so a window covered by other work behaves like a
+  visible one. The language is pinned to en-US as on web: desktop Suite otherwise follows the
+  system language (on a Mac set to another language, prep's English selectors found nothing). Sentry never leaves
+  the machine.
+- **A positive control.** `dctl` serves `file://` through `protocol.handle` and holds the renderer's
+  entry chunk (`main.*.js`) 3 s on launches 1 and 2 of every 4; time to page must absorb 70–110 %.
+- **A build proof per session**: the side's commit in its renderer and in `dist/app.js`, the other
+  side's in neither. Processes a launch leaves behind are killed and counted.
+
+### Reading the desktop result
+
+`agg.mjs` leads with one row per desktop pass: time to page A → B with its call, process → window
+(the main process: Electron start, `app.js`, module init), window → navigation (the renderer
+process spawn), navigation → InitialLoading end (the renderer boot: parse, store hydration, the
+IPC waits, the backends), the InitialLoading end Δ and the page after it. Details add DCL, FCP,
+CPU per process type until the page showed, and the checks: timeouts, init script missed,
+leftovers, the transports and devices the store reported, lifecycle, the commit proof.
+
+- **Desktop absolutes are not web absolutes.** A launch spends ~0.45 s in the main process
+  before any window exists, which web never has; compare desktop A with desktop B only.
+- **Read the phases for main-process and parse changes.** The phases before the backends are
+  tight: session medians of process → window spread 450–500 ms and navigation → DCL 305–338 ms,
+  while time to page spread ~100 ms (2,014–2,118, the backends). A change in what `app.js` or the
+  boot set costs separates in its phase long before it can move time to page.
+- **Warm ≈ cold today.** The renderer reads `file://`, where Chromium keeps no V8 code cache, so
+  the third launch compiles everything again (2,029 vs 2,050 ms). A change that moves the renderer
+  to a custom scheme with a code cache is exactly what `dwarm` exists for.
+- **Cold launches are also gated by the backends** (the same serial awaits as web), so the
+  InitialLoading end moves with the connection; compare deltas, never absolutes across days.
+- **Shared-code changes show on both platforms, differently.** A preload of a web page chunk does
+  nothing on desktop (no page chunk), and its desktop pass is a null result with a landed control;
+  that is the evidence that it touched only web.
+
+Validated on the initial-page preload's sides (ea53924cb4 → 6e157da25f, 2026-11-29; on desktop
+the change is one shared `AppRouter` module, +0.1 KB renderer, main process identical), emulator
+state, 20 sessions (~22 min with the machine shared by two other runs): cold launch 2,050 → 2,080
+(+30, no call, p 0.40), warm 2,029 → 2,124 (+95, no call, sessions overlap); control 102 % / 101 %;
+no timeout, missed init script or leftover process, the emulator connected and both transports
+registered in every launch, commit proof 2/0 plus `dist/app.js` in every session. The page shows in
+the same commit that removes the loading screen (no page chunk): page after InitialLoading 0 ms.
+Not yet exercised: the `own` state (Docker held 21328 throughout), the consent-only desktop
+profile.
+
+Report shape for desktop:
+
+```
+| case | time to page A → B | process → window A / B | navigation → InitialLoading end A / B |
+| desktop cold launch | 2050 → 2080 (+30, no call, p 0.40) | 459 / 463 | 1588 / 1613 |
+Positive control (renderer entry chunk held 3 s): A lands 102 %, B 101 %.
+Checks: transport emulator (Bridge + Bluetooth registered, device 1/1), no timeout, commit proof in renderer and main.
+```
+
 ## Traps that produce confidently wrong numbers
 
 Read `references/pitfalls.md` before trusting a surprising result — every entry there has actually
@@ -437,4 +563,7 @@ are identical) and no install ran there. A rig clone's build dir is back as it w
 in `~/.local/share/suite-bundle-ab/clones` for the next run (`du` reports ~15 GB each, but they are
 copy-on-write: ~1–2 GB of real blocks once built) — remove them when done. `--load` adds ~130 MB per kept release build, the `load/` folder (sessions,
 profiles, brotli cache ~10 MB per side) and `load/report.md`; keep the folder until the report is
-written up.
+written up. Desktop loading adds per side the kept renderer (~300 MB, mostly firmware binaries,
+copy-on-write from the build), the main process with its runtime modules and the assembled app in
+`load/apps/` (copy-on-write again), and once per Electron version ~250 MB in
+`$BUNDLE_AB_HOME/electron`. Each desktop launch opens the app's window on the screen for ~4 s.

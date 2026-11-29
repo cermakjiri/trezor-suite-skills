@@ -14,11 +14,12 @@
  *                installed with `yarn install --immutable --mode=skip-build` and its message-system
  *                config regenerated. Reused by later runs.
  *         auto   rig when the rig has a clone of <sha>, else fresh (the default).
- *   node clones.mjs build --clone <dir> --sha <sha> --platform web|desktop --label <label> --out <dir>
+ *   node clones.mjs build --clone <dir> --sha <sha> --platform web|desktop|desktop-main --label <label> --out <dir>
  *       Parks the clone's build dir, runs build-one.js on the clone, and puts the parked dir back,
  *       also when the build fails or is interrupted. build-one.js empties the build dir, and a rig
  *       clone's build is what that rig serves. Environment switches pass through to build-one.js
- *       (CODESIGN, KEEP_BUILD, NO_REACT_COMPILER, ALLOW_STALE_DEPS).
+ *       (CODESIGN, KEEP_BUILD, NO_REACT_COMPILER, ALLOW_STALE_DEPS). desktop-main builds the
+ *       desktop app's main process with build-main.js instead (its dist dir parked the same way).
  *   node clones.mjs restore --clone <dir>
  *       Puts back a build dir that a killed run left parked (build does this by itself first).
  *
@@ -72,12 +73,20 @@ const fail = m => {
     process.exit(1);
 };
 const say = m => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${m}`);
+// a queue wait is polled every 400 ms: say who holds it once per holder, not once per poll
+const sayOnce = (() => {
+    let last = null;
+    return m => {
+        if (m !== last) say(m);
+        last = m;
+    };
+})();
 const git = (args, cwd) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).trim();
 const BUNDLE_HOME = process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
 const lockName = clone => `clone-${path.basename(clone)}`;
 const withCloneLock = async (clone, label, fn) => {
     const h = await acquire(lockName(clone), { kind: 'bundle-ab', label }, {
-        onWait: ({ holder }) => say(`waiting for ${path.basename(clone)}: ${holderText(holder)}`),
+        onWait: ({ holder }) => sayOnce(`waiting for ${path.basename(clone)}: ${holderText(holder)}`),
     });
     try {
         return await fn();
@@ -87,9 +96,11 @@ const withCloneLock = async (clone, label, fn) => {
 };
 
 // Every directory any layout builds into (ab.sh build_dirs); build-one.js empties the one it uses.
+// desktop-main is the desktop app's main process (build-main.js), for the desktop loading part.
 const BUILD_DIRS = {
     web: ['suite-app/web-app/build', 'suite/web-app/build', 'packages/suite-web/build'],
     desktop: ['suite-app/desktop-app/build', 'suite/desktop-app/build', 'packages/suite-desktop/build'],
+    'desktop-main': ['suite-app/desktop-app/dist', 'suite/desktop-app/dist'],
 };
 const PARKED = '.bundle-ab-parked';
 const markerOf = clone => path.join(clone, '.bundle-ab-park.json');
@@ -257,7 +268,7 @@ const prepare = async () => {
         await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
             // clonefile, install and sign-config load the disk and cores: not beside a timed session
             const slot = slotOff() ? null : await acquire('machine', { kind: 'build', label: `bundle-ab prepare ${sha.slice(0, 10)}` }, {
-                onWait: ({ holder }) => say(`waiting for the machine slot: ${holderText(holder)}`),
+                onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
             });
             try {
                 await prepareFresh(clone, sha, doInstall, logDir);
@@ -303,7 +314,7 @@ const prepareFresh = async (clone, sha, doInstall, logDir) => {
 // ------------------------------------------------------------------ build
 const build = async () => {
     const { clone, sha, platform, label, out } = opt;
-    if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out) fail('build needs --clone --sha --platform web|desktop --label --out');
+    if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out) fail('build needs --clone --sha --platform web|desktop|desktop-main --label --out');
     const users = cloneUsers(clone);
     if (users.length) fail(`a suite-perf-ab session is serving ${clone}'s build (pids ${users.map(u => u.pid).join(', ')}); parking it would pull it from under that session — wait, or use --clones fresh`);
     const outDir = path.resolve(out);
@@ -311,7 +322,7 @@ const build = async () => {
         recoverStalePark(clone);
         // the slot before parking: a rig clone's build stays in place while this waits its turn
         const slot = slotOff() ? null : await acquire('machine', { kind: 'build', label: `bundle-ab ${label}/${platform}` }, {
-            onWait: ({ holder }) => say(`waiting for the machine slot: ${holderText(holder)}`),
+            onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
         });
         let child = null;
         let interrupted = null;
@@ -329,8 +340,11 @@ const build = async () => {
             for (const rel of dirs) fs.renameSync(path.join(clone, rel), path.join(clone, rel) + PARKED);
             say(`parked ${dirs.length ? dirs.join(', ') : 'nothing (no build dir yet)'} in ${path.basename(clone)}`);
             if (!interrupted) {
+                const argv = platform === 'desktop-main'
+                    ? [path.join(SCRIPTS, 'build-main.js'), clone, label, outDir, sha]
+                    : [path.join(SCRIPTS, 'build-one.js'), clone, platform, label, outDir, sha, path.join(outDir, 'babel-cache')];
                 const code = await new Promise(resolve => {
-                    child = spawn(process.execPath, [path.join(SCRIPTS, 'build-one.js'), clone, platform, label, outDir, sha, path.join(outDir, 'babel-cache')], {
+                    child = spawn(process.execPath, argv, {
                         stdio: ['ignore', 'inherit', 'inherit'],
                         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192' },
                     });
