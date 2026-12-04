@@ -5,7 +5,7 @@ connect → authorize → discovery flow, and (with `"network": "live"`) the pro
 SKILL.md step 2 says when it is the better device, and when synthetic plus one emulator pass is
 enough. It is slower (discovery per session) and noisier (backend latency): compare CPU
 (`taskMs`), counts and INP rather than wall times.
-Verified 2026-10-13 on web and desktop with the `all all … all` seed: Suite acquired the emulated
+Verified 2026-10-13 on web and desktop with the `<passphrase>` seed: Suite acquired the emulated
 T3T1 (firmware 2.12.5), discovery completed in 5-8 s with 20 BTC accounts and real history.
 
 ## Setup (outside the sandbox)
@@ -86,6 +86,51 @@ The real-data counterpart of `examples/history-load`, web only (it dispatches th
   ~5.5 s; the largest histories are BTC `legacy/0` 108 transactions (5 pages), ETH `normal/0` 96,
   BTC `legacy/1` 51 and `normal/0` 47, with 4 global rate keys. A session takes ~35 s. Idle CPU at
   4x is ~125 ms/s (live background traffic), so read drain CPU idle-corrected (`taskCorrMs`).
+
+## Flows with the device in hand (examples/device-flows)
+
+Receive (show and confirm an address), send up to the signed transaction, eject the wallet and
+sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build and on 26.12
+(T3T1, firmware 2.13.1).
+
+- **Regtest, not mainnet**: `cfg.networks: ['regtest']` with `network: none`. Discovery uses
+  `wallet.settings.enabledNetworks` as given, so regtest syncs in a release build without debug
+  mode; its backend is the blockbook of `trezor-user-env-regtest` on `localhost:19121`. Fund the
+  wallet once through the controller (`regtest-send-to-address { btc_amount, address }`, one
+  confirmed transaction per call): read the addresses from `wallet.accounts[].addresses.unused` of
+  a first exploration session. The chain is then the same for every session. For the `all` seed
+  the lists are in `examples/device-flows/regtest-accounts-0.json` and `-1.json` (the second
+  account shows once the first has a transaction): `node fund.mjs regtest-accounts-0.json <plan>`.
+- **Never broadcast**: the walk stops at the signed transaction (`wallet.send.serializedTx` set,
+  `@modal/send` enabled) and closes the review with `@confirm-on-device/close-button`. Nothing
+  changes on the chain, so iterations and sessions stay identical.
+- **Presses**: wait for Suite to show the prompt (`@prompts/confirm-on-device` in the DOM and a new
+  button request), then 300 ms, then `emulator-press-yes` through the controller. One press takes
+  the controller ~520 ms; a Bitcoin payment takes 3 presses. Return the press time from the phase
+  (`pressMs`) and the rest (`restMs`), and read `taskMs` for Suite's own work: the wall time of a
+  phase with presses is mostly the fixed waits.
+- **Button requests** live on `device.selectedDevice.buttonRequests` in older builds and in
+  `device.buttonRequestsByPath[device.path]` from autumn 2026.
+- **26.12 asks about a Trezor it sees for the first time** ("Have you used this Trezor before?",
+  `@onboarding/device-check/checkbox/*`, `@onboarding/complete-onboarding`) even with
+  `flags.initialRun: false`: answer it in `isReady()`. June has no such step.
+- **Receive differs by version**: June shows the address only with the device prompt
+  (`@wallet/receive/reveal-address-button`, a dialog to close after); 26.12 shows it at once and
+  checks it on demand (`@wallet/receive/verify-address-button`, the dialog closes itself). Receive
+  and Send are subpages without each other's button: go back (`@account-subpage/back`) first.
+- **A sync inside the session**: `@menu/switch-device` → hover `@switch-device/wallet-on-index/0`
+  → `…/eject-button` → `@switch-device/eject`, then `@switch-device/add-wallet-button` and wait for
+  `wallet.discovery[*].status === 'complete'`. The session's own first sync is not in a measured
+  window: mark it in page.js (store subscription) and return it from `postInit`.
+- **Production servers** (`network: live`): `earn.trezor.io` answers CORS only for
+  `http://localhost:8000` among local origins, so staking rates and yield never load at
+  `suite.localhost` — set `"webBase": "http://localhost:8000/"` in run.json. With 40+ accounts the
+  26.12 account menu renders only the rows in view: scroll it (mouse wheel) before clicking an
+  account further down. The Buy form's amount: type into the empty form as is (select-all, or a
+  Backspace on its "0", loses the digits in 26.12). On 2026-12-03 Bitcoin's production backend
+  dropped the connection during discovery for both builds (accounts come back as `failed:…`
+  placeholders, sync takes ~23 s); the run used an Ethereum-only wallet. Keep the load on the
+  servers low: one discovery and one quote request per session (k 1).
 
 ## Traps
 

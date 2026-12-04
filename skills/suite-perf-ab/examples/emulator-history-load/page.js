@@ -1,7 +1,7 @@
 /**
  * emulator-history-load — in-page part. A full transaction-history load on a real device with real
  * data: trezor-user-env's emulator (wiped and seeded per session by run.mjs, default seed
- * "all all … all"), Suite's own connect → authorize → discovery through the bridge, live backends
+ * <passphrase>), Suite's own connect → authorize → discovery through the bridge, live backends
  * (run.json network: live). The seed is settings only, as in examples/emulator-accounts.
  *
  * postInit remembers the device (only remembered devices persist anything), then the measured

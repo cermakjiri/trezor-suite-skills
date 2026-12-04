@@ -25,6 +25,7 @@ const NAME = 'perf-ab-tenv';
 const REGTEST = 'perf-ab-tenv-regtest';
 const PORTS = { controller: 9001, dashboard: 9002, mcp: 9003, bridge: 21328, regtestBlockbook: 19121 };
 const PUBLISHED = [9001, 9002, 9003, 21328, 19121, 19021, 18021];
+/** Public test seeds, the ones trezor-user-env ships. Never add a real seed here or pass one in --mnemonic. */
 const MNEMONICS = { mnemonic_all: 'all all all all all all all all all all all all', mnemonic_12: 'alcohol woman abuse must during monitor noble actual mixed trade anger aisle' };
 
 const docker = (argv, allowFail = false) => {
@@ -218,7 +219,11 @@ const controller = async () => {
 const prepare = async (opts = {}) => {
     const model = opts.model || 'T3T1';
     const fw = opts.fw || (model === 'T1B1' ? '1-latest' : '2-latest');
-    const mnemonic = (opts.mnemonic || '').includes(' ') ? opts.mnemonic : MNEMONICS[opts.mnemonic || 'mnemonic_all'];
+    const isCustom = (opts.mnemonic || '').includes(' ');
+    // the logs get the seed's name, never a word of the phrase
+    const seedName = isCustom ? 'custom' : opts.mnemonic || 'mnemonic_all';
+    const mnemonic = isCustom ? opts.mnemonic : MNEMONICS[seedName];
+    if (!mnemonic) throw new Error(`unknown seed "${seedName}": use ${Object.keys(MNEMONICS).join(', ')} or a phrase`);
     const c = await controller();
     try {
         await c.send('bridge-stop');
@@ -228,7 +233,7 @@ const prepare = async (opts = {}) => {
         await c.send('bridge-start', { version: 'node-bridge' });
         const bridge = await fetch(`http://127.0.0.1:${PORTS.bridge}/status/`, { headers: { Origin: 'http://suite.localhost' } }).then(r => r.status).catch(e => e.message);
 
-        return { model, fw, seed: mnemonic.split(' ')[0] + '…', bridge };
+        return { model, fw, seed: seedName, bridge };
     } finally {
         c.close();
     }

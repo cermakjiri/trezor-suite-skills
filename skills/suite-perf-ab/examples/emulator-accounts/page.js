@@ -1,6 +1,6 @@
 /**
  * emulator-accounts — in-page part. Real device, real data: trezor-user-env's emulator (wiped and
- * seeded per session by run.mjs, default seed "all all … all"), Suite's own connect → authorize →
+ * seeded per session by run.mjs, default seed <passphrase>), Suite's own connect → authorize →
  * discovery through the bridge on 127.0.0.1:21328, live backends (run.json network: live).
  *
  * The seed is settings only (no onboarding, analytics answered, the enabled networks, device

@@ -150,6 +150,8 @@ Copy `rig/templates/scenario.mjs` + `page.js` to `<run>/scenario/`, from the clo
 | `desktop-ipc-backend/` | code outside the renderer: a backend in an Electron utility process driven over `window.ipcProxy` (spawn and call phases), data from `it.n`, the result hashed and compared across sides (`hashes.mjs`), dispose in `after()` and `reset()`, idle-corrected renderer CPU, cold and warm (`--cfg.warm=1`) calls | desktop |
 | `emulator-accounts/` | real device, live data, waiting for discovery | web + desktop, emulator |
 | `emulator-history-load/` | the real thunk against live backends, one cold load per session | web, emulator |
+| `everyday-clicks/` | one walk through a seeded wallet, a phase per click (open an account, switch to another, open Send, type an amount, Settings and back); `plan.json` with first-walk passes (`first1`, `first4`), a large wallet (`big`: 40 accounts, 1,000 transactions) and two control sizes; `run.template.json` for two sides on different Electron versions | web + desktop |
+| `device-flows/` | the device in hand on a funded regtest wallet (`fund.mjs`, `run.template.json`): show and confirm an address, sign a payment with presses on the emulator (never sent), eject and re-sync, the session's first sync marked in the page; `scenario-live.mjs`: Buy offers, staking and Earn on production servers (`webBase`) | web + desktop, emulator |
 | `fnbench-coinjoin/` | a `fnbench.mjs` config + data module: coinjoin `getAccountInfo` old vs new by size, a one-file hybrid, a cost model for sizes the old side cannot finish | Node |
 
 Contract (`references/rig.md`): `seed()`, `postInit()`, measured `phases` that resolve when the
