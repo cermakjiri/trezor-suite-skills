@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cli, log, rig, locks, sideOf, loadDir, pageSpec, commitProof, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, BRIDGE, contextOptions, NET, initScript, clearCaches, profileDir } from './lib.mjs';
+import { cli, log, rig, locks, sideOf, loadDir, pageSpec, commitProof, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, BRIDGE, contextOptions, NET, initScript, clearCaches, sideProfileDir } from './lib.mjs';
 
 const USAGE = 'node boot.mjs --out <dir> --side A|B --session <file> [--a old] [--b new] [--case cold|throttled|warm] [--route /] [--content auto|<testid>] [--group <name>] [--profile wallet|consent|<dir>] [--k 5] [--rate 1] [--inject-ms 0] [--device] [--warm-visits 2] [--timeout-ms 90000] [--settle-ms 1500] [--port 8000] [--host localhost] [--headed] [--repo <checkout>]';
 const a = cli({
@@ -61,7 +61,7 @@ const side = sideOf(a.out, labels[a.side]);
 const other = sideOf(a.out, labels[a.side === 'A' ? 'B' : 'A']);
 const spec = pageSpec(side, { route: a.route, content: a.content, group: a.group });
 const ORIGIN = originOf(a.port, a.host);
-const TEMPLATE = profileDir(a.out, a.profile);
+const TEMPLATE = sideProfileDir(a.out, a.profile, labels[a.side]);
 const OUT = path.resolve(a.session);
 const INJECT = a.injectMs;
 

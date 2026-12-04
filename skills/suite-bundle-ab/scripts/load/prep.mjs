@@ -18,7 +18,12 @@
  * Both: analytics consent given with tracking off, device authenticity/firmware checks off.
  * Prepared against <label>'s release build (default old) on http://localhost:8000; boots must use
  * the same origin (IndexedDB belongs to it). If the change under test migrates storage, prepare
- * one profile per side (--label, --name) and boot each side with its own.
+ * one profile per side (--label, --name) and boot each side with its own: a profile named
+ * `<profile>.<label>` is the one that side's boots take (lib.mjs sideProfileDir).
+ *   --from <profile>   with --label and --name: no device; copy that prepared profile and open it
+ *              once with this side's build, so its storage migrations run and both sides remember
+ *              the same wallet (what an upgrading user has). Sides far apart discover different
+ *              account sets from the same seed, so two --device preps would not compare like with like.
  * Writes <out>/load/profiles/<name>/ and <name>.json. Run outside the Bash sandbox.
  *
  * --platform desktop prepares an Electron profile for the desktop boots instead (prep-desktop.mjs):
@@ -26,14 +31,16 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { cli, log, sideOf, loadDir, pageSpec, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, contextOptions, CACHE_DIRS, RIG, locks } from './lib.mjs';
+import { execFileSync } from 'node:child_process';
+import { cli, log, sideOf, loadDir, pageSpec, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, contextOptions, changeNetworksPayload, CACHE_DIRS, RIG, locks } from './lib.mjs';
 
-const USAGE = 'node prep.mjs --out <dir> [--platform web|desktop] [--device [--keep-emulator]] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
+const USAGE = 'node prep.mjs --out <dir> [--platform web|desktop] [--device [--keep-emulator] | --from <profile>] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
 const a = cli({
     out: { required: true },
     platform: { default: 'web' },
     device: { type: 'boolean', default: false },
     'keep-emulator': { type: 'boolean', default: false },
+    from: {},
     label: { default: 'old' },
     name: {},
     port: { default: '8000', number: true },
@@ -41,6 +48,7 @@ const a = cli({
     repo: {},
 }, USAGE);
 if (a.keepEmulator && !a.device) throw new Error('--keep-emulator goes with --device');
+if (a.from && (a.device || !a.name)) throw new Error('--from <profile> goes with --name <new profile> and without --device');
 if (!['web', 'desktop'].includes(a.platform)) throw new Error('--platform is web or desktop');
 if (a.platform === 'desktop') {
     const { prepDesktop } = await import('./prep-desktop.mjs');
@@ -97,6 +105,32 @@ try {
         if (!emulator.initialized) throw new Error('the emulator holds no wallet: run without --keep-emulator to seed it');
     }
     fs.rmSync(TEMPLATE, { recursive: true, force: true });
+    if (a.from) {
+        // The other side's profile, opened once by this side's build: its storage migrations run and
+        // both sides then remember the same wallet, as for a user who upgraded. No device, no discovery.
+        const source = path.join(PROFILES, a.from);
+        if (!fs.existsSync(path.join(source, 'Default'))) throw new Error(`--from ${a.from}: no prepared profile at ${source}`);
+        execFileSync('cp', ['-cR', source, TEMPLATE]);
+        try {
+            emulator = JSON.parse(fs.readFileSync(`${source}.json`, 'utf8')).emulator ?? null;
+        } catch {
+            // the source recorded none
+        }
+        const { context, page } = await launch({ store: true });
+        await page.goto(`${ORIGIN}/`);
+        await waitState(page, () => {
+            const s = window.store && window.store.getState();
+            return !!s && (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready' && s.wallet.accounts.length > 0;
+        }, 'migrated-and-ready');
+        await page.waitForTimeout(8000);
+        log(`migrated from "${a.from}"`, JSON.stringify(await state(page, () => {
+            const s = window.store.getState();
+            return { accounts: s.wallet.accounts.length, enabledNetworks: s.wallet.settings.enabledNetworks, devices: s.device.devices.length };
+        })));
+        await page.screenshot({ path: path.join(SHOTS, `${NAME}-prepared.png`) });
+        await context.close();
+    }
+    if (!a.from) {
     const { context, page } = await launch({ store: true, bridge: a.device });
     await page.goto(`${ORIGIN}/`);
     const consent = page.locator('[data-testid="@analytics/continue-button"]');
@@ -108,19 +142,38 @@ try {
         log('analytics tracking toggled off');
     }
     await consent.click();
-    await waitState(page, () => window.store && window.store.getState().suite.lifecycle.status === 'ready', 'lifecycle-ready');
+    // the status moved from suite.lifecycle to the suiteLifecycle slice on 2026-11-30 (9608eddddc8)
+    await waitState(page, () => {
+        const s = window.store && window.store.getState();
+        return !!s && (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready';
+    }, 'lifecycle-ready');
     await page.evaluate(() => {
         for (const t of ['toggleDeviceAuthenticityCheck', 'toggleFirmwareRevisionCheck', 'toggleFirmwareHashCheck']) window.store.dispatch({ type: `suiteSettings/${t}`, payload: false });
     });
     log('analytics', JSON.stringify(await state(page, () => window.store.getState().analytics)));
     if (a.device) {
-        await page.evaluate(() => window.store.dispatch({ type: '@wallet-settings/change-networks', payload: { enabledNetworks: ['btc', 'eth'], supportedNetworks: ['btc', 'eth'] } }));
+        await page.evaluate(payload => window.store.dispatch({ type: '@wallet-settings/change-networks', payload }), changeNetworksPayload(path.join(side.buildDir, 'js'), ['btc', 'eth']));
+        // --keep-emulator: the Bridge may still hold the session of an earlier prep ("This Trezor is being used by another app")
+        const takeOver = page.getByRole('button', { name: 'Use Trezor here' });
+        try {
+            await takeOver.waitFor({ timeout: 8000 });
+            await takeOver.click();
+            log('took the device over from an earlier session');
+        } catch {
+            // nobody holds it
+        }
         // the first connection of this device asks "Have you used this Trezor before?"
         const used = page.getByText("Yes, I've used this Trezor before.");
+        // builds of mid-2026 ask with two buttons and have no Continue step
+        const usedLegacy = page.getByRole('button', { name: 'Yes, I have' });
         try {
-            await used.waitFor({ timeout: 30000 });
-            await used.click();
-            await page.getByRole('button', { name: 'Continue' }).click();
+            await used.or(usedLegacy).first().waitFor({ timeout: 30000 });
+            if (await usedLegacy.count()) {
+                await usedLegacy.click();
+            } else {
+                await used.click();
+                await page.getByRole('button', { name: 'Continue' }).click();
+            }
             log('manual device check answered');
         } catch {
             log('no manual device check prompt');
@@ -130,19 +183,31 @@ try {
             const d = s.device.selectedDevice;
             return d && d.connected && d.state && s.wallet.accounts.length > 0;
         }, 'device-and-accounts');
-        // discovery done: the account list unchanged for 8 s
+        // discovery done: every discovery loaded all it planned, and the account list unchanged for 8 s.
+        // Quiet alone is not enough: one bundle of Bitcoin accounts with a long history takes
+        // longer than 8 s, and a profile saved then remembers the Ethereum accounts only.
         let last = '';
+        let done = false;
         let stableSince = Date.now();
         const t0 = Date.now();
-        while (Date.now() - stableSince < 8000 && Date.now() - t0 < 180000) {
-            const now = await state(page, () => JSON.stringify([window.store.getState().wallet.accounts.map(x => x.key), Object.values(window.store.getState().wallet.discovery).map(d => [d.status, d.loaded, d.total])]));
-            if (now !== last) {
-                last = now;
+        while (Date.now() - t0 < 300000) {
+            const seen = await state(page, () => {
+                const s = window.store.getState();
+                const ds = Object.values(s.wallet.discovery);
+                return { key: JSON.stringify([s.wallet.accounts.map(x => x.key), ds.map(d => [d.status, d.loaded, d.total])]), done: ds.length > 0 && ds.every(d => d.total > 0 && d.loaded >= d.total), accounts: s.wallet.accounts.length, progress: ds.map(d => `${d.loaded}/${d.total}`).join(' ') };
+            });
+            if (seen.key !== last) {
+                last = seen.key;
                 stableSince = Date.now();
+            }
+            done = seen.done;
+            if (done && Date.now() - stableSince >= 8000) {
+                log(`discovery complete: ${seen.accounts} accounts (${seen.progress}) after ${Math.round((Date.now() - t0) / 1000)} s`);
+                break;
             }
             await page.waitForTimeout(1000);
         }
-        log('discovery', last.slice(0, 200));
+        if (!done) log('WARNING: discovery did not report completion within 300 s; the profile remembers what was found so far');
         await page.evaluate(() => {
             const d = window.store.getState().device.selectedDevice;
             window.store.dispatch({ type: '@suite/device/setRememberDevice', payload: { device: d, remember: true } });
@@ -164,12 +229,13 @@ try {
     await page.waitForTimeout(3000);
     await page.screenshot({ path: path.join(SHOTS, `${NAME}-prepared.png`) });
     await context.close();
+    }
     if (a.device) log('emulator left running (the default boots never reach the Bridge; boots with --device need it)');
     // verify: a plain boot as the boots will run it (no store flag, no Bridge) reaches the screen they time
     const v = await launch();
     await v.page.goto(`${ORIGIN}/`);
     // the dashboard's own testids from the build's page map (route /), or the connect prompt
-    const sel = a.device ? pageSpec(side, { route: '/' }).testids.map(t => `[data-testid=${JSON.stringify(t)}]`).join(',') : '[data-testid="@connect-device-prompt"]';
+    const sel = a.device || a.from ? pageSpec(side, { route: '/' }).testids.map(t => `[data-testid=${JSON.stringify(t)}]`).join(',') : '[data-testid="@connect-device-prompt"]';
     await v.page.locator(sel).first().waitFor({ timeout: 90000 });
     const verifyMs = Math.round(await v.page.evaluate(() => performance.now()));
     log(`verify boot (no Bridge): ${sel.slice(0, 80)} within ${verifyMs} ms of the navigation`);
@@ -178,7 +244,7 @@ try {
     await v.page.screenshot({ path: path.join(SHOTS, `${NAME}-verify.png`) });
     await v.context.close();
     for (const d of CACHE_DIRS) fs.rmSync(path.join(TEMPLATE, 'Default', d), { recursive: true, force: true });
-    fs.writeFileSync(path.join(PROFILES, `${NAME}.json`), JSON.stringify({ name: NAME, device: a.device, emulator, verifyMs, origin: ORIGIN, label: side.name, sha: side.sha, chromium: version, preparedAt: new Date().toISOString() }, null, 1));
+    fs.writeFileSync(path.join(PROFILES, `${NAME}.json`), JSON.stringify({ name: NAME, device: a.device || !!a.from, from: a.from || null, emulator, verifyMs, origin: ORIGIN, label: side.name, sha: side.sha, chromium: version, preparedAt: new Date().toISOString() }, null, 1));
     log(`profile ready: ${TEMPLATE}`);
 } finally {
     if (emulatorLock) emulatorLock.release();

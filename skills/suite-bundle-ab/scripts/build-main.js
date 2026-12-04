@@ -58,9 +58,13 @@ assertRevision('before build');
 const appRoot = ['suite-app', 'suite'].find(root =>
     fs.existsSync(path.join(repoRoot, root, 'desktop-app-main', 'webpack', 'core.webpack.config.ts')),
 );
-if (!appRoot) fail('no desktop-app-main/webpack/core.webpack.config.ts under suite-app/ or suite/ (a revision before the per-app layout of 2026-09 is not supported by the desktop loading part)');
-const mainDir = path.join(repoRoot, appRoot, 'desktop-app-main');
-const appDir = path.join(repoRoot, appRoot, 'desktop-app');
+// Before f7bbb3d9f4 (2026-09-21) the main process lived in packages/suite-desktop-core and built
+// into packages/suite-desktop/dist, with the same config shape.
+const legacyMainDir = path.join(repoRoot, 'packages', 'suite-desktop-core');
+const isLegacyLayout = !appRoot && fs.existsSync(path.join(legacyMainDir, 'webpack', 'core.webpack.config.ts'));
+if (!appRoot && !isLegacyLayout) fail('no desktop-app-main/webpack/core.webpack.config.ts under suite-app/ or suite/, and no packages/suite-desktop-core/webpack/core.webpack.config.ts');
+const mainDir = isLegacyLayout ? legacyMainDir : path.join(repoRoot, appRoot, 'desktop-app-main');
+const appDir = isLegacyLayout ? path.join(repoRoot, 'packages', 'suite-desktop') : path.join(repoRoot, appRoot, 'desktop-app');
 const distDir = path.join(appDir, 'dist');
 
 // The config reads these when it loads, and `git rev-parse HEAD` from the cwd.

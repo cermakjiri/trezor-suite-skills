@@ -371,6 +371,32 @@ Profiles belong to their origin (`http://localhost:8000`); a profile prepared el
 prepare it again. Prep runs on the old side's build; if the change migrates storage, prepare one
 profile per side.
 
+**Sides far apart (months of commits) need the same wallet, not two discoveries.** A side boots
+from `<profile>.<label>` when that profile exists (`lib.mjs sideProfileDir`), else from the shared
+one. Two `--device` preps do not give equal wallets: the same seed discovered by a June and a
+December build remembered 35 and 46 accounts (the newer build finds more Ethereum accounts), and a
+build that stores data differently would otherwise migrate the other's database in every boot.
+Prepare the old side with `--device`, then give the new side the same data, migrated once, as an
+upgrading user has it:
+
+```bash
+node $L/prep.mjs --out $OUT --device                                              # wallet, on old
+node $L/prep.mjs --out $OUT --from wallet --label new --name wallet.new            # same wallet, opened once by new
+node $L/prep.mjs --out $OUT --label new --name consent.new                         # consent profile for new
+node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator            # desktop-wallet, on old
+node ~/.claude/skills/suite-perf-ab/rig/tenv.mjs down                              # --from needs no device in reach
+node $L/prep.mjs --out $OUT --platform desktop --from desktop-wallet --label new --name desktop-wallet.new
+```
+
+The desktop boots then run in the `own` Bridge state (no device), like the web default. Prep waits
+for discovery to report completion (not only for 8 quiet seconds: a long Bitcoin bundle is quiet
+longer, and a profile saved then holds the Ethereum accounts only), takes the device over when an
+earlier prep's session still holds it, and reads each build's own shape of the settings and
+lifecycle state. Check what each profile holds before timing anything (accounts per coin, stored
+transactions): the retro-26-12 run did it with a small probe that opens a copy of each profile.
+A revision before the per-app layout (2026-09) builds its main process from
+`packages/suite-desktop-core` (`build-main.js`), so the desktop loading part reaches back that far.
+
 ### Reading the loading result
 
 `agg.mjs` leads with one row per pass: time to page A → B, Δ and its call, BundleLoader shown per

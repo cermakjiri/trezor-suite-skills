@@ -100,7 +100,7 @@ const withCloneLock = async (clone, label, fn) => {
 const BUILD_DIRS = {
     web: ['suite-app/web-app/build', 'suite/web-app/build', 'packages/suite-web/build'],
     desktop: ['suite-app/desktop-app/build', 'suite/desktop-app/build', 'packages/suite-desktop/build'],
-    'desktop-main': ['suite-app/desktop-app/dist', 'suite/desktop-app/dist'],
+    'desktop-main': ['suite-app/desktop-app/dist', 'suite/desktop-app/dist', 'packages/suite-desktop/dist'],
 };
 const PARKED = '.bundle-ab-parked';
 const markerOf = clone => path.join(clone, '.bundle-ab-park.json');

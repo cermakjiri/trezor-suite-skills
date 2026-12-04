@@ -164,7 +164,7 @@ app_dir_at() { # sha platform → the repo-relative app directory holding webpac
 # Every directory any layout builds into: pre-existing ones are parked, ours removed on restore.
 build_dirs() { # platform
   if [ "$1" = web ]; then echo "suite-app/web-app/build suite/web-app/build packages/suite-web/build"
-  else echo "suite-app/desktop-app/build suite/desktop-app/build packages/suite-desktop/build suite-app/desktop-app/dist suite/desktop-app/dist"; fi
+  else echo "suite-app/desktop-app/build suite/desktop-app/build packages/suite-desktop/build suite-app/desktop-app/dist suite/desktop-app/dist packages/suite-desktop/dist"; fi
 }
 # --load keeps release builds for scripts/load: web always (its page map names the page testids
 # the desktop boots wait for too), the desktop app when desktop is among the platforms.

@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cli, log, rig, locks, pageSpec, ensureDevice, profileDir } from './lib.mjs';
+import { cli, log, rig, locks, pageSpec, ensureDevice, sideProfileDir } from './lib.mjs';
 import { desktopSideOf, desktopCommitProof, bridgeState, clearDesktopCaches, launchBoot, electronBinary } from './desktop.mjs';
 
 const USAGE = 'node boot-desktop.mjs --out <dir> --side A|B --session <file> [--a old] [--b new] [--case cold|warm] [--content auto|<testid>] [--profile desktop-wallet|<dir>] [--k 5] [--inject-ms 0] [--warm-launches 2] [--timeout-ms 60000] [--settle-ms 1500] [--transport auto|own|emulator]';
@@ -58,7 +58,7 @@ if (!['auto', 'own', 'emulator'].includes(a.transport)) throw new Error('--trans
 const labels = { A: a.a, B: a.b };
 const side = desktopSideOf(a.out, labels[a.side]);
 const other = desktopSideOf(a.out, labels[a.side === 'A' ? 'B' : 'A']);
-const TEMPLATE = profileDir(a.out, a.profile);
+const TEMPLATE = sideProfileDir(a.out, a.profile, labels[a.side]);
 const OUT = path.resolve(a.session);
 if (!fs.existsSync(TEMPLATE)) throw new Error(`no prepared desktop profile at ${TEMPLATE} (prep.mjs --platform desktop)`);
 const templateMeta = (() => {

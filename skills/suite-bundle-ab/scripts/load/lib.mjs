@@ -446,4 +446,24 @@ export const clearCaches = dir => {
     for (const d of CACHE_DIRS) fs.rmSync(path.join(dir, 'Default', d), { recursive: true, force: true });
     fs.rmSync(path.join(dir, 'Default', 'Service Worker', 'CacheStorage'), { recursive: true, force: true });
 };
+/**
+ * The payload `@wallet-settings/change-networks` takes in a build: `{ enabledNetworks,
+ * supportedNetworks }`, or the bare symbol list that builds of mid-2026 took. Read from the bundle,
+ * where the action creator keeps its property names right after the type string.
+ */
+export const changeNetworksPayload = (jsDir, symbols) => {
+    const objectForm = fs.readdirSync(jsDir).filter(f => f.endsWith('.js'))
+        .some(f => /change-networks["'`].{0,200}supportedNetworks/.test(fs.readFileSync(path.join(jsDir, f), 'utf8')));
+    return objectForm ? { enabledNetworks: symbols, supportedNetworks: symbols } : symbols;
+};
 export const profileDir = (out, profile) => (profile.includes('/') ? path.resolve(profile) : path.join(loadDir(out), 'profiles', profile));
+/**
+ * The profile a side boots from: `<profile>.<label>` when prep made one for that side
+ * (`prep.mjs --label new --name wallet.new`), else the shared `<profile>`. Sides whose storage
+ * schema differs need their own, or one of them migrates the other's database in every boot.
+ */
+export const sideProfileDir = (out, profile, label) => {
+    if (profile.includes('/')) return path.resolve(profile);
+    const own = path.join(loadDir(out), 'profiles', `${profile}.${label}`);
+    return fs.existsSync(own) ? own : profileDir(out, profile);
+};

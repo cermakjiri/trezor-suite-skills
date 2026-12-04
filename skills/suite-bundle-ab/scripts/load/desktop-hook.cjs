@@ -96,7 +96,7 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
           const s = window.store.getState();
           const devices = (s.device && s.device.devices) || [];
           store = {
-            lifecycle: s.suite && s.suite.lifecycle && s.suite.lifecycle.status,
+            lifecycle: ((s.suiteLifecycle && s.suiteLifecycle.lifecycle) || (s.suite && s.suite.lifecycle) || {}).status,
             transports: ((s.suite && s.suite.transport && s.suite.transport.transports) || []).map(t => ({ type: t.type || t.name || null, devices: t.initialDeviceCount ?? null })),
             transportError: (s.suite && s.suite.transport && s.suite.transport.error) || null,
             devices: devices.length,
