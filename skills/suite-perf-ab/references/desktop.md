@@ -40,10 +40,17 @@ reads the renderer (`build/js`) and the main process (`dist/`): both must carry 
 ## The init-script race
 
 The probes (above all the React DevTools hook) must be installed before the first window loads.
-Playwright can only add the init script after `_electron.launch()` returns, and the app may create
-its window first:
+Playwright can only add the init script after `_electron.launch()` returns, and with an
+`executablePath` (the rig always passes one) it does not hold the app's `ready` event the way it
+does for its own Electron: the app starts at once and may create its window first. The June 2026
+desktop app lost that race in every emulator session (no `--offline-mode`).
 
-- Measurement sessions (no fixed CDP port): the script usually wins; when it does not, the rig
+- `rig/desktop-gate.cjs` is preloaded into the main process (`-r`, like Playwright's own loader):
+  it holds `ready` until `launch.mjs` has registered the init script and calls
+  `__perfAbRelease()` (20 s safety release). The window is then always created after the script is
+  in place, on both sides. Holding only the window's `loadURL` does not work: Playwright never
+  reports a window that sat blank while it attached (`firstWindow` times out).
+- Should the script still miss the first load, the rig
   **relaunches** (up to 3×) and records `env.desktopLaunches`. It never reloads: a renderer reload
   re-runs main's per-renderer IPC registration and can leave the app without a store for good
   (the "Attempted to register a second handler" race the QA harness hit on 6 of 14 reloads).

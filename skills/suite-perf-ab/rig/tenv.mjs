@@ -101,6 +101,11 @@ const foreign = () => docker(['ps', '--format', '{{.Names}}\t{{.Ports}}'], true)
 const engineReady = async (timeoutMs = 120000) => {
     const t0 = Date.now();
     const tick = waiting('the Docker engine', timeoutMs, t0);
+    // Docker Desktop stopped: ask it to start once (needs the sandbox off), then wait as before.
+    if (spawnSync('docker', ['ps', '-q'], { encoding: 'utf8' }).status !== 0) {
+        const started = spawnSync('docker', ['desktop', 'start'], { encoding: 'utf8', timeout: 90000 });
+        log(`Docker engine not answering: docker desktop start → ${started.status === 0 ? 'started' : `exit ${started.status} ${(started.stderr || started.stdout || '').trim().split('\n').pop() || ''}`}`);
+    }
     while (Date.now() - t0 < timeoutMs) {
         if (spawnSync('docker', ['ps', '-q'], { encoding: 'utf8' }).status === 0) return true;
         tick();

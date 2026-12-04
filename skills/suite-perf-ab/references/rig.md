@@ -78,6 +78,7 @@ Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as 
   "target": "web",                            // web | desktop   (plan args can override per pass)
   "device": "synthetic",                      // synthetic | emulator (references/emulator.md)
   "network": "none",                          // none (default for synthetic) | live
+  "webBase": "http://localhost:8000/",        // optional: origin the local web build is served at (default http://suite.localhost/); earn.trezor.io answers CORS only for this one
   "emulator": { "model": "T3T1", "fw": "2-latest", "mnemonic": "mnemonic_all" },  // "prepare": false = use the device already on the bridge
   "build": { "profile": "release" },          // release (IS_CODESIGN_BUILD=true, default) | preview
   "scenario": "scenario/scenario.mjs",
@@ -107,6 +108,11 @@ Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as 
   and check `env.coverageFiles` — PR previews are Istanbul-instrumented, develop's are not. Its
   commit is recorded per session (`env.build.commit`).
 - More than two sides work everywhere except the report, which pairs the first two.
+- A side's `electron` (the path of an Electron binary) makes desktop sessions of that side run on
+  it instead of the checkout's `node_modules/electron`: for sides whose Electron versions differ
+  (months apart), or when the checkout was installed with `--mode=skip-build` and has no
+  `electron/dist`. Extracted binaries of a version: suite-bundle-ab keeps them in
+  `~/.local/share/suite-bundle-ab/electron/v<version>-darwin-arm64/Electron.app/Contents/MacOS/Electron`.
 
 ## plan.json
 
@@ -376,7 +382,10 @@ A phase record merges three sources:
 Two files; copy `rig/templates/` and read `examples/history-load/` (a complete, tested one).
 
 `scenario.mjs` (Node, `export default { … }`): `name`, `description`, `page`, `cfg`, `phases` (names, or `{ name, node:
-async ctx => record }` for trusted input — `ctx = { page, cdp, context, it, cfg, side, target, ev }`),
+async ctx => record }` for trusted input — `ctx = { page, cdp, context, app, it, cfg, side, target, ev }`;
+`app` is Playwright's ElectronApplication on desktop (main-process access through `app.evaluate`,
+e.g. a stand-in backend on the `TrezorConnect/<instance>/request` IPC channel when the renderer's
+connect object is out of reach), undefined on web),
 `k`, `rates`, `warmup`, `route`, `idleCorrect` (phase names), `headline` (`[{ key, label, unit, dir }]`),
 `valid(rec, cfg)` (true or a problem string), `line(rec)`, `check(env)`, `nodeSetup(ctx)`.
 

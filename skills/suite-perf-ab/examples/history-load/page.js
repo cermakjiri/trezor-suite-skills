@@ -465,7 +465,7 @@
             return {
                 accounts: s.wallet.accounts.length,
                 remembered: !!(s.device.devices[0] && s.device.devices[0].remember),
-                lifecycle: s.suite.lifecycle && s.suite.lifecycle.status,
+                lifecycle: ((s.suiteLifecycle && s.suiteLifecycle.lifecycle) || s.suite.lifecycle || {}).status,
                 route: s.router && s.router.route && s.router.route.name,
                 transports: ((s.suite.transport || {}).transports || []).length,
                 calls: Object.assign({}, calls),

@@ -50,7 +50,7 @@ same commit and profile reuses the build):
 | checkout | `git checkout --force --detach <sha>`; a variant's `patch` applied and committed (below); `.env.local` set aside | < 5 s |
 | yarn install | `--immutable --mode=skip-build`, offline first | 3-4 s |
 | prep | what CI regenerates before every build: `message-system` `sign-config` (development key), `@suite/app-assets` `browser-detection` + `favicon`, for desktop `@trezor/transport-bridge build:lib` | 9-10 s; +10 s for desktop |
-| web | `yarn workspace @suite/web-app build` | 36 s; 63 s compiled (PR #32496) |
+| web | `yarn workspace @suite/web-app build` (`@suite-app/web-app` from 2026-11; `@trezor/suite-web` in `packages/suite-web` before the per-app layout of 2026-09-20, where the assets prep runs in `packages/suite-data` and desktop is `@trezor/suite-desktop`) | 36 s; 63 s compiled (PR #32496) |
 | desktop | `clean` (3 s), `build:ui` (renderer, 44 s), `build:app` (main + preload, 25 s) | ~70 s |
 | fingerprint | below: the bundle must carry the clone's commit and the profile's flag, and no coverage | < 1 s |
 

@@ -89,8 +89,8 @@ const PREP = {
     'message-system': [['prep message-system config', ['workspace', '@suite-common/message-system', 'sign-config'], { IS_CODESIGN_BUILD: null }, 'suite-common/message-system']],
     // build:lib minus guide-pull-content, which clones the guide repo over the network
     'app-assets': [
-        ['prep app-assets browser-detection', ['workspace', '@suite/app-assets', 'browser-detection'], {}, 'suite/app-assets'],
-        ['prep app-assets favicon', ['workspace', '@suite/app-assets', 'favicon'], {}, 'suite/app-assets'],
+        ['prep app-assets browser-detection', ['workspace', '@app/app-assets', 'browser-detection'], {}, '@app/app-assets'],
+        ['prep app-assets favicon', ['workspace', '@app/app-assets', 'favicon'], {}, '@app/app-assets'],
     ],
     'transport-bridge': [['prep transport-bridge', ['workspace', '@trezor/transport-bridge', 'build:lib'], {}, 'packages/transport-bridge']],
 };
@@ -110,12 +110,22 @@ const jsFiles = dir => {
 /**
  * The app packages moved from suite/<app> (@suite/<app>) to suite-app/<app> (@suite-app/<app>) in November 2026,
  * so a revision builds whichever layout it has. Steps name the app workspace as `@app/<app>`.
+ * Before the per-app layout (2026-09-20) the apps were packages/suite-web and packages/suite-desktop
+ * (@trezor/<name>) and the generated assets lived in packages/suite-data.
  */
-const appPackage = (clone, app) =>
-    exists(path.join(clone, 'suite-app', app, 'package.json'))
-        ? { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) }
-        : { name: `@suite/${app}`, dir: path.join(clone, 'suite', app) };
+const LEGACY_APP = { 'web-app': 'suite-web', 'desktop-app': 'suite-desktop', 'app-assets': 'suite-data' };
+const appPackage = (clone, app) => {
+    if (exists(path.join(clone, 'suite-app', app, 'package.json'))) return { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) };
+    const legacy = LEGACY_APP[app];
+    if (legacy && !exists(path.join(clone, 'suite', app, 'package.json')) && exists(path.join(clone, 'packages', legacy, 'package.json'))) {
+        return { name: `@trezor/${legacy}`, dir: path.join(clone, 'packages', legacy) };
+    }
+
+    return { name: `@suite/${app}`, dir: path.join(clone, 'suite', app) };
+};
 const resolveAppArgv = (clone, argv) => argv.map(a => (a.startsWith('@app/') ? appPackage(clone, a.slice(5)).name : a));
+/** A step's workspace dir, relative to the clone: `@app/<app>` follows the revision's layout. */
+const resolveAppDir = (clone, dir) => (dir && dir.startsWith('@app/') ? path.relative(clone, appPackage(clone, dir.slice(5)).dir) : dir);
 const TARGET = {
     web: {
         prep: ['message-system', 'app-assets'],
@@ -205,11 +215,14 @@ const fileHash = f => (exists(f) ? crypto.createHash('sha256').update(fs.readFil
 const SHARED_CACHE = path.join(home(), 'yarn-cache');
 const zips = dir => new Set(exists(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.zip')) : []);
 const seedCache = clone => {
-    const have = zips(path.join(clone, '.yarn', 'cache'));
+    const cacheDir = path.join(clone, '.yarn', 'cache');
+    // a checkout without an offline cache (fresh clone, cache cleaned) clones without .yarn/cache: copyFileSync would throw ENOENT
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const have = zips(cacheDir);
     let n = 0;
     for (const f of zips(SHARED_CACHE)) {
         if (have.has(f)) continue;
-        fs.copyFileSync(path.join(SHARED_CACHE, f), path.join(clone, '.yarn', 'cache', f), fs.constants.COPYFILE_FICLONE);
+        fs.copyFileSync(path.join(SHARED_CACHE, f), path.join(cacheDir, f), fs.constants.COPYFILE_FICLONE);
         n += 1;
     }
 
@@ -444,7 +457,7 @@ const buildSide = async (job, later) => {
         });
         // a yarn step holds the machine slot: no build runs next to another run's page session
         const yarnRun = async ([stepName, argv, env, wsDir]) => {
-            if (wsDir && !hasScript(clone, wsDir, argv)) {
+            if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), argv)) {
                 log(`   ${stepName}: no "${argv.at(-1)}" script at this revision — skipped`);
                 i += 1;
 
@@ -468,7 +481,7 @@ const buildSide = async (job, later) => {
             state.prep[p] = { ok: true, at: new Date().toISOString() };
             builtNow.add(`${clone}:prep:${p}`);
         }
-        state.guide = fileHash(path.join(clone, 'suite', 'app-assets', 'files', 'guide', 'index.json'));
+        state.guide = fileHash(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json'));
         for (const t of todo) {
             let s = 0;
             for (const st of TARGET[t].steps) s += await yarnRun(st);

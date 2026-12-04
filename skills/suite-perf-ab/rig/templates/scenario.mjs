@@ -11,7 +11,8 @@ export default {
     cfg: { size: 60 },
     // measured phases, in order; CDP thread time is read at every boundary. A phase is either a
     // name implemented in page.js (window.__A.phases[name]) or { name, node: async ctx => ({...}) }
-    // driven from Node with trusted input: ctx = { page, cdp, context, it, cfg, side, target, ev }
+    // driven from Node with trusted input: ctx = { page, cdp, context, app, it, cfg, side, target, ev }
+    // (app: Playwright's ElectronApplication on desktop, undefined on web)
     phases: ['act'],
     k: 8,
     rates: [4, 1],

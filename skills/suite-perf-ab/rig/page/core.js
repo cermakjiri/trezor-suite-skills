@@ -498,7 +498,8 @@
         for (const id of ids) {
             const mod = exportsOf(id);
             for (const v of [mod, mod && mod.default].concat(Object.values(mod || {}))) {
-                if (v && typeof v.getAccountInfo === 'function' && typeof v.blockchainGetAccountBalanceHistory === 'function') {
+                // blockchainGetAccountBalanceHistory left the API before 26.12: init + call tell the connect object there
+                if (v && typeof v.getAccountInfo === 'function' && (typeof v.blockchainGetAccountBalanceHistory === 'function' || (typeof v.init === 'function' && typeof v.call === 'function'))) {
                     connectCache = v;
 
                     return v;
@@ -584,8 +585,10 @@
         const s = store();
         if (!s) return false;
         const g = s.getState();
+        // develop 9608eddddc (2026-11-30) moved it from suite.lifecycle to suiteLifecycle.lifecycle
+        const lifecycle = (g.suiteLifecycle && g.suiteLifecycle.lifecycle) || (g.suite && g.suite.lifecycle);
 
-        return !!(g.suite && g.suite.lifecycle && g.suite.lifecycle.status === 'ready' && g.router && g.router.loaded && !document.querySelector('[data-testid="@suite/loading"]'));
+        return !!(lifecycle && lifecycle.status === 'ready' && g.router && g.router.loaded && !document.querySelector('[data-testid="@suite/loading"]'));
     };
 
     // ------------------------------------------------------------ rig controls

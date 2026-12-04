@@ -260,7 +260,7 @@ const session = async () => {
         sideLog('emulator', JSON.stringify(await tenv.prepare(run.emulator || {})));
     }
     progress({ stage: 'launch' });
-    const L = await launch(target, { repo, side, initScript, headed: !!args.headed, device, network, tag: `${run.id || path.basename(run.dir)}-${side.key}` });
+    const L = await launch(target, { repo, side, initScript, headed: !!args.headed, device, network, tag: `${run.id || path.basename(run.dir)}-${side.key}`, webBase: run.webBase });
     const { page, cdp } = L;
     const diag = [];
     page.on('console', m => {
@@ -311,7 +311,7 @@ const session = async () => {
         try {
             await page.waitForFunction(() => (window.__A.isReady ? window.__A.isReady() : window.__H.suiteReady()), null, { timeout: 180000, polling: 250 });
         } catch (e) {
-            const s = await ev(() => ({ lifecycle: window.__H.store() && window.__H.state().suite.lifecycle, text: document.body.innerText.slice(0, 300) })).catch(() => null);
+            const s = await ev(() => ({ lifecycle: window.__H.store() && ((window.__H.state().suiteLifecycle || {}).lifecycle || window.__H.state().suite.lifecycle), text: document.body.innerText.slice(0, 300) })).catch(() => null);
             fail(`app did not get ready: ${JSON.stringify(s)}\n${diag.slice(0, 15).join('\n')}`);
         }
         sideLog(`ready ${Date.now() - t0} ms after seeding${L.launches && L.launches() > 1 ? ` (desktop: ${L.launches()} launches until the probes caught the first load)` : ''}`);
@@ -320,7 +320,8 @@ const session = async () => {
         // page-provided tools (devtoolstooldiscovery, references/discovery.md): asked once here, lazily by the helpers that prefer them
         out.tools = await ev(() => window.__H.discover());
         sideLog('tools', out.tools && out.tools.found ? out.tools.groups.map(g => `${g.name}${g.description ? ` (${g.description})` : ''}: ${g.tools.join(', ')}`).join('; ') : 'none (the page answered no devtoolstooldiscovery)');
-        const ctxBase = { page, cdp, context: L.context, cfg, side, target, ev };
+        // app: the Playwright ElectronApplication on desktop (main-process access: app.evaluate), undefined on web
+        const ctxBase = { page, cdp, context: L.context, app: L.app, cfg, side, target, ev };
         if (scenario.nodeSetup) await scenario.nodeSetup(ctxBase);
         if (scenario.route) sideLog('route', await ev(r => window.__H.goto(r.name, r.params), typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route));
         await ev(() => window.__H.settle(1000));

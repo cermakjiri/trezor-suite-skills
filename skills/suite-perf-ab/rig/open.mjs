@@ -92,7 +92,7 @@ const main = async () => {
     if (PORT !== 9222) log(`port 9222 is taken: CDP on ${PORT} — the MCPs as configured attach to 9222 only (point them at http://127.0.0.1:${PORT}, or stop the other session)`);
     let L;
     try {
-        L = await launch(target, { repo, side, initScript, headed: !!args.headed, cdpPort: PORT, device, network, tag: `${RUN_ID}-open-${side.key}`, userDataDir: path.join(home(), 'profiles', `${RUN_ID}-web-${side.key}`), lateInject: true });
+        L = await launch(target, { repo, side, initScript, headed: !!args.headed, cdpPort: PORT, device, network, tag: `${RUN_ID}-open-${side.key}`, userDataDir: path.join(home(), 'profiles', `${RUN_ID}-web-${side.key}`), lateInject: true, webBase: run.webBase });
     } finally {
         portLock.release();
     }
