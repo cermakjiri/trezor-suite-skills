@@ -25,6 +25,7 @@ shared/
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
 tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check)
+docs/plans/              plans for larger changes across skills, with the decisions taken
 ```
 
 The three git-tracked skills were imported with their history (`git log -- skills/<name>`); perf-code-splitting was

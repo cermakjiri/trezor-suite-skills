@@ -1,0 +1,217 @@
+# Plan: split "PR walkthrough + e2e" work into Suite skills
+
+## Problem
+
+An agent walking through a PR's flows on web and desktop (Chrome DevTools MCP, emulator) and turning them into
+Playwright tests is going to be routine. The PR #36028 session took about 4.5 h:
+
+| Phase                        | Time      | What made it slow                                                         |
+| ---------------------------- | --------- | ------------------------------------------------------------------------- |
+| Install + 4 builds           | ~20 min   | full installs, `build:essential`, a git without HTTPS                     |
+| Exploration + writing tests  | ~60 min   | onboarding the emulator again per build and platform, noisy real backends |
+| Device test runs (6 batches) | ~1 h 55 m | roughly 4 of the 6 batches were spent telling flakes from the PR's effect |
+| Push + comment, CI fix       | ~55 min   | another fresh worktree; no check against current develop before pushing   |
+
+Most of the know-how and code already exists, but in places the task never loads:
+
+- `shared/` (lock, tenv, worktree, e2e drivers) and `shared/docs/environment.md`;
+- `record-changes`: `lib.mjs` (driving, seeding, dumps), `rc.sh` (build pairs, kept builds);
+- `suite-perf-ab`: `rig/build.mjs` (builds), `rig/open.mjs` (exploration), `references/{seeding,discovery,mcp}.md`;
+- the `devtoolstooldiscovery` tools in the app (`suite.seed`, `suite.state`, `suite.thunk`, `suite.testIds`, …).
+
+Goal: small skills that load only what a step needs, with one implementation per concern in `shared/`, so the same
+walkthrough takes well under an hour of agent time and its results can be trusted on the first run.
+
+## Principles
+
+- **Skills stay thin.** A SKILL.md says when and how; code lives in `shared/` (TypeScript, Node built-ins only) or in
+  trezor-suite when tests must use it too.
+- **One way per concern.** Builds, launch, device, states, observers: one implementation each, reused by the new skills
+  and, later, by record-changes and suite-perf-ab.
+- **Automation tools first.** Drive and read the app through `suite.*`; fall back to `evaluate_script` and the store
+  only for what the tools don't cover.
+- **Web and desktop are equal.** Every command takes `--target web|desktop`; nothing is web-only by accident.
+- **Everything stateful goes through `shared/lock.ts`** (machine, emulator, cdp), because other sessions share the machine.
+- **Resumable.** Each run keeps a WORK dir with a `work.json` state file, so a killed session continues where it stopped.
+- **Mocked backend by default** for anything counted or compared; real backends only to confirm by hand.
+- **Privacy.** Observers record method names, counts and test ids by default, never addresses, amounts or labels.
+
+## The skills
+
+```mermaid
+flowchart TD
+  O[pr-e2e-workflow<br/>orchestrator] --> S[pr-scenarios]
+  O --> A[suite-e2e-author]
+  O --> V[suite-ab-verify]
+  O --> D[pr-deliver]
+  S & A & V --> ENV[suite-env]
+  S & A & V --> ST[suite-states]
+  S & V --> DR[suite-drive]
+  RC[record-changes] -. later .-> ENV & ST
+  PA[suite-perf-ab] -. later .-> ENV & ST
+```
+
+### Foundation
+
+**`suite-env`**: machine, builds, app, device and backend.
+
+- `build <rev> --target web|desktop` into a shared cache keyed by commit and build flags, with provenance (commit,
+  flags, automation tools version). `variant <pr>` builds base and PR, and also "PR rebased on current develop".
+- `launch`: a thin layer over `shared/e2e/{web,desktop}-e2e.sh` that always turns the automation-tools gate on
+  (`--automation-tools` on desktop, `window.automationTools` on web), uses an isolated desktop profile (never the
+  dev profile) and serves web on 127.0.0.1 so the bridge is reachable.
+- `device <model> <seed> [--passphrase]`: `shared/tenv.ts` under the emulator lease, with the known recoveries
+  (T3W1 first-launch death, stale bridge sessions).
+- `backend mock|regtest|real`: the mock runs trezor-suite's `BlockbookMock` from the checkout, so exploration and
+  tests share one mock and its fixtures.
+- Docs: `shared/docs/environment.md`, plus traps listed by symptom (bundled git, `build:essential`, profile wipe,
+  HTTPS preview vs bridge).
+
+**`suite-states`**: named starting states.
+
+- One definition per state: device (model, seed, passphrase, remembered), networks, backend, accounts.
+- Two ways to apply it:
+  - `seed` (no device, seconds): `suite.seed` with a remembered device, over `suite.storageDefaults`;
+  - `device` (real onboarding and discovery): the emulator, then `onboard` and `waitForDiscovery`, with the race guards.
+- `states list | apply <name> --target … --mode seed|device`, then a check through `suite.state`.
+- The first states, all from real runs:
+  - `remembered-evm-wallet`: shared e2e seed, ETH and POL;
+  - `two-wallets-hidden`: standard plus hidden wallet;
+  - `regtest-funded`;
+  - `doge-remembered`;
+  - `fresh-onboarded`: all-all seed;
+  - `synthetic-many-accounts`.
+
+**`suite-drive`**: attach, act and observe on a running app.
+
+- Which MCP to use for what:
+  - `chrome-devtools-electron` attached to :9222 for web and desktop, with `list_3p_developer_tools` for the tools;
+  - Playwright MCP over CDP for snapshots and trusted input;
+  - only one of them clicks.
+- Tools first: `suite.ready`, `suite.goto`, `suite.state`, `suite.thunk`, `suite.testIds`, `suite.find`. Store poking
+  is the fallback.
+- `shared/observe.ts`, its own CDP connection, writing JSONL:
+  - redux actions by type prefix (through the `suite.actions` app tool, see T1; until then, a sampler of chosen
+    state paths);
+  - backend websocket frames as method plus count, from the CDP `Network.webSocketFrame*` events;
+  - console errors.
+- Never take timings through the MCP.
+- Takes over the "explore a build in an MCP" trigger that suite-perf-ab lost (issue #1, question 6).
+
+### Task skills
+
+**`pr-scenarios`**: from a PR to a scenario table.
+
+- The path: diff, changed entry points and callers, user flows, then for each scenario a state, a backend, a platform,
+  what to observe, the expected result on base and on the PR, and the existing tests that cover it.
+- Output: `scenarios.md` for people and `scenarios.json` for the other skills (the schema lives in `shared/`).
+- Before a scenario goes in, a short exploration on cached builds confirms its base-vs-PR difference is observable.
+
+**`suite-e2e-author`**: from `scenarios.json` to Playwright tests in trezor-suite.
+
+- Follows `suite/e2e/AGENTS.md` and the repo skills: mocked backend, existing fixtures and page objects, guards such
+  as `waitForFirstDiscovery`, `expect.soft` for counts, model and platform tags.
+- Done means:
+  - it passes `--repeat-each=N` on both models and both platforms;
+  - lint passes with `ESLINT_RULE_SET=all`;
+  - the e2e type-check passes, with `build:essential` first.
+
+**`suite-ab-verify`**: base vs PR, with failures sorted.
+
+- Runs the new tests and the related existing ones on base and PR builds, under the locks.
+- Sorts every failure into one of:
+  - caused by the PR;
+  - already failing (fails on base at the same step);
+  - a known flake (matches a signature in the flake catalogue);
+  - unknown, which gets one rerun.
+- The flake catalogue: `shared/flakes.json` (id, signature regex over error and step, models, cause, guard) plus
+  `shared/docs/flakes.md`. Seeded with T3W1 `allowAutoconnect`, the activate-coins race and the T3T1 hidden-wallet setup.
+- Output: a results table in Markdown and JSON, ready for a PR comment.
+
+**`pr-deliver`**: push and report, safely.
+
+- Before pushing:
+  - check the base against current develop (rebase when it is behind);
+  - run the type-check and unit tests of affected packages;
+  - lint with `ESLINT_RULE_SET=all`.
+- Push fast-forward, or force-with-lease only when the user asked.
+- Comment from a template, following the repo's `github-write-actions` rules.
+- Watch CI until it is green and fix its own failures.
+- perf-task-workflow reuses it.
+
+**`pr-e2e-workflow`**: the orchestrator.
+
+- Runs `suite-env` → `pr-scenarios` → explore (`suite-drive`) → `suite-e2e-author` → `suite-ab-verify` → `pr-deliver`,
+  with a checkpoint in `work.json` after each step. Each step can also run alone.
+
+## Changes in trezor-suite (separate PRs, repo rules apply)
+
+- **T1** `suite.actions` automation tool: a ring buffer of action types and times behind the gate, with prefix
+  filter and reset, and a bump of `AUTOMATION_TOOLS_VERSION`. This replaces hacks such as counting `syncTimeout`
+  changes.
+- **T2** Named states as e2e fixtures (`suite/e2e/support/states/`), pure data plus `suite.seed` payload builders. The
+  same definitions serve Playwright tests and `suite-states`, which loads them from the checkout. (Decision D1.)
+- **T3** `suite/e2e/AGENTS.md` links `docs/tests/automation-tools.md`.
+- **T4** Optional: the e2e launchers turn the automation-tools gate on, so tests can use `suite.*` as well.
+- Follow-ups, not in this plan: fixing the setup flakes themselves (`allowAutoconnect`, the hidden-wallet setup).
+
+## Phases
+
+| Phase | Content                                                                                       | Depends on | Done when                                                                                |
+| ----- | --------------------------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------- |
+| P0    | Decide D1–D5 below                                                                            | —          | answers recorded                                                                         |
+| P1    | `suite-env`: build cache, launch with the gate, device, backend                               | P0         | base and PR, web and desktop, launched with the gate on, from cached builds, in < 15 min |
+| P2    | `suite-states` (seed and device modes, 6 states) and `suite-drive` (attach, tools, observers) | P1         | each state applies on both targets in both modes and is checked through `suite.state`    |
+| P3    | `pr-scenarios`, `suite-e2e-author`                                                            | P2         | both work on #36028's diff                                                               |
+| P4    | `suite-ab-verify` and the flake catalogue                                                     | P2         | #36028's tests sorted correctly, known flakes labelled automatically                     |
+| P5    | `pr-deliver` and the `pr-e2e-workflow` orchestrator                                           | P3, P4     | resumes after the session is killed mid-run                                              |
+| T     | trezor-suite PRs T1–T4                                                                        | P0         | merged by a human; observers switch to `suite.actions`                                   |
+| P6    | Replay #36028 end to end, then a UI PR of a different shape                                   | P5         | same results as by hand, < 1 h of agent time, ≤ 1 batch of reruns                        |
+| P7    | Move record-changes and suite-perf-ab onto `suite-env` and `suite-states`                     | P6         | one build cache and one seeding path in the monorepo                                     |
+
+For each skill: `skill-creator` trigger evals (`evals/evals.json`, as suite-bundle-ab has), `pnpm check` green, and
+README and SKILL.md links verified.
+
+## Decisions (P0, 2026-12-10)
+
+All five take the recommended option.
+
+- **D1 States live in trezor-suite**, in `suite/e2e/support/states/` (T2): one source for Playwright tests and for
+  `suite-states`. Each state is one file whose only imports are `import type`, so Node's type stripping loads it from
+  any checkout without the repo's build or path aliases. Until T2 is merged, `suite-states` reads the states from a
+  checkout of the T2 branch (`--suite <checkout>`) and refuses, naming that branch, when the checkout has none.
+- **D2 The exploration mock is trezor-suite's own**, run from the checkout. `BlockbookMock.start` wraps itself in
+  Playwright's `test.step`, which throws outside a test, so `suite-env backend mock` runs the checkout's `tsx` on a
+  small server that uses the same pieces directly: `BackendWebsocketServerMock` from `@trezor/e2e-utils` and the
+  fixture files next to `blockBookMock.ts`. Exploration and tests then answer from the same fixtures.
+- **D3 `pr-deliver` is its own skill**, so perf-task-workflow can reuse it.
+- **D4 A new `shared/builds.ts`** owns the build cache now; record-changes (`rc.sh`) and suite-perf-ab
+  (`rig/build.mjs`) move onto it in P7.
+- **D5 Names:** `suite-env`, `suite-states`, `suite-drive`, `pr-scenarios`, `suite-e2e-author`, `suite-ab-verify`,
+  `pr-deliver`, `pr-e2e-workflow`.
+
+Issue #1 questions this plan settles:
+
+- **Q1 (a resource held idle while waiting):** new code waits for every resource it is about to take while holding
+  nothing, then takes them in the lock order without waiting, as the app launchers already do for `cdp`
+  (`lock.ts wait-free`). `suite-env launch` and `suite-states apply --mode device` follow it from the start;
+  `rig/open.mjs` and `rig/run.mjs` get the same treatment when suite-perf-ab moves onto `suite-env` in P7.
+- **Q2 (no time cap for apps):** every app a driver starts gets a cap, 90 minutes by default (as `open.mjs`). When it
+  runs out, the driver quits the app and releases everything it took. `suite-env launch --minutes <n>` sets it;
+  `web-e2e.sh serve` and `desktop-e2e.sh run` take it from `E2E_APP_MINUTES`, so `rc.sh run` gets it too.
+- **Q3 (`RC_DEVICE=none` still on a bridge):** the `seed` mode of `suite-states` keeps Suite off the bridge, so
+  another session's emulator never shows up in a seeded app. P2 picks the switch and proves it on both targets;
+  record-changes' `RC_DEVICE=none` takes the same switch in P7.
+- **Q6 (the lost exploration trigger):** "explore a build in an MCP" moves to `suite-drive`'s description, which also
+  names suite-perf-ab for anything timed.
+
+Q4, Q5 and Q7 stay in issue #1; nothing here depends on them.
+
+## Risks
+
+- **The shared emulator stays the bottleneck.** The `seed` mode and the mocked backend keep most work device-free;
+  device runs queue on the emulator lease.
+- **The mock drifts from real Blockbook.** Keep a short by-hand check on real backends in `pr-scenarios`.
+- **Skill triggers overlap** with record-changes and suite-perf-ab. Trigger evals catch it, and each description
+  names its "not for" cases.
+- **trezor-suite PRs take human review time.** P1–P4 work without T1 and T2, through fallbacks.
