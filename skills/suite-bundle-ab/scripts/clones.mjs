@@ -36,17 +36,7 @@ import { parseArgs } from 'node:util';
 
 // The rig's clones, locks and clone copy are the suite-skills repo's shared/ (import.meta.url is this file's real path).
 import { acquire, alive, cloneUsers, holderText, perfAbHome as perfHome, slotOff } from '../../../shared/lock.ts';
-import {
-    CLONEFILE,
-    keepFetched,
-    mainCheckout,
-    repairManifests,
-    messageSystem,
-    proxyEnv,
-    seedCache,
-    yarnPathOf,
-    zipsIn,
-} from '../../../shared/worktree.ts';
+import { CLONEFILE, mainCheckout, messageSystem, proxyEnv, yarnInstall } from '../../../shared/worktree.ts';
 
 const SCRIPTS = import.meta.dirname;
 
@@ -180,44 +170,31 @@ const run = (argv, { cwd, env, logFile }) => {
 // Yarn's cache zips are content-addressed, so packages the rig fetched for its own clones
 // ($PERF_AB_HOME/yarn-cache) serve these too, and what this install fetches goes back there.
 const sharedCache = () => path.join(perfHome(), 'yarn-cache');
-const install = (clone, logDir) => {
-    const yarn = yarnPathOf(clone);
-    const seeded = seedCache(clone, sharedCache());
-    if (seeded) say(`${seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier rig or bundle-ab installs)`);
-    const before = zipsIn(path.join(clone, '.yarn', 'cache'));
-    // The rig's recipe: offline first; yarn berry ignores HTTP(S)_PROXY, so hand a sandbox's proxy
-    // over explicitly, 8 downloads at a time; the global folder (mirror) under $PERF_AB_HOME because
-    // ~/.yarn is not writable from the sandbox.
-    const base = { YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfHome(), 'yarn-global') };
-    const proxy = proxyEnv();
-    const t0 = Date.now();
-    let r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], {
-        cwd: clone,
-        env: { ...base, YARN_ENABLE_NETWORK: '0' },
-        logFile: path.join(logDir, 'install.log'),
+// The rig's recipe: offline first; yarn berry ignores HTTP(S)_PROXY, so a sandbox's proxy is handed over
+// explicitly, 8 downloads at a time, retried while the network aborts downloads; the global folder (mirror) under
+// $PERF_AB_HOME because ~/.yarn is not writable from the sandbox. Asynchronous: the clone and machine locks this
+// runs under keep their heartbeat while yarn works (a blocked process looks dead to the others after 3 min).
+const install = async (clone, logDir) => {
+    const r = await yarnInstall({
+        repo: clone,
+        env: { YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfHome(), 'yarn-global') },
+        offlineFirst: true,
+        fallback: 'yn0080',
+        attempts: 5,
+        retry: 'transient',
+        online: { ...proxyEnv(), YARN_NETWORK_CONCURRENCY: '8' },
+        seedFrom: [sharedCache()],
+        keepFetchedIn: sharedCache(),
+        repairManifests: true,
+        logFile: online => path.join(logDir, online ? 'install-network.log' : 'install.log'),
+        log: say,
     });
-    if (r.code !== 0 && /YN0080/.test(r.out)) {
-        say(
-            'the offline cache lacks packages this revision locks: installing with the network (registry.yarnpkg.com must be allowed in the sandbox)',
-        );
-        for (let attempt = 1; attempt <= 5; attempt++) {
-            r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], {
-                cwd: clone,
-                env: { ...base, ...proxy, YARN_NETWORK_CONCURRENCY: '8' },
-                logFile: path.join(logDir, 'install-network.log'),
-            });
-            if (r.code === 0 || !/ReadError|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|aborted/.test(r.out)) break;
-            say(`the network aborted a download (attempt ${attempt}), retrying`);
-        }
-        const kept = keepFetched(clone, sharedCache(), before);
-        if (kept) say(`kept ${kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
-    }
-    if (r.code !== 0) fail(`yarn install in ${clone} exited ${r.code} — see ${logDir}`);
-    // yarn reformats some manifests without changing them; build-one.js refuses modified tracked files
-    const reformatted = repairManifests(clone);
-    const changes = (r.out.match(/YN0013.*│ (.*)/) || [])[1];
+    if (r.seeded)
+        say(`${r.seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier rig or bundle-ab installs)`);
+    if (r.kept) say(`kept ${r.kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
+    if (!r.ok) fail(`yarn install in ${clone} failed — see ${logDir}`);
     say(
-        `yarn install done in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${changes || 'no package changes'}${reformatted.length ? ` · put back ${reformatted.length} manifests yarn only reformatted` : ''}`,
+        `yarn install done in ${(r.ms / 1000).toFixed(0)} s: ${r.changes || 'no package changes'}${r.repaired.length ? ` · put back ${r.repaired.length} manifests yarn only reformatted` : ''}`,
     );
 };
 const regenMessageSystem = async (clone, logDir) => {
@@ -304,7 +281,7 @@ const prepareFresh = async (clone, sha, doInstall, logDir) => {
     // untracked files inherited from the main checkout can reach a bundle or break the install
     const stray = git(['clean', '-fd', '-e', '.bundle-ab-*', '-e', '.env.local*'], clone).split('\n').filter(Boolean);
     if (stray.length) say(`removed ${stray.length} untracked paths inherited from the checkout`);
-    if (doInstall) install(clone, logDir);
+    if (doInstall) await install(clone, logDir);
     else say('--no-install: node_modules as found (build-one.js still checks it against yarn.lock)');
     await regenMessageSystem(clone, logDir);
 };
