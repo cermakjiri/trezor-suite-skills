@@ -1,29 +1,17 @@
 ---
 name: suite-perf-ab
 description: >
-  Measure and compare runtime performance of a Trezor Suite branch or PR against its target branch
-  (develop), on web and on the Electron desktop app, with a reusable Playwright rig: it first checks
-  the branch is up to date with its target (and advises a rebase when it is not), builds both
-  revisions locally as release production builds in copy-on-write clones, proves from the commit
-  every bundle inlines which build each session ran, records React Compiler coverage per side, seeds
-  identical wallet state (synthetic store state, or a trezor-user-env emulator with real backends),
-  replays the interaction at 4x and 1x CPU in ABBA session order, and compares session medians of
-  main-thread CPU, long tasks, frames, input delay, React commits and memory, deltas in both
-  directions. Every report states which input sizes (the `n` of the changed code) real use produces,
-  where they come from, and how the result changes across them. Several runs can share a machine,
-  one measured session at a time. A run only writes its scenario.
-  Use it whenever someone wants to benchmark, profile, or A/B a Suite branch or PR, verify or
-  challenge a perf claim before approving or merging, ask whether a change made Suite (web or
-  desktop) faster, slower, janky or leaky, check how a surface holds up with a large seeded wallet,
-  or raises render and scripting time, React commits or re-renders, total blocking time, forced
-  reflow, style recalculation, jank, dropped frames, INP, memory growth, IndexedDB/persistence cost
-  or DOM size for a Suite change — even without the word "profile", and even when they only
-  advertise a win, since catching unmeasured regressions is half the job. Also for exploring a
-  build interactively through the Playwright MCP or the chrome-devtools(-electron) MCP before
-  measuring. It only measures and compares: do not use it to write the optimization, fix the slow
-  code, profile suite-native, time builds, CI or jest runs, compare bundle sizes (suite-bundle-ab),
-  debug flaky tests, audit a public site, write a standalone JS microbenchmark (a function-level A/B
-  of two Suite revisions is this skill's rig/fnbench.mjs), or merely summarize a branch.
+  Measure and compare runtime performance of a Trezor Suite branch or PR against its target
+  (develop), on web and Electron desktop, with a Playwright rig: checks the branch is up to date,
+  builds both sides as release production builds, proves which build each session ran, seeds
+  identical wallet state (synthetic or trezor-user-env emulator), replays the interaction at 4x
+  and 1x CPU in ABBA order, and compares medians of main-thread CPU, long tasks, frames, input
+  delay, React commits and memory across real-use input sizes. Use it whenever someone wants to
+  benchmark, profile or A/B a Suite branch or PR, verify a perf claim before merging, asks if a
+  change made Suite faster, slower, janky or leaky, or raises re-renders, TBT, reflow, dropped
+  frames, INP, memory growth, IndexedDB cost or DOM size, even without the word "profile". Not for
+  writing the fix, suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky
+  tests or branch summaries; function-level A/B: rig/fnbench.mjs.
 ---
 
 # Suite performance A/B
