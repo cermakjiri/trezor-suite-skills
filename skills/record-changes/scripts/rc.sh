@@ -120,10 +120,27 @@ flow_name() {
   printf '%s\n' "$name"
 }
 
+# The driver `run` started in the background (serve / run), by its pid file. Its process group goes too: a driver
+# still queued on the heavy-work lock has no app yet, so the driver's own quit cannot stop it, and it would take
+# the lock and the port long after this run gave up.
+stop_driver() {
+  local f="$1/driver.pid" pid
+  [ -f "$f" ] || return 0
+  pid="$(cat "$f")"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -0 "$pid" 2>/dev/null && echo "WARNING: the driver (pid $pid) did not stop" >&2
+  fi
+  rm -f "$f"
+}
+
 # Both apps of this WORK: either one would hold CDP :9222 and the heavy-work lock against the other.
 quit_apps() {
+  local d
   [ ! -d "$WORK/web" ] || bash "$E2E/web-e2e.sh" quit "$WORK/web" 2>&1 | tail -2
   [ ! -d "$WORK/desktop" ] || bash "$E2E/desktop-e2e.sh" quit "$WORK/desktop" 2>&1 | tail -2
+  for d in "$WORK/web" "$WORK/desktop"; do stop_driver "$d"; done
 }
 
 # ---------------------------------------------------------------- kept builds (clonefile copies, no rebuild to re-record)
@@ -409,14 +426,38 @@ case "$CMD" in
     # Job control keeps the app alive after this script returns; bash only (zsh refuses `set -m` here).
     set -m
     if [ "$TARGET" = web ]; then
-      PERF_WEB_CSP="${RC_CSP:-deployed}" nohup bash "$DRIVER" serve "$OUT" > "$WORK/logs/serve-$LABEL.log" 2>&1 &
+      APP_LOG="$WORK/logs/serve-$LABEL.log"
+      PERF_WEB_CSP="${RC_CSP:-deployed}" nohup bash "$DRIVER" serve "$OUT" > "$APP_LOG" 2>&1 &
     else
-      nohup bash "$DRIVER" run "$OUT" > "$WORK/logs/run-$LABEL.log" 2>&1 &
+      APP_LOG="$WORK/logs/run-$LABEL.log"
+      nohup bash "$DRIVER" run "$OUT" > "$APP_LOG" 2>&1 &
     fi
+    echo $! > "$OUT/driver.pid"
     disown
     set +m
-    bash "$DRIVER" wait "$OUT" 2>&1 | tail -1
-    [ "${PIPESTATUS[0]}" -eq 0 ] || die "the app did not come up, see $WORK/logs/ (another app on :9222, or the heavy-work lock held elsewhere)" 1
+    # `wait` polls for the port, CDP and the browser; it cannot tell that the driver already gave up (a port held by
+    # someone else still answers). So watch the driver beside it and stop at once when it exits.
+    WAIT_LOG="$WORK/logs/wait-$LABEL.log"
+    rm -f "$OUT/wait.rc"
+    ( bash "$DRIVER" wait "$OUT" > "$WAIT_LOG" 2>&1; echo $? > "$OUT/wait.rc" ) &
+    WAIT_PID=$!
+    disown
+    until [ -f "$OUT/wait.rc" ]; do
+      if ! kill -0 "$(cat "$OUT/driver.pid")" 2>/dev/null; then
+        pkill -TERM -P "$WAIT_PID" 2>/dev/null
+        kill "$WAIT_PID" 2>/dev/null
+        rm -f "$OUT/driver.pid"
+        why="$(grep -m1 -E 'FATAL|TIMEOUT' "$APP_LOG")"
+        die "the app exited before it came up: ${why:-see $APP_LOG}" 1
+      fi
+      sleep 1
+    done
+    tail -1 "$WAIT_LOG"
+    if [ "$(cat "$OUT/wait.rc")" != 0 ]; then
+      # A driver still queued on the lock would take it, and the port, long after this run gave up.
+      stop_driver "$OUT"
+      die "the app did not come up: $(tail -1 "$WAIT_LOG"); see $WORK/logs/" 1
+    fi
     if [ "$SETUP" != - ]; then
       step "setup (not recorded)"
       (cd "$WT" && node "$SETUP") || die "SETUP FAILED on $LABEL" 1
