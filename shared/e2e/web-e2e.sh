@@ -236,7 +236,8 @@ EOF
       [ "$(date +%s)" -lt "$deadline" ] || { echo "TIMEOUT after $WAIT_MIN min; lock: $(heavy_owner)" >&2; exit 1; }
       sleep 2
     done
-    curl -s -m 5 "http://localhost:$WEB_PORT/" | grep -q '<div id="app"\|<script' || { echo "FATAL: :$WEB_PORT serves no Suite page" >&2; exit 1; }
+    # grep -q stops at the first match; fed from a pipe, curl's SIGPIPE would fail the check under pipefail
+    grep -q '<div id="app"\|<script' < <(curl -s -m 5 "http://localhost:$WEB_PORT/") || { echo "FATAL: :$WEB_PORT serves no Suite page" >&2; exit 1; }
     echo "READY http://localhost:$WEB_PORT/ (CDP :$CDP_PORT, $(browser_version))"
     ;;
 
