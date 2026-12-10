@@ -20,7 +20,7 @@ shared/
   heavy-lock.sh          bash adapter for lock.ts (heavy_*, emulator_*, lock_hold, tree_hold)
   tenv.ts                trezor-user-env: the one container (suite-tenv), up/down/regtest, websocket client, status
   worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
-  clonefile.py           APFS clonefile copies (whole tree, --missing, --zips)
+  clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)

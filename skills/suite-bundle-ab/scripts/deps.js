@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 /**
- * yarn.lock helpers shared by ab.sh and build-one.js.
+ * yarn.lock helpers shared by ab.sh and build-one.js (seeding a yarn cache is the suite-skills repo's
+ * shared/worktree.ts: `worktree install --seed`).
  *
  *   node deps.js hash <yarn.lock|->          stable hash of the npm resolutions (workspaces ignored)
  *   node deps.js diff <old.lock> <new.lock>  npm resolutions removed/added between two lockfiles
- *   node deps.js seed <yarn.lock> <cache> <source-cache>...
- *                                            clonefile the zips the lockfile resolves from other
- *                                            caches into <cache>; prints how many were copied
  *
  * Two revisions whose hashes match resolve every npm package identically, so one `node_modules`
  * serves both; a lockfile diff that only touches workspace entries does not change the hash.
@@ -40,41 +38,6 @@ const findStale = (lockText, packages) => {
     return packages.filter(p => names.has(p.name) && !resolved.has(`${p.name}@${p.version}`));
 };
 
-/**
- * Copies into `cacheDir` every zip from `sourceDirs` whose `name-npm-version-` prefix the lockfile
- * resolves and that `cacheDir` does not hold yet (APFS clonefile when possible, so no extra space).
- * Yarn's cache filenames are `<name with / as ->-npm-<version>-<hash>-<checksum>.zip`.
- */
-const seedCache = (lockText, cacheDir, sourceDirs) => {
-    const path = require('path');
-    const prefixes = new Set(
-        [...npmResolutions(lockText)].map(entry => {
-            const at = entry.lastIndexOf('@');
-            return `${entry.slice(0, at).replace('/', '-')}-npm-${entry.slice(at + 1)}-`;
-        }),
-    );
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const present = new Set(fs.readdirSync(cacheDir));
-    let copied = 0;
-    for (const dir of sourceDirs) {
-        if (!fs.existsSync(dir)) continue;
-        for (const file of fs.readdirSync(dir)) {
-            if (!file.endsWith('.zip') || present.has(file)) continue;
-            const prefix = file.slice(0, file.lastIndexOf('-', file.lastIndexOf('-') - 1) + 1);
-            if (!prefixes.has(prefix)) continue;
-            const target = path.join(cacheDir, file);
-            try {
-                fs.copyFileSync(path.join(dir, file), target, fs.constants.COPYFILE_FICLONE);
-            } catch {
-                continue;
-            }
-            present.add(file);
-            copied += 1;
-        }
-    }
-    return copied;
-};
-
 const hash = lockText =>
     crypto
         .createHash('sha1')
@@ -82,7 +45,7 @@ const hash = lockText =>
         .digest('hex')
         .slice(0, 12);
 
-module.exports = { npmResolutions, findStale, hash, seedCache };
+module.exports = { npmResolutions, findStale, hash };
 
 if (require.main === module) {
     const read = file => fs.readFileSync(file === '-' ? 0 : file, 'utf8');
@@ -97,12 +60,8 @@ if (require.main === module) {
         console.log(`npm resolutions: ${removed.length} removed, ${added.length} added`);
         for (const e of removed.slice(0, 10)) console.log(`  - ${e}`);
         for (const e of added.slice(0, 10)) console.log(`  + ${e}`);
-    } else if (command === 'seed' && a && b) {
-        console.log(seedCache(read(a), b, process.argv.slice(5)));
     } else {
-        console.error(
-            'usage: deps.js hash <yarn.lock|-> | deps.js diff <old.lock> <new.lock> | deps.js seed <yarn.lock> <cache> <source-cache>...',
-        );
+        console.error('usage: deps.js hash <yarn.lock|-> | deps.js diff <old.lock> <new.lock>');
         process.exit(2);
     }
 }

@@ -8,8 +8,6 @@ clonefile, so shared/worktree.ts calls this.
         ~19 s for the whole repo (.git, node_modules, build output included).
     python3 clonefile.py --missing <src> <dst> <rel>…
         each <rel> that exists under <src> and not under <dst> (symlinks cloned as symlinks); prints `cloned <rel>`
-    python3 clonefile.py --zips <src dir> <dst dir>
-        every *.zip of <src dir> that <dst dir> lacks (a yarn cache); prints `seeded <n> yarn cache zips`
 src and dest must be on the same APFS volume (/Users and /private/tmp are).
 """
 import ctypes
@@ -53,23 +51,10 @@ def missing(src, dst, rels):
             print(f'cloned {rel}')
 
 
-def zips(src, dst):
-    os.makedirs(dst, exist_ok=True)
-    seeded = 0
-    for name in os.listdir(src) if os.path.isdir(src) else []:
-        d = os.path.join(dst, name)
-        if name.endswith('.zip') and not os.path.exists(d):
-            clone(os.path.join(src, name), d, CLONE_NOFOLLOW)
-            seeded += 1
-    print(f'seeded {seeded} yarn cache zips')
-
-
 if __name__ == '__main__':
     args = sys.argv[1:]
     if args[:1] == ['--missing'] and len(args) >= 3:
         missing(args[1], args[2], args[3:])
-    elif args[:1] == ['--zips'] and len(args) == 3:
-        zips(args[1], args[2])
     elif len(args) == 2 and not args[0].startswith('--'):
         whole(args[0], args[1])
     else:

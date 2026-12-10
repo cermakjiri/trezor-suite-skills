@@ -270,17 +270,16 @@ yarn_install() { # why
   fi
   # The repo keeps its zips in a project cache (enableGlobalCache: false). A linked worktree whose
   # node_modules was cloned rather than installed has a nearly empty .yarn/cache, so the fetch step
-  # would download every package again. Seed it with the zips this lockfile resolves from the main
-  # checkout's cache (clonefile copies, no extra space); what is still missing is fetched into this
-  # worktree's cache, which is writable even inside the Claude sandbox.
+  # would download every package again. The install seeds it with the main checkout's zips (clonefile
+  # copies, no extra space; yarn drops the ones this lockfile does not use); what is still missing is
+  # fetched into this worktree's cache, which is writable even inside the Claude sandbox.
+  local -a seed
+  seed=()
   if [ -z "${YARN_CACHE_FOLDER:-}" ]; then
-    local common_dir main_cache seeded
+    local common_dir main_cache
     common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
     main_cache="$(dirname "$common_dir")/.yarn/cache"
-    if [ "$common_dir" != "$REPO/.git" ] && [ -d "$main_cache" ]; then
-      seeded="$(node "$SCRIPT_DIR/deps.js" seed yarn.lock .yarn/cache "$main_cache")"
-      [ "${seeded:-0}" -gt 0 ] && say "seeded this worktree's yarn cache with $seeded zips from the main checkout's"
-    fi
+    if [ "$common_dir" != "$REPO/.git" ] && [ -d "$main_cache" ]; then seed=(--seed "$main_cache"); fi
   fi
   # The sandbox proxy aborts tarball streams at random ("ReadError: The server aborted pending
   # request"); every tarball that did arrive stays in the cache, so up to five attempts make progress
@@ -293,7 +292,7 @@ yarn_install() { # why
   [ "$WORKTREE" = 1 ] || repair=(--repair-manifests)
   local started=$SECONDS out rc line
   out="$(shared_node worktree install --repo "$REPO" --attempts 5 --retry transient \
-    ${online[@]+"${online[@]}"} ${repair[@]+"${repair[@]}"} --log "$OUT/install-$1.log" 2>&1 < /dev/null)"
+    ${online[@]+"${online[@]}"} ${repair[@]+"${repair[@]}"} ${seed[@]+"${seed[@]}"} --log "$OUT/install-$1.log" 2>&1 < /dev/null)"
   rc=$?
   while IFS= read -r line; do
     [ -n "$line" ] && say "yarn install ($1): $line"

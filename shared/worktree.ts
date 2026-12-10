@@ -179,7 +179,7 @@ export const seedWorktree = (main: string, wt: string, log: Log = say, dryRun = 
         return;
     }
     python(['--missing', main, wt, ...SEED_PATHS], log);
-    python(['--zips', path.join(main, '.yarn', 'cache'), path.join(wt, '.yarn', 'cache')], log);
+    log(`seeded ${seedCache(wt, path.join(main, '.yarn', 'cache'))} yarn cache zips`);
 };
 
 // ------------------------------------------------------------------ yarn cache zips
@@ -605,6 +605,7 @@ export const main = async (argv: string[]): Promise<number> => {
 
                     return 3;
                 }
+                if (r.seeded) say(`seeded the yarn cache with ${r.seeded} zips from ${(v.seed ?? []).join(', ')}`);
                 say(
                     `yarn install done in ${Math.round(r.ms / 1000)}s${r.attempts > 1 ? ` after ${r.attempts} attempts` : ''}: ${r.changes ?? 'no package changes'}`,
                 );
