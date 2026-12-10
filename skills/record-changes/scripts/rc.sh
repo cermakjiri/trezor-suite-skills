@@ -248,6 +248,9 @@ build_at() {
     if BACK="$(git -C "$WT" symbolic-ref -q --short HEAD)"; then BACK_IS_BRANCH=1; else BACK="$head"; BACK_IS_BRANCH=0; fi
     git -C "$WT" -c submodule.recurse=false switch -q --detach "$sha" || { BACK=""; return 1; }
   fi
+  # The app folder of the revision being built (suite-app/ since November 2026, suite/ before): the driver builds into
+  # it, and save_build keeps it. Read after the switch, and again for every build (pair's second one may be HEAD's).
+  need_target "$TARGET"
   echo "== build $TARGET $LABEL @ $(git -C "$WT" rev-parse --short HEAD)"
   # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so.
   bash "$DRIVER" build "$BUILD_OUT" 2>&1 | grep -E '^\[lock\] waiting|^node |^build ok|FATAL|rror' | tail -8
