@@ -1,0 +1,532 @@
+#!/usr/bin/env bash
+# record-changes rig: one scripted UI flow replayed on a production build without a change ("before") and on one
+# with it ("after"), recorded with a visible pointer, the visible state dumped after every step and compared.
+# Run from inside the trezor-suite worktree, as ONE plain command with the sandbox OFF (Docker, localhost, Chrome):
+#   bash ~/.claude/skills/record-changes/scripts/rc.sh <cmd> <WORK> …
+# WORK is a task dir under /private/tmp/claude/ (it survives a session restart; the session scratchpad does not).
+#
+#   rc.sh init <WORK>                    folders, flows/lib.mjs, the setup templates (setup.mjs with the emulator,
+#                                        setup-synthetic.mjs seeded, RC_DEVICE=none) and the flow template; checks what the rig needs
+#   rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]
+#                                        builds both revisions (after defaults to HEAD) and keeps them under the
+#                                        labels <pair>-before and <pair>-after (run_in_background, minutes).
+#                                        Needs a clean tracked tree; puts the checkout back when done.
+#   rc.sh build <WORK> <web|desktop> <label> [rev]
+#                                        builds one revision and keeps it (a rebuilt "after" once a fix landed)
+#   rc.sh use <WORK> <web|desktop> <label>
+#                                        puts a kept build back into the app's build folder
+#   rc.sh ls <WORK>                      kept builds with their commits, flows, dumps and clips
+#   rc.sh behind <rev> [target]          how far <rev> is behind the target branch (default origin/develop) and
+#                                        whether to suggest a rebase first (exit 3 when over RC_BEHIND_MAX)
+#   rc.sh env up                         Docker Desktop if needed, then trezor-user-env (emulator, bridge 21328,
+#                                        websocket API 9001) with the ports a regtest chain needs published on it
+#   rc.sh env regtest-reset              a fresh regtest bitcoind + blockbook (http://localhost:19121) beside tenv
+#   rc.sh env electrs-reset              a fresh electrs regtest chain on 127.0.0.1:50001 (desktop only)
+#   rc.sh env electrs-fund <bcrt1…> <btc> | electrs-mine
+#   rc.sh env ws '<json>' …              raw tenv commands: '{"type":"regtest-mine-blocks","block_amount":1}'
+#   rc.sh env info | down
+#   rc.sh run <WORK> <web|desktop> <label> <setup.mjs|-> [flow-<flow>.mjs …]
+#                                        clean state (apps of this WORK quit, fresh profile, wiped emulator, fresh
+#                                        chain) → the kept build → setup → each flow recorded. For the label
+#                                        <pair>-before it leaves <WORK>/out/<pair>-<flow>-before.mp4 and .json.
+#                                        With no flow it stops after setup and leaves the app up on CDP :9222.
+#   rc.sh trial <WORK> <web|desktop> <flow-<flow>.mjs>
+#                                        runs a flow against the app `run` left up, unrecorded, for writing it;
+#                                        its dump goes to <WORK>/out/trial-<flow>.json
+#   rc.sh compare <WORK> <pair> <flow>   the two dumps of a flow: identical, or the values that differ (exit 1)
+#   rc.sh collect <WORK> <dir>           copies clips and dumps into <dir> inside the worktree (the MCP upload reads
+#                                        only files under the workspace root; use the gitignored tmp/)
+#   rc.sh quit <WORK>                    closes the apps this WORK started and frees the heavy-work lock
+#
+# Names: <pair> and <flow> are lowercase letters, digits and dashes, and "<pair>-<flow>-before" must fit 48
+# characters (the recorder's limit). Env for `run`: RC_DEVICE (emulator model, default T2T1; `none` for no
+# device), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
+# `electrs` or both, comma separated: a fresh chain before the run; default none =
+# live backends), RC_SECONDS (longest clip, 5–600, default 300), RC_CSP (web, default `deployed`).
+# scripts/e2e/ holds the helpers (web-e2e.sh, desktop-e2e.sh, tenv.sh, the recorder; RC_E2E_SCRIPTS overrides), which
+# build, serve, launch and record.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+E2E="${RC_E2E_SCRIPTS:-$HERE/e2e}"
+TENV="${RC_TENV_NAME:-rc-tenv}"
+REGTEST="${RC_REGTEST_NAME:-rc-regtest}"
+ELECTRS="${RC_ELECTRS_NAME:-rc-electrs}"
+CMD="${1:-}"
+[ $# -eq 0 ] || shift
+
+die() { echo "FATAL: $1" >&2; exit "${2:-2}"; }
+step() { echo; echo "== $* =="; }
+abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
+
+# How far a revision is behind the target branch. A clip of a stale base proves little about what will merge,
+# and an old base often needs node_modules the checkout no longer has. Prints a rebase suggestion past the limit.
+behind_check() {
+  local rev="$1" target="${2:-origin/develop}" max="${RC_BEHIND_MAX:-100}" n days base
+  git -C "$WT" rev-parse -q --verify "$rev^{commit}" >/dev/null || { echo "behind: unknown revision $rev" >&2; return 2; }
+  git -C "$WT" rev-parse -q --verify "$target^{commit}" >/dev/null || { echo "behind: unknown target $target (fetch it)" >&2; return 2; }
+  base="$(git -C "$WT" merge-base "$rev" "$target")"
+  n="$(git -C "$WT" rev-list --count "$rev..$target")"
+  days=$(( ( $(git -C "$WT" log -1 --format=%ct "$target") - $(git -C "$WT" log -1 --format=%ct "$base") ) / 86400 ))
+  echo "behind: $rev is $n commits ($days days) behind $target (merge-base ${base:0:11}; $target as last fetched)"
+  if [ "$n" -gt "$max" ]; then
+    echo "SUGGEST REBASE: more than $max commits behind. Recording an old base shows code that will not merge as is."
+    echo "  Ask the user before rebasing (it rewrites the branch and needs a force-push); otherwise record and say"
+    echo "  in the comment which base the clips ran on."
+    return 3
+  fi
+}
+
+# Processes other than the emulator container holding a connection to the bridge: another session's app.
+bridge_clients() {
+  lsof -nP -iTCP:21328 -sTCP:ESTABLISHED 2>/dev/null | awk 'NR>1 && $1 !~ /^com\.dock/ {print $1"("$2")"}' | sort -u | tr '\n' ' '
+}
+
+WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || die "run inside the trezor-suite worktree"
+
+need_work() {
+  WORK="${1:-}"
+  case "$WORK" in
+    *..*) die "no '..' in WORK" ;;
+    /private/tmp/claude*/?*|/tmp/claude*/?*) ;;
+    *) die "WORK must be a task dir under /private/tmp/claude/, for example /private/tmp/claude/pr-12345" ;;
+  esac
+  mkdir -p "$WORK/flows" "$WORK/out" "$WORK/logs" "$WORK/builds" || die "cannot create $WORK"
+  WORK="$(cd "$WORK" && pwd)"
+}
+
+need_target() {
+  TARGET="${1:-}"
+  case "$TARGET" in
+    web) APP="$WT/suite-app/web-app"; [ -d "$APP" ] || APP="$WT/suite/web-app"; DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
+    desktop) APP="$WT/suite-app/desktop-app"; [ -d "$APP" ] || APP="$WT/suite/desktop-app"; DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
+    *) die "the target is web or desktop" ;;
+  esac
+  [ -f "$DRIVER" ] || die "missing $DRIVER (scripts/e2e of this skill; RC_E2E_SCRIPTS overrides the folder)"
+  OUT="$WORK/$TARGET"
+  STORE="$WORK/builds/$TARGET"
+}
+
+need_label() {
+  [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "a label is lowercase letters, digits and dashes"
+  LABEL="$1"
+}
+
+# flow_name <file>: flow-send.mjs → send
+flow_name() {
+  local name
+  name="$(basename "$1" .mjs)"
+  name="${name#flow-}"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "the flow file is flow-<flow>.mjs, <flow> in lowercase letters, digits and dashes: $1"
+  printf '%s\n' "$name"
+}
+
+# The driver `run` started in the background (serve / run), by its pid file. Its process group goes too: a driver
+# still queued on the heavy-work lock has no app yet, so the driver's own quit cannot stop it, and it would take
+# the lock and the port long after this run gave up.
+stop_driver() {
+  local f="$1/driver.pid" pid
+  [ -f "$f" ] || return 0
+  pid="$(cat "$f")"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -0 "$pid" 2>/dev/null && echo "WARNING: the driver (pid $pid) did not stop" >&2
+  fi
+  rm -f "$f"
+}
+
+# Both apps of this WORK: either one would hold CDP :9222 and the heavy-work lock against the other.
+quit_apps() {
+  local d
+  [ ! -d "$WORK/web" ] || bash "$E2E/web-e2e.sh" quit "$WORK/web" 2>&1 | tail -2
+  [ ! -d "$WORK/desktop" ] || bash "$E2E/desktop-e2e.sh" quit "$WORK/desktop" 2>&1 | tail -2
+  for d in "$WORK/web" "$WORK/desktop"; do stop_driver "$d"; done
+}
+
+# ---------------------------------------------------------------- kept builds (clonefile copies, no rebuild to re-record)
+save_build() {
+  local part
+  mkdir -p "$STORE/$LABEL" || return 1
+  for part in $PARTS; do
+    [ -d "$APP/$part" ] || { echo "FATAL: no $APP/$part to keep" >&2; return 1; }
+    rm -rf "$STORE/$LABEL/$part"
+    cp -c -R "$APP/$part" "$STORE/$LABEL/$part" 2>/dev/null || cp -R "$APP/$part" "$STORE/$LABEL/$part" || return 1
+  done
+  git -C "$WT" rev-parse HEAD > "$STORE/$LABEL.rev"
+  echo "kept $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev")"
+}
+
+use_build() {
+  local part
+  [ -d "$STORE/$LABEL" ] || { echo "FATAL: no kept $TARGET build $LABEL (rc.sh ls $WORK)" >&2; return 1; }
+  for part in $PARTS; do
+    rm -rf "$APP/$part"
+    cp -c -R "$STORE/$LABEL/$part" "$APP/$part" 2>/dev/null || cp -R "$STORE/$LABEL/$part" "$APP/$part" || return 1
+  done
+  echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev")"
+}
+
+BACK=""
+BACK_IS_BRANCH=0
+restore_checkout() {
+  [ -n "$BACK" ] || return 0
+  if [ "$BACK_IS_BRANCH" = 1 ]; then
+    git -C "$WT" -c submodule.recurse=false switch -q "$BACK"
+  else
+    git -C "$WT" -c submodule.recurse=false switch -q --detach "$BACK"
+  fi || echo "FATAL: could not put the checkout back on $BACK" >&2
+  BACK=""
+}
+trap restore_checkout EXIT
+
+# build_at <rev or empty>: builds that revision (empty: HEAD), keeps it as $LABEL, frees the heavy-work lock and
+# puts the checkout back where it was. The tracked tree must be clean, so the commit kept with the build is the
+# code that was built.
+build_at() {
+  local rev="$1" head sha rc
+  head="$(git -C "$WT" rev-parse HEAD)"
+  if [ -n "$rev" ]; then
+    sha="$(git -C "$WT" rev-parse --verify -q "$rev^{commit}")" || { echo "FATAL: unknown revision $rev" >&2; return 2; }
+  else
+    sha="$head"
+  fi
+  [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "FATAL: tracked changes in the worktree: commit them first, so the build has a commit to name" >&2; return 2; }
+  if [ "$sha" != "$head" ]; then
+    git -C "$WT" diff --quiet "$head" "$sha" -- yarn.lock || echo "WARNING: yarn.lock differs between the two revisions; this build uses the node_modules that are installed now" >&2
+    if BACK="$(git -C "$WT" symbolic-ref -q --short HEAD)"; then BACK_IS_BRANCH=1; else BACK="$head"; BACK_IS_BRANCH=0; fi
+    git -C "$WT" -c submodule.recurse=false switch -q --detach "$sha" || { BACK=""; return 1; }
+  fi
+  echo "== build $TARGET $LABEL @ $(git -C "$WT" rev-parse --short HEAD)"
+  # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so.
+  bash "$DRIVER" build "$OUT" 2>&1 | grep -E '^\[lock\] waiting|^node |^build ok|FATAL|rror' | tail -8
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" -eq 0 ]; then save_build || rc=1; fi
+  # The driver keeps the lock after a build for a check that follows at once. Here the build is kept instead, and
+  # a held lock would block the other target of this WORK and every other session until it goes stale.
+  bash "$DRIVER" release "$OUT" >/dev/null 2>&1
+  restore_checkout
+
+  return "$rc"
+}
+
+# ---------------------------------------------------------------- environment (containers)
+ws() { node "$E2E/tenv-ws.mjs" "$@"; }
+running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"; }
+# The container that serves the emulator API: ours, else whichever already publishes 9001 (tenv.sh's, another run's).
+tenv_name() { if running "$TENV"; then echo "$TENV"; else docker ps --filter publish=9001 --format '{{.Names}}' 2>/dev/null | head -1; fi; }
+
+tenv_up() {
+  local image name
+  if ! docker info >/dev/null 2>&1; then
+    echo "Docker is not running; starting Docker Desktop"
+    docker desktop start >/dev/null 2>&1 || open -a Docker
+    for _ in $(seq 1 90); do docker info >/dev/null 2>&1 && break; sleep 2; done
+    docker info >/dev/null 2>&1 || { echo "FATAL: Docker did not come up (is the sandbox off?)" >&2; return 2; }
+  fi
+  name="$(tenv_name)"
+  if [ -z "$name" ]; then
+    image="$(grep -m1 -o -E 'ghcr\.io/trezor/trezor-user-env:[0-9a-f]{40}' "$WT/docker/docker-compose.suite-ci-e2e.yml")" || { echo "FATAL: no trezor-user-env image pin in docker/docker-compose.suite-ci-e2e.yml" >&2; return 2; }
+    docker rm -f "$TENV" >/dev/null 2>&1
+    # macOS has no host networking: publish the emulator ports and, for a regtest chain sharing this network
+    # namespace, blockbook (19121) and the bitcoind RPC (18021). A port cannot be added to a running container.
+    docker run -d --name "$TENV" \
+      -p 21328:21328 -p 9001:9001 -p 9002:9002 -p 9003:9003 -p 6080:6080 -p 19121:19121 -p 18021:18021 \
+      -e SDL_VIDEODRIVER=dummy -e XDG_RUNTIME_DIR=/var/tmp "$image" >/dev/null || return 2
+    name="$TENV"
+  elif [ "$name" != "$TENV" ]; then
+    echo "reusing the container $name, which already publishes the emulator API on 9001"
+  fi
+  # tenv-ws.mjs with no command connects and retries for up to 5 min while the container starts
+  ws >/dev/null 2>&1 || { echo "FATAL: the tenv websocket API on 9001 does not answer" >&2; return 1; }
+  echo "tenv ready ($name)"
+}
+
+regtest_reset() {
+  local name out
+  name="$(tenv_name)"
+  [ -n "$name" ] || { echo "FATAL: no tenv container: rc.sh env up" >&2; return 2; }
+  docker port "$name" 19121 >/dev/null 2>&1 || { echo "FATAL: the container $name serves the emulator but does not publish 19121 (blockbook), and a port cannot be added to it. It is not this rig's: when no other session uses it, remove it (one started by tenv.sh: scripts/e2e/tenv.sh down), then rc.sh env up" >&2; return 2; }
+  docker rm -f "$REGTEST" >/dev/null 2>&1
+  docker run -d --name "$REGTEST" --network "container:$name" ghcr.io/trezor/trezor-user-env-regtest >/dev/null || return 2
+  for _ in $(seq 1 90); do
+    out="$(curl -s -m 4 http://localhost:19121/api/ 2>/dev/null)"
+    case "$out" in *'"inSync":true'*) echo "regtest blockbook in sync: $(printf '%s' "$out" | grep -o '"bestHeight":[0-9]*' | head -1)"; return 0 ;; esac
+    sleep 2
+  done
+  echo "FATAL: regtest blockbook not in sync" >&2
+  return 1
+}
+
+electrs_image() {
+  local img=rc-electrs-native:v0.9.7
+  [ -z "${RC_ELECTRS_IMAGE:-}" ] || { echo "$RC_ELECTRS_IMAGE"; return 0; }
+  [ "$(docker version -f '{{.Server.Arch}}' 2>/dev/null)" != amd64 ] || { echo ghcr.io/trezor/electrs:latest; return 0; }
+  # ghcr.io/trezor/electrs is amd64 only and runs emulated here, so build the same image natively once
+  if ! docker image inspect "$img" >/dev/null 2>&1; then
+    echo "building $img natively (one time, ~6 min)" >&2
+    docker build -q -t "$img" "$HERE/../assets/electrs" >/dev/null || { echo "FATAL: building $img failed" >&2; return 2; }
+  fi
+  echo "$img"
+}
+
+electrs_reset() {
+  local image
+  image="$(electrs_image)" || return 2
+  docker rm -f "$ELECTRS" >/dev/null 2>&1
+  docker run -d --name "$ELECTRS" -p 50001:50001 "$image" >/dev/null 2>&1 || return 2
+  for _ in $(seq 1 90); do
+    if docker logs "$ELECTRS" 2>&1 | grep -q 'serving Electrum RPC\|finished full compaction' && nc -z 127.0.0.1 50001 2>/dev/null; then
+      echo "electrs ready on 127.0.0.1:50001"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "FATAL: electrs not ready" >&2
+  docker logs --tail 5 "$ELECTRS" >&2
+  return 1
+}
+
+electrs_cli() { docker exec "$ELECTRS" bitcoin-cli -regtest -rpcport=18021 -rpccookiefile=/root/.cookie -rpcwallet=tenv-test "$@"; }
+
+case "$CMD" in
+  init)
+    need_work "${1:-}"
+    printf "export * from '%s/lib.mjs';\n" "$HERE" > "$WORK/flows/lib.mjs"
+    for f in setup.mjs setup-synthetic.mjs flow-example.mjs; do
+      [ -f "$WORK/flows/$f" ] || cp "$HERE/../assets/$f" "$WORK/flows/$f"
+    done
+    echo "work dir: $WORK (flows/, out/, logs/, builds/)"
+    for f in web-e2e.sh desktop-e2e.sh tenv.sh tenv-ws.mjs; do
+      [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (scripts/e2e of this skill)"
+    done
+    (cd "$WT" && node -e "require.resolve('playwright')" 2>/dev/null) || echo "MISSING: playwright does not resolve from $WT (yarn install)"
+    [ -x "${PERF_WEB_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}" ] || echo "MISSING: Google Chrome (web flows)"
+    [ -d "$WT/node_modules/electron/dist/Electron.app" ] || echo "NOTE: no Electron binary in node_modules/electron/dist (desktop flows; references/environments.md)"
+    command -v docker >/dev/null 2>&1 || echo "MISSING: docker (emulator, regtest, electrs)"
+    exit 0
+    ;;
+
+  pair)
+    need_work "${1:-}"; need_target "${2:-}"
+    PAIR="${3:-}"; BEFORE="${4:-}"; AFTER="${5:-}"
+    [ -n "$BEFORE" ] || die "usage: rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]"
+    behind_check "${AFTER:-HEAD}" "${RC_TARGET_BRANCH:-origin/develop}"
+    need_label "$PAIR-before"; build_at "$BEFORE" || exit 1
+    need_label "$PAIR-after"; build_at "$AFTER" || exit 1
+    git -C "$WT" status -sb | head -1
+    ;;
+
+  build)
+    need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    build_at "${4:-}" || exit 1
+    ;;
+
+  behind)
+    [ -n "${1:-}" ] || die "usage: rc.sh behind <rev> [target, default origin/develop]"
+    behind_check "$1" "${2:-origin/develop}"; exit $?
+    ;;
+
+  use)
+    need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    use_build || exit 1
+    ;;
+
+  ls)
+    need_work "${1:-}"
+    for t in web desktop; do
+      for rev in "$WORK/builds/$t"/*.rev; do
+        [ -e "$rev" ] || continue
+        echo "build $t $(basename "$rev" .rev) @ $(cat "$rev")"
+      done
+    done
+    ls -la "$WORK/flows" "$WORK/out" 2>/dev/null
+    ;;
+
+  env)
+    SUB="${1:-}"
+    [ $# -eq 0 ] || shift
+    case "$SUB" in
+      up) tenv_up || exit $? ;;
+      regtest-reset) regtest_reset || exit $? ;;
+      electrs-reset) electrs_reset || exit $? ;;
+      electrs-fund)
+        [[ "${1:-}" =~ ^bcrt1[0-9a-z]+$ && "${2:-}" =~ ^[0-9.]+$ ]] || die "usage: rc.sh env electrs-fund <bcrt1 address> <btc>"
+        electrs_cli sendtoaddress "$1" "$2"
+        ;;
+      electrs-mine) electrs_cli -generate 1 | tr -d ' \n'; echo ;;
+      ws) ws "$@" ;;
+      info)
+        docker info --format 'docker {{.ServerVersion}}' 2>&1 | tail -1
+        docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}} | {{.Ports}}'
+        ;;
+      down) docker rm -f "$ELECTRS" "$REGTEST" "$TENV" 2>/dev/null; echo "removed what this rig started" ;;
+      *) die "rc.sh env up | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down" ;;
+    esac
+    ;;
+
+  run)
+    need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    [ $# -ge 4 ] || die "usage: rc.sh run <WORK> <web|desktop> <label> <setup.mjs|-> [flow-<flow>.mjs …]"
+    SETUP="$4"
+    shift 4
+    PAIR="$LABEL"; VARIANT=""
+    case "$LABEL" in
+      *-before) PAIR="${LABEL%-before}"; VARIANT=before ;;
+      *-after) PAIR="${LABEL%-after}"; VARIANT=after ;;
+    esac
+    SECONDS_MAX="${RC_SECONDS:-300}"
+    [[ "$SECONDS_MAX" =~ ^[0-9]+$ ]] && [ "$SECONDS_MAX" -ge 5 ] && [ "$SECONDS_MAX" -le 600 ] || die "RC_SECONDS is 5–600 (the recorder's limit); split a longer flow"
+    FLOWS=()
+    for f in "$@"; do
+      [ -f "$f" ] || die "no such flow: $f"
+      clip="$PAIR-$(flow_name "$f")${VARIANT:+-$VARIANT}"
+      [ ${#clip} -le 48 ] || die "the clip name $clip is over 48 characters (the recorder's limit): shorten the pair or the flow name"
+      FLOWS+=("$(abs "$f")")
+    done
+    if [ "$SETUP" != - ]; then
+      [ -f "$SETUP" ] || die "no such setup script: $SETUP"
+      SETUP="$(abs "$SETUP")"
+    elif [ "$TARGET" = web ] && [ ${#FLOWS[@]} -gt 0 ]; then
+      # A fresh Chrome sits on about:blank, and the recorder attaches to the app's page.
+      die "a recorded web flow needs a setup script that opens the app (to record onboarding itself: a setup that only does page.goto(APP))"
+    fi
+    DEVICE="${RC_DEVICE:-T2T1}"
+    CHAIN="${RC_CHAIN:-}"
+    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="$VARIANT" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh"
+
+    step "quit this WORK's apps"
+    quit_apps
+    step "build"
+    use_build || exit 1
+    if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then
+      # A regtest chain lives in the tenv container's network namespace, so tenv comes first. A running
+      # emulator (this rig's, tenv.sh's or another session's) is reused; with none, this rig starts its own.
+      # A second, parallel one is not possible: Suite always talks to the bridge on 21328.
+      if [ -n "$(tenv_name)" ]; then echo "reusing the running emulator container $(tenv_name)"; else step "tenv"; tenv_up || exit 1; fi
+    fi
+    if [ "$DEVICE" != none ]; then
+      # This WORK's apps were just quit, so any client left on the bridge is another session's app.
+      OTHERS="$(bridge_clients)"
+      [ -z "$OTHERS" ] || echo "WARNING: the bridge is in use by $OTHERS. That session and this run share one emulator: whichever wipes or re-seeds it next disconnects the other's app. Say so in the report; re-record if the clip shows a disconnect."
+    fi
+    case ",$CHAIN," in *,regtest,*) step "fresh regtest chain"; regtest_reset || exit 1 ;; esac
+    case ",$CHAIN," in *,electrs,*) step "fresh electrs chain"; electrs_reset || exit 1 ;; esac
+    if [ "$DEVICE" != none ] && [ "${RC_DEVICE_KEEP:-}" = 1 ]; then
+      step "device: the running emulator as it is (RC_DEVICE_KEEP=1, not wiped)"
+      LISTED="$(bash "$E2E/tenv.sh" enumerate "http://localhost:${PERF_WEB_PORT:-8000}" 2>&1 | tail -1)"
+      echo "$LISTED"
+      case "$LISTED" in *path*) ;; *) die "RC_DEVICE_KEEP=1 but the bridge lists no device; run without it to start and seed one" 1 ;; esac
+    elif [ "$DEVICE" != none ]; then
+      # Before the desktop app starts: it runs its own bridge on 21328 only when nothing answers there.
+      step "device $DEVICE (wiped, all-all seed)"
+      bash "$E2E/tenv.sh" device "$DEVICE" 2>&1 | tail -1
+      [ "${PIPESTATUS[0]}" -eq 0 ] || die "the emulator did not start" 1
+    fi
+    step "start $TARGET"
+    # Job control keeps the app alive after this script returns; bash only (zsh refuses `set -m` here).
+    set -m
+    if [ "$TARGET" = web ]; then
+      APP_LOG="$WORK/logs/serve-$LABEL.log"
+      PERF_WEB_CSP="${RC_CSP:-deployed}" nohup bash "$DRIVER" serve "$OUT" > "$APP_LOG" 2>&1 &
+    else
+      APP_LOG="$WORK/logs/run-$LABEL.log"
+      nohup bash "$DRIVER" run "$OUT" > "$APP_LOG" 2>&1 &
+    fi
+    echo $! > "$OUT/driver.pid"
+    disown
+    set +m
+    # `wait` polls for the port, CDP and the browser; it cannot tell that the driver already gave up (a port held by
+    # someone else still answers). So watch the driver beside it and stop at once when it exits.
+    WAIT_LOG="$WORK/logs/wait-$LABEL.log"
+    rm -f "$OUT/wait.rc"
+    ( bash "$DRIVER" wait "$OUT" > "$WAIT_LOG" 2>&1; echo $? > "$OUT/wait.rc" ) &
+    WAIT_PID=$!
+    disown
+    until [ -f "$OUT/wait.rc" ]; do
+      if ! kill -0 "$(cat "$OUT/driver.pid")" 2>/dev/null; then
+        pkill -TERM -P "$WAIT_PID" 2>/dev/null
+        kill "$WAIT_PID" 2>/dev/null
+        rm -f "$OUT/driver.pid"
+        why="$(grep -m1 -E 'FATAL|TIMEOUT' "$APP_LOG")"
+        die "the app exited before it came up: ${why:-see $APP_LOG}" 1
+      fi
+      sleep 1
+    done
+    tail -1 "$WAIT_LOG"
+    if [ "$(cat "$OUT/wait.rc")" != 0 ]; then
+      # A driver still queued on the lock would take it, and the port, long after this run gave up.
+      stop_driver "$OUT"
+      die "the app did not come up: $(tail -1 "$WAIT_LOG"); see $WORK/logs/" 1
+    fi
+    if [ "$SETUP" != - ]; then
+      step "setup (not recorded)"
+      (cd "$WT" && node "$SETUP") || die "SETUP FAILED on $LABEL" 1
+    fi
+    if [ ${#FLOWS[@]} -eq 0 ]; then
+      echo "no flow given: the app stays up on CDP :9222; rc.sh trial $WORK $TARGET <flow.mjs> runs a flow against it, rc.sh quit $WORK ends it"
+      exit 0
+    fi
+    for flow in "${FLOWS[@]}"; do
+      name="$(flow_name "$flow")"
+      stem="$PAIR-$name"
+      clip="$stem${VARIANT:+-$VARIANT}"
+      step "record $clip"
+      # Nothing from an earlier run may pass as this run's evidence.
+      rm -f "$OUT/evidence/$clip.mp4" "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"
+      bash "$DRIVER" record "$OUT" "$clip" "$SECONDS_MAX" | tail -1
+      [ "${PIPESTATUS[0]}" -eq 0 ] || die "the recording did not start" 1
+      sleep 1
+      (cd "$WT" && RC_FLOW="$name" RC_STEM="$stem" node "$flow")
+      rc=$?
+      sleep 1
+      bash "$DRIVER" record-stop "$OUT" 2>&1 | tail -3
+      stopped=${PIPESTATUS[0]}
+      [ ! -f "$OUT/evidence/$clip.mp4" ] || cp "$OUT/evidence/$clip.mp4" "$WORK/out/"
+      [ "$rc" -eq 0 ] || die "FLOW $name FAILED on $LABEL (the clip up to the failure, if any, is in $WORK/out/)" 1
+      [ "$stopped" -eq 0 ] && [ -f "$WORK/out/$clip.mp4" ] || die "the recording of $clip was not saved" 1
+      [ -f "$WORK/out/$clip.json" ] || die "the flow $name wrote no dump (call dump() from flows/lib.mjs)" 1
+      ls -la "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"
+    done
+    exit 0
+    ;;
+
+  trial)
+    need_work "${1:-}"; need_target "${2:-}"
+    [ -f "${3:-}" ] || die "usage: rc.sh trial <WORK> <web|desktop> <flow-<flow>.mjs>"
+    FLOW_FILE="$(abs "$3")"
+    name="$(flow_name "$FLOW_FILE")"
+    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh" RC_FLOW="$name" RC_STEM="trial-$name"
+    (cd "$WT" && node "$FLOW_FILE") || die "the flow $name failed (the error is above)" 1
+    ;;
+
+  compare)
+    need_work "${1:-}"
+    [ -n "${3:-}" ] || die "usage: rc.sh compare <WORK> <pair> <flow>"
+    node "$HERE/compare.mjs" "$WORK/out/$2-$3-before.json" "$WORK/out/$2-$3-after.json"
+    ;;
+
+  collect)
+    need_work "${1:-}"
+    [ -n "${2:-}" ] || die "usage: rc.sh collect <WORK> <dir inside the worktree>"
+    DEST="$(abs "$2")"
+    case "$DEST" in "$WT"/*) ;; *) die "the folder must be inside the worktree ($WT), for example tmp/pr-12345" ;; esac
+    mkdir -p "$DEST" || die "cannot create $DEST"
+    for f in "$WORK/out"/*.mp4 "$WORK/out"/*.json; do
+      [ -e "$f" ] || continue
+      cp "$f" "$DEST/"
+    done
+    ls -la "$DEST"
+    ;;
+
+  quit)
+    need_work "${1:-}"
+    quit_apps
+    ;;
+
+  *)
+    sed -n '2,/^set -uo/p' "$0" | sed '$d'
+    exit 2
+    ;;
+# `exit` on the line bash reads with `esac`: an edit to this file cannot feed stray bytes to a run that is still going.
+esac; exit $?
