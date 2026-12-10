@@ -111,8 +111,20 @@ describe('the build cache', () => {
         node: '24.8.0',
         targets,
     });
-    clone(builds.cloneName(sha('1'), 'e2e'), record(sha('1'), 'e2e', { web: { commit: sha('1') } }));
-    clone(builds.cloneName(sha('2'), 'plain'), record(sha('2'), 'plain', { web: {}, desktop: {} }));
+    const built = (s: string) => ({
+        at: '2026-12-10T00:00:00Z',
+        seconds: 60,
+        commit: s,
+        jsFiles: 300,
+        toolsVersion: 1,
+    });
+    clone(builds.cloneName(sha('1'), 'e2e'), record(sha('1'), 'e2e', { web: built(sha('1')) }));
+    clone(
+        builds.cloneName(sha('2'), 'plain'),
+        record(sha('2'), 'plain', { web: built(sha('2')), desktop: built(sha('2')) }),
+    );
+    // damaged: a target record without its commit
+    clone(builds.cloneName(sha('3'), 'e2e'), record(sha('3'), 'e2e', { web: true }));
     fs.mkdirSync(path.join(builds.clonesRoot(), 'aaaaaaaaaaaa.release'), { recursive: true });
 
     test('lists the clones it built, not perf-ab’s', () => {
@@ -163,7 +175,14 @@ describe('buildEnv', () => {
 });
 
 describe('WORK', () => {
-    test('is a scratch dir under /private/tmp/claude…', () => {
+    test('is a scratch dir under /private/tmp/claude…, also once its symlinks are resolved', () => {
+        const scratch = fs.mkdtempSync('/private/tmp/claude-suite-env-test-');
+        try {
+            fs.symlinkSync(dir, path.join(scratch, 'elsewhere'));
+            assert.throws(() => env.checkWork(path.join(scratch, 'elsewhere')), /outside the scratch dirs/);
+        } finally {
+            fs.rmSync(scratch, { recursive: true, force: true });
+        }
         assert.equal(env.checkWork('/private/tmp/claude/pr-1'), '/private/tmp/claude/pr-1');
         assert.equal(env.checkWork('/tmp/claude-501/x'), '/tmp/claude-501/x');
         assert.throws(() => env.checkWork('/tmp/other/x'), /scratch dir/);
@@ -182,10 +201,21 @@ describe('WORK', () => {
         assert.equal(got?.sides.base?.sha, sha('1'));
         assert.equal(got?.backend?.kind, 'regtest');
     });
-    test('seeds are names or phrases', () => {
+    test('seeds are names or phrases, and only their names are kept', () => {
         assert.equal(env.resolveSeed(undefined), 'mnemonic_all');
         assert.equal(env.resolveSeed('a b c'), 'a b c');
         assert.throws(() => env.resolveSeed('mnemonic_nope'), /--seed is/);
+        assert.equal(env.seedLabel('a b c'), 'custom phrase');
+        assert.equal(env.seedLabel('mnemonic_all'), 'mnemonic_all');
+    });
+    test('a damaged work.json stops the command instead of being overwritten', () => {
+        assert.throws(() => env.parseWork('{', 'w.json'), /not JSON/);
+        assert.throws(() => env.parseWork('{"v":1,"repo":"/r","sides":{"pr":{}},"apps":{}}', 'w.json'), /sides/);
+        assert.throws(
+            () => env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{"web":{"side":"pr"}}}', 'w.json'),
+            /apps/,
+        );
+        assert.equal(env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{}}', 'w.json').repo, '/r');
     });
 });
 

@@ -69,6 +69,7 @@ Drive and read the running app with the `suite-drive` skill.
 ```bash
 bash $E backend mock eth --work $W        # trezor-suite's BlockbookMock from the PR's clone: eth, ltc, doge, ada, trx
 bash $E backend regtest --work $W         # the shared regtest chain (never reset by these skills)
+bash $E backend real --work $W            # the app's default backends, to confirm by hand
 bash $E backend stop --work $W
 ```
 

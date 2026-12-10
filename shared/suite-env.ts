@@ -9,7 +9,7 @@
  *                    [--minutes N] [--profile …] [--keep-profile]
  *   suite-env device <MODEL> --work W [--seed …] [--passphrase]      a new device inside a launch's emulator hold
  *   suite-env quit --work W [--target web|desktop]
- *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest | backend stop --work W
+ *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop --work W
  *   suite-env status --work W [--json]
  *
  * WORK is a scratch dir under /private/tmp/claude… (the drivers' rule for their OUT, WORK/app-<target>).
@@ -18,6 +18,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -36,7 +37,7 @@ import {
     resolveRev,
 } from './builds.ts';
 import { attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
-import { LEASES, acquireLease, leaseHeldBy, lockStatus, releaseLease, waitFree } from './lock.ts';
+import { LEASES, acquireLease, leaseHeldBy, lockStatus, releaseLease, useClone, waitFree, withLock } from './lock.ts';
 import { MNEMONICS, TenvError, bridgePort, prepare, profileOf, regtest, up } from './tenv.ts';
 import { PrepError, nvmrcNode } from './worktree.ts';
 
@@ -45,8 +46,14 @@ const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
 
 const CDP_PORT = 9222;
+/** A positive whole number from the environment, or the default. */
+const envMs = (name: string, dflt: number): number => {
+    const v = Number(process.env[name]);
+
+    return Number.isInteger(v) && v > 0 ? v : dflt;
+};
 /** Q1: how long a later resource is waited for while an earlier one is held. */
-export const HOLD_WAIT_MS = Number(process.env.SUITE_ENV_HOLD_WAIT_MS || 5 * 60000);
+export const HOLD_WAIT_MS = envMs('SUITE_ENV_HOLD_WAIT_MS', 5 * 60000);
 /** What every page of an app gets before its own scripts: the automation tools' gate (web) and window.store. */
 export const GATE_SCRIPT = 'window.automationTools = true; window.Playwright = true;';
 const DRIVER: Record<Target, { script: string; verb: string; key: (out: string) => string }> = {
@@ -76,12 +83,14 @@ export interface AppState {
     startedAt: string;
     minutes: number;
     url: string | null;
+    /** the seed by name ("custom phrase" for a phrase): work.json never holds a phrase */
     device: { model: string; seed: string; passphrase: boolean } | null;
     tools: ToolsCheck | null;
 }
 export interface BackendState {
-    kind: 'mock' | 'regtest';
-    url: string;
+    kind: 'mock' | 'regtest' | 'real';
+    /** none for real: the app's own default backends */
+    url?: string;
     symbol?: string;
     pid?: number;
     calls?: string;
@@ -97,25 +106,67 @@ export interface Work {
     backend?: BackendState;
 }
 
-/** The drivers take only scratch dirs as OUT; WORK holds the OUTs, so the same rule. */
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const optional = (v: unknown, is: (x: unknown) => boolean): boolean => v === undefined || is(v);
+const isSide = (v: unknown): boolean => isObj(v) && isStr(v.sha) && (v.profile === 'e2e' || v.profile === 'plain');
+const isApp = (v: unknown): v is AppState =>
+    isObj(v) &&
+    isStr(v.side) &&
+    isStr(v.sha) &&
+    isStr(v.clone) &&
+    isStr(v.out) &&
+    typeof v.driverPid === 'number' &&
+    isStr(v.startedAt) &&
+    typeof v.minutes === 'number' &&
+    (v.url === null || isStr(v.url)) &&
+    (v.device === null || (isObj(v.device) && isStr(v.device.model) && isStr(v.device.seed))) &&
+    (v.tools === null || (isObj(v.tools) && Array.isArray(v.tools.tools)));
+export const isBackend = (v: unknown): v is BackendState =>
+    isObj(v) &&
+    (v.kind === 'mock' || v.kind === 'regtest' || v.kind === 'real') &&
+    optional(v.url, isStr) &&
+    optional(v.pid, x => Number.isInteger(x)) &&
+    optional(v.calls, isStr) &&
+    optional(v.source, isStr) &&
+    optional(v.checkout, isStr);
+/** work.json as this suite-env writes it; anything else stops the command instead of being overwritten. */
+export const parseWork = (text: string, file: string): Work => {
+    let v: unknown;
+    try {
+        v = JSON.parse(text);
+    } catch (e) {
+        throw new PrepError(`${file} is not JSON (${(e as Error).message}): move it away`, 1);
+    }
+    const bad = (what: string): never => {
+        throw new PrepError(`${file} is not a work.json suite-env wrote (${what}): move it away`, 1);
+    };
+    if (!isObj(v) || v.v !== 1 || !isStr(v.repo)) return bad('version or repo');
+    if (!isObj(v.sides) || !Object.values(v.sides).every(isSide)) return bad('sides');
+    if (!isObj(v.apps) || !Object.entries(v.apps).every(([t, a]) => (t === 'web' || t === 'desktop') && isApp(a)))
+        return bad('apps');
+    if (v.backend !== undefined && !isBackend(v.backend)) return bad('backend');
+    if (v.pr !== undefined && !(isObj(v.pr) && isStr(v.pr.head) && isStr(v.pr.base))) return bad('pr');
+
+    return v as unknown as Work;
+};
+
+/** The drivers take only scratch dirs as OUT; WORK holds the OUTs, so the same rule, for the real path too. */
 export const checkWork = (dir: string | undefined): string => {
-    if (!dir) throw new PrepError('--work <dir> is required: a scratch dir under /private/tmp/claude*/', 2);
+    if (!dir) throw new PrepError('--work <dir> is required: a scratch dir under /private/tmp/claude…/', 2);
+    const scratch = (p: string): boolean => !p.includes('..') && /^\/(private\/)?tmp\/claude[^/]*\/./.test(p);
     const abs = path.resolve(dir);
-    if (abs.includes('..') || !/^\/(private\/)?tmp\/claude[^/]*\/./.test(abs))
-        throw new PrepError(`--work must be a scratch dir under /private/tmp/claude*/, not ${abs}`, 2);
+    if (!scratch(abs)) throw new PrepError(`--work must be a scratch dir under /private/tmp/claude…/, not ${abs}`, 2);
+    // a symlink there could lead anywhere
+    if (exists(abs) && !scratch(fs.realpathSync(abs)))
+        throw new PrepError(`--work ${abs} leads to ${fs.realpathSync(abs)}, outside the scratch dirs`, 2);
 
     return abs;
 };
 const workFile = (work: string): string => path.join(work, 'work.json');
-export const readWork = (work: string): Work | null => {
-    try {
-        const w = JSON.parse(fs.readFileSync(workFile(work), 'utf8')) as Work;
-
-        return w.v === 1 && w.sides && w.apps ? w : null;
-    } catch {
-        return null;
-    }
-};
+export const readWork = (work: string): Work | null =>
+    exists(workFile(work)) ? parseWork(fs.readFileSync(workFile(work), 'utf8'), workFile(work)) : null;
 /** Read-modify-write, so two commands of one WORK (an app's launch and a backend) keep each other's fields. */
 export const updateWork = (work: string, repo: string, fn: (w: Work) => void): Work => {
     fs.mkdirSync(work, { recursive: true });
@@ -199,6 +250,8 @@ export const resolveSeed = (seed: string | undefined): string => {
     if (s.includes(' ') || MNEMONICS[s]) return s;
     throw new PrepError(`--seed is ${Object.keys(MNEMONICS).join(', ')} or a public test phrase, not "${s}"`, 2);
 };
+/** What logs and work.json say about a seed: its name, never the words of a phrase. */
+export const seedLabel = (seed: string): string => (seed.includes(' ') ? 'custom phrase' : seed);
 /** A wiped emulator with the seed and the bridge on; once more when the first start dies (T3W1's first launch does). */
 export const setUpDevice = async (
     repo: string,
@@ -255,7 +308,14 @@ const portFree = (port: number): Promise<boolean> =>
     });
 /** The web app's port: PERF_WEB_PORT, else the first free one from 8000 (the user's own servers often sit there). */
 export const pickWebPort = async (): Promise<number> => {
-    if (process.env.PERF_WEB_PORT) return Number(process.env.PERF_WEB_PORT);
+    const fixed = process.env.PERF_WEB_PORT;
+    if (fixed) {
+        const port = Number(fixed);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535)
+            throw new PrepError(`PERF_WEB_PORT is a port from 1024 to 65535, not "${fixed}"`, 2);
+
+        return port;
+    }
     for (let port = 8000; port < 8100; port++) if (await portFree(port)) return port;
     throw new PrepError('no free port in 8000-8099 for the web app', 3);
 };
@@ -359,6 +419,44 @@ const markCloneUser = (clone: string, pid: number, info: Record<string, unknown>
     fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, since: new Date().toISOString(), ...info }));
 };
 
+/** The key an app's driver holds port 9222 and the emulator under: that app's own, so quitting another app (the other
+ * target of the WORK, or a stale entry) never frees them. */
+export const appKey = (out: string): string => `suite-env:${out}`;
+
+/** One launch per WORK and target at a time: <OUT>/launch.pid, made exclusively; a dead launcher's is taken over. */
+const claimLaunch = (out: string): (() => void) => {
+    const file = path.join(out, 'launch.pid');
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+
+            return () => {
+                if (exists(file) && fs.readFileSync(file, 'utf8') === String(process.pid)) fs.rmSync(file);
+            };
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+            const pid = Number(fs.readFileSync(file, 'utf8'));
+            if (isAlive(pid)) throw new PrepError(`another launch of this WORK and target runs (pid ${pid})`, 1);
+            fs.rmSync(file, { force: true });
+        }
+    }
+    throw new PrepError(`could not claim ${file}`, 1);
+};
+
+/** Runs `fn` on SIGINT, SIGTERM or SIGHUP, then exits as the signal would; returns the function that removes it. */
+const onSignals = (fn: () => void): (() => void) => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const handler = (signal: NodeJS.Signals): void => {
+        fn();
+        process.exit(128 + (os.constants.signals[signal] ?? 1));
+    };
+    for (const s of signals) process.on(s, handler);
+
+    return () => {
+        for (const s of signals) process.off(s, handler);
+    };
+};
+
 export interface LaunchOptions {
     work: string;
     repo: string;
@@ -391,113 +489,146 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
         );
     const out = path.join(o.work, `app-${o.target}`);
     fs.mkdirSync(out, { recursive: true });
+    const releaseClaim = claimLaunch(out);
     const driver = DRIVER[o.target];
     const machineKey = driver.key(out);
-    const emuKey = o.device ? `suite-env:${o.work}` : null;
-    const cdpKey = `suite-env:${o.work}`;
-    const webPort = o.target === 'web' ? await pickWebPort() : null;
-    const url = webPort ? `http://localhost:${webPort}/` : null;
-    const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...(webPort ? { PERF_WEB_PORT: String(webPort) } : {}),
-        CDP_PORT_KEY: cdpKey,
-        TENV_EMULATOR_KEY: emuKey ?? `suite-env:${o.work}`,
-        E2E_APP_MINUTES: String(o.minutes),
-        E2E_AUTOMATION_TOOLS: '1',
-        ...(o.keepProfile ? { PERF_E2E_KEEP_PROFILE: '1' } : {}),
-    };
-    delete env.PERF_HEAVY_KEY;
-    const logFile = path.join(out, 'driver.log');
-    let child: ChildProcess;
-    for (;;) {
-        await takeResources({
-            machineKey,
-            emuKey,
-            cdpKey,
-            label: `suite-env ${o.target} ${record.name}`,
-            wt: record.clone,
-            log,
-        });
-        try {
-            if (o.device) await setUpDevice(record.clone, o.device.model, o.device.seed, o.device.passphrase, log);
-        } catch (e) {
+    const key = appKey(out);
+    const emuKey = o.device ? key : null;
+    // Until the driver holds them, the machine and the emulator are this process's, taken mode=lease (stale by age
+    // only, after 45 min): a kill meanwhile (a tool's timeout, Ctrl-C) frees them here instead.
+    let handedOver = false;
+    const offSignals = onSignals(() => {
+        if (!handedOver) releaseResources(machineKey, emuKey);
+        releaseClaim();
+    });
+    let dropUser = (): void => {};
+    try {
+        // under the clone's lock: no build of it runs now, and none starts while this process is its user
+        dropUser = await withLock(
+            `clone-${record.name}`,
+            { kind: 'launch', label: `launch ${o.target} of ${record.name}` },
+            {},
+            () => useClone(record.clone, { kind: 'suite-env launch', work: o.work }),
+        );
+        const webPort = o.target === 'web' ? await pickWebPort() : null;
+        const url = webPort ? `http://localhost:${webPort}/` : null;
+        const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            ...(webPort ? { PERF_WEB_PORT: String(webPort) } : {}),
+            CDP_PORT_KEY: key,
+            TENV_EMULATOR_KEY: key,
+            E2E_APP_MINUTES: String(o.minutes),
+            E2E_AUTOMATION_TOOLS: '1',
+            ...(o.keepProfile ? { PERF_E2E_KEEP_PROFILE: '1' } : {}),
+        };
+        delete env.PERF_HEAVY_KEY;
+        const logFile = path.join(out, 'driver.log');
+        const app: AppState = {
+            side: side ? o.ref : sha.slice(0, 12),
+            sha,
+            clone: record.clone,
+            out,
+            driverPid: 0,
+            startedAt: '',
+            minutes: o.minutes,
+            url,
+            device: o.device ? { ...o.device, seed: seedLabel(o.device.seed) } : null,
+            tools: null,
+        };
+        for (;;) {
+            handedOver = false;
+            await takeResources({
+                machineKey,
+                emuKey,
+                cdpKey: key,
+                label: `suite-env ${o.target} ${record.name}`,
+                wt: record.clone,
+                log,
+            });
+            try {
+                if (o.device) await setUpDevice(record.clone, o.device.model, o.device.seed, o.device.passphrase, log);
+            } catch (e) {
+                releaseResources(machineKey, emuKey);
+                throw e;
+            }
+            log(`starting the ${o.target} app of ${record.name} (log ${logFile})`);
+            // this start's own log: an earlier one's last lines would read as this one's failure
+            fs.writeFileSync(logFile, '');
+            const child = spawnDetached('bash', [driver.script, driver.verb, out], { cwd: record.clone, env, logFile });
+            // the driver re-enters the leases under the same keys and frees them when it exits
+            handedOver = true;
+            // recorded at once: a launch killed from here on leaves an app `quit` and the next launch know about
+            app.driverPid = child.pid ?? 0;
+            app.startedAt = new Date().toISOString();
+            markCloneUser(record.clone, app.driverPid, { kind: 'suite-env', work: o.work, target: o.target });
+            updateWork(o.work, o.repo, ww => {
+                ww.apps[o.target] = app;
+            });
+            const exited = waitExit(child);
+            let code: number | null = null;
+            const deadline = Date.now() + 10 * 60000;
+            while (!(await appUp(url, out))) {
+                code = await Promise.race([exited, sleep(2000).then(() => null)]);
+                if (code !== null) break;
+                if (Date.now() > deadline)
+                    throw new PrepError(`the ${o.target} app did not come up in 10 min, see ${logFile}`, 1);
+            }
+            if (code === null) break;
+            // the driver's EXIT trap freed what it took; anything it did not get to is freed here
             releaseResources(machineKey, emuKey);
+            updateWork(o.work, o.repo, ww => {
+                delete ww.apps[o.target];
+            });
+            const tail = fs.readFileSync(logFile, 'utf8').split('\n').slice(-6).join('\n');
+            if (code === 3 && tail.includes('CDP port 9222 is held')) {
+                log('another app took CDP port 9222 first: waiting for it while holding nothing, then again');
+                continue;
+            }
+            throw new PrepError(`the ${o.target} driver exited with ${code}:\n${tail}`, code === 3 ? 3 : 1);
+        }
+        try {
+            const keeperLog = path.join(out, 'keeper.log');
+            fs.writeFileSync(keeperLog, '');
+            spawnDetached(
+                process.execPath,
+                [
+                    path.join(import.meta.dirname, 'app-keeper.ts'),
+                    '--out',
+                    out,
+                    ...(url ? ['--init', GATE_SCRIPT, '--navigate', url] : []),
+                ],
+                { cwd: o.work, env: process.env, logFile: keeperLog },
+            );
+            for (let i = 0; !fs.readFileSync(keeperLog, 'utf8').includes('KEEPING'); i++) {
+                if (i > 60 || fs.readFileSync(keeperLog, 'utf8').includes('FATAL'))
+                    throw new PrepError(`the app keeper did not start, see ${keeperLog}`, 1);
+                await sleep(500);
+            }
+            app.tools = await checkTools(url, log);
+        } catch (e) {
+            log('launch failed: quitting the app it started');
+            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));
             throw e;
         }
-        log(`starting the ${o.target} app of ${record.name} (log ${logFile})`);
-        // this start's own log: an earlier one's last lines would read as this one's failure
-        fs.writeFileSync(logFile, '');
-        child = spawnDetached('bash', [driver.script, driver.verb, out], { cwd: record.clone, env, logFile });
-        const exited = waitExit(child);
-        let code: number | null = null;
-        const deadline = Date.now() + 10 * 60000;
-        while (!(await appUp(url, out))) {
-            code = await Promise.race([exited, sleep(2000).then(() => null)]);
-            if (code !== null) break;
-            if (Date.now() > deadline) {
-                spawnDetached('bash', [driver.script, 'quit', out], { cwd: record.clone, env, logFile });
-                throw new PrepError(`the ${o.target} app did not come up in 10 min, see ${logFile}`, 1);
-            }
-        }
-        if (code === null) break;
-        // the driver's EXIT trap freed what it took; anything it did not get to is freed here
-        releaseResources(machineKey, emuKey);
-        const tail = fs.readFileSync(logFile, 'utf8').split('\n').slice(-6).join('\n');
-        if (code === 3 && tail.includes('CDP port 9222 is held')) {
-            log('another app took CDP port 9222 first: waiting for it while holding nothing, then again');
-            continue;
-        }
-        throw new PrepError(`the ${o.target} driver exited with ${code}:\n${tail}`, code === 3 ? 3 : 1);
-    }
-    const driverPid = child.pid ?? 0;
-    markCloneUser(record.clone, driverPid, { kind: 'suite-env', work: o.work, target: o.target });
-    // recorded at once: from here on `quit` has everything it needs, also when a step below fails
-    const app: AppState = {
-        side: side ? o.ref : sha.slice(0, 12),
-        sha,
-        clone: record.clone,
-        out,
-        driverPid,
-        startedAt: new Date().toISOString(),
-        minutes: o.minutes,
-        url,
-        device: o.device,
-        tools: null,
-    };
-    updateWork(o.work, o.repo, ww => {
-        ww.apps[o.target] = app;
-    });
-    try {
-        const keeperLog = path.join(out, 'keeper.log');
-        fs.writeFileSync(keeperLog, '');
-        spawnDetached(
-            process.execPath,
-            [
-                path.join(import.meta.dirname, 'app-keeper.ts'),
-                '--out',
-                out,
-                ...(url ? ['--init', GATE_SCRIPT, '--navigate', url] : []),
-            ],
-            { cwd: o.work, env: process.env, logFile: keeperLog },
-        );
-        for (let i = 0; !fs.readFileSync(keeperLog, 'utf8').includes('KEEPING'); i++) {
-            if (i > 60 || fs.readFileSync(keeperLog, 'utf8').includes('FATAL'))
-                throw new PrepError(`the app keeper did not start, see ${keeperLog}`, 1);
-            await sleep(500);
-        }
-        app.tools = await checkTools(url, log);
-    } catch (e) {
-        log(`launch failed: quitting the app it started`);
-        await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));
-        throw e;
-    }
-    updateWork(o.work, o.repo, ww => {
-        ww.apps[o.target] = app;
-    });
-    if (app.tools.commit !== sha)
-        log(`WARNING: the app says it is ${String(app.tools.commit).slice(0, 10)}, the build is ${sha.slice(0, 10)}`);
+        updateWork(o.work, o.repo, ww => {
+            ww.apps[o.target] = app;
+        });
+        if (app.tools.commit !== sha)
+            log(
+                `WARNING: the app says it is ${String(app.tools.commit).slice(0, 10)}, the build is ${sha.slice(0, 10)}`,
+            );
 
-    return app;
+        return app;
+    } catch (e) {
+        // a driver that did not come up in time is still this launch's: quit it with everything it holds
+        if (handedOver && e instanceof PrepError && /did not come up/.test(e.message))
+            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));
+        throw e;
+    } finally {
+        offSignals();
+        releaseClaim();
+        dropUser();
+    }
 };
 
 export const quit = async (work: string, target: Target, log: Log = say): Promise<void> => {
@@ -508,8 +639,8 @@ export const quit = async (work: string, target: Target, log: Log = say): Promis
     const env: NodeJS.ProcessEnv = {
         ...process.env,
         ...(app?.url ? { PERF_WEB_PORT: new URL(app.url).port } : {}),
-        CDP_PORT_KEY: `suite-env:${work}`,
-        TENV_EMULATOR_KEY: `suite-env:${work}`,
+        CDP_PORT_KEY: appKey(out),
+        TENV_EMULATOR_KEY: appKey(out),
     };
     const child = spawn('bash', [DRIVER[target].script, 'quit', out], { cwd, env, stdio: 'inherit' });
     const code = await waitExit(child);
@@ -573,8 +704,15 @@ export const startMock = async (o: {
         const code = await Promise.race([exited, sleep(500).then(() => null)]);
         if (code !== null || i > 240) throw new PrepError(`the mock did not start, see ${logFile}`, 1);
     }
-    const b = JSON.parse(fs.readFileSync(info, 'utf8')) as BackendState;
-    const state: BackendState = { ...b, kind: 'mock', checkout: o.checkout };
+    let b: unknown = null;
+    try {
+        b = JSON.parse(fs.readFileSync(info, 'utf8'));
+    } catch {
+        // checked below
+    }
+    if (!isBackend(b) || b.kind !== 'mock' || !b.url || !b.pid)
+        throw new PrepError(`the mock wrote an unexpected ${info}, see ${logFile}`, 1);
+    const state: BackendState = { ...b, checkout: o.checkout };
     updateWork(o.work, o.repo, ww => {
         ww.backend = state;
     });
@@ -604,7 +742,7 @@ const USAGE = `usage: suite-env <command> (see the header of shared/suite-env.ts
   launch <side|rev> --work W --target web|desktop [--device MODEL] [--seed NAME|PHRASE] [--passphrase] [--minutes N] [--keep-profile]
   device <MODEL> --work W [--seed …] [--passphrase]
   quit --work W [--target web|desktop]
-  backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest --work W | backend stop --work W
+  backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop --work W
   status --work W [--json]`;
 
 const oneTarget = (v: string | undefined): Target => {
@@ -728,20 +866,24 @@ export const main = async (argv: string[]): Promise<number> => {
             case 'device': {
                 if (!arg) break;
                 const work = checkWork(o.work);
-                const key = `suite-env:${work}`;
-                if (!leaseHeldBy(LEASES.emulator.path(), key))
+                const w = readWork(work);
+                // the app that holds the emulator: launched with --device, its driver alive, its key on the lease
+                const [target, app] =
+                    Object.entries(w?.apps ?? {}).find(
+                        ([, a]) =>
+                            a.device && isAlive(a.driverPid) && leaseHeldBy(LEASES.emulator.path(), appKey(a.out)),
+                    ) ?? [];
+                if (!w || !target || !app)
                     throw new PrepError(
-                        'this WORK holds no emulator: launch with --device first (a device set up ahead of a launch would hold the emulator while the launch waits)',
+                        'no app of this WORK holds the emulator: launch with --device first (a device set up ahead of a launch would hold the emulator while the launch waits)',
                         2,
                     );
-                await setUpDevice(readWork(work)?.repo ?? repoOf(o.repo), arg, resolveSeed(o.seed), o.passphrase);
-                const w = readWork(work);
-                if (w)
-                    updateWork(work, w.repo, ww => {
-                        for (const a of Object.values(ww.apps))
-                            if (a.device)
-                                a.device = { model: arg, seed: o.seed ?? 'mnemonic_all', passphrase: o.passphrase };
-                    });
+                const seed = resolveSeed(o.seed);
+                await setUpDevice(app.clone, arg, seed, o.passphrase);
+                updateWork(work, w.repo, ww => {
+                    const a = ww.apps[target as Target];
+                    if (a) a.device = { model: arg, seed: seedLabel(seed), passphrase: o.passphrase };
+                });
 
                 return 0;
             }
@@ -788,6 +930,16 @@ export const main = async (argv: string[]): Promise<number> => {
 
                     return 0;
                 }
+                if (arg === 'real') {
+                    // the app's own default backends: nothing runs here, only a mock is stopped
+                    if (w?.backend?.kind === 'mock') stopBackend(work);
+                    updateWork(work, repo, ww => {
+                        ww.backend = { kind: 'real' };
+                    });
+                    say('real backends: the app uses its defaults (counts move with every new block)');
+
+                    return 0;
+                }
                 break;
             }
             case 'status': {
@@ -810,7 +962,7 @@ export const main = async (argv: string[]): Promise<number> => {
                         say(
                             `app ${t}: ${a.side} since ${a.startedAt}, cap ${a.minutes} min, tools v${String(a.tools?.toolsVersion)}${a.device ? `, device ${a.device.model}` : ''}${isAlive(a.driverPid) ? '' : ' (gone: it quit by itself or crashed)'}`,
                         );
-                    if (w.backend) say(`backend: ${w.backend.kind} ${w.backend.url}`);
+                    if (w.backend) say(`backend: ${w.backend.kind}${w.backend.url ? ` ${w.backend.url}` : ''}`);
                 }
                 for (const [name, holder] of Object.entries(locks))
                     say(`${name}: ${typeof holder === 'string' ? holder : JSON.stringify(holder)}`);

@@ -133,9 +133,11 @@ app_watchdog() {
   local out="$1" script="$2" min="${E2E_APP_MINUTES:-90}" launcher=$$
   case "$min" in '' | *[!0-9]*) echo "FATAL: E2E_APP_MINUTES is a whole number of minutes, not '$min'" >&2; exit 2 ;; esac
   if [ "$min" -lt 1 ] || [ "$min" -gt 720 ]; then echo "FATAL: E2E_APP_MINUTES is 1 to 720, not $min" >&2; exit 2; fi
+  # This launcher's mark: a quit and a new app in the same OUT replace it, and this watchdog then leaves that app alone.
+  echo "$launcher" > "$out/app.launcher"
   (
     deadline=$(( $(date +%s) + min * 60 ))
-    while kill -0 "$launcher" 2>/dev/null; do
+    while kill -0 "$launcher" 2>/dev/null && [ "$(cat "$out/app.launcher" 2>/dev/null)" = "$launcher" ]; do
       if [ "$(date +%s)" -ge "$deadline" ]; then
         echo "[cap] $(date '+%F %T') $min min are up: quitting the app (E2E_APP_MINUTES)"
         bash "$script" quit "$out"

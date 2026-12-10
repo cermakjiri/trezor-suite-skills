@@ -116,13 +116,30 @@ const readJson = (f: string): unknown => {
         return null;
     }
 };
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isTargetRecord = (v: unknown): v is TargetRecord =>
+    isObj(v) &&
+    typeof v.commit === 'string' &&
+    typeof v.at === 'string' &&
+    typeof v.seconds === 'number' &&
+    typeof v.jsFiles === 'number' &&
+    (v.toolsVersion === null || typeof v.toolsVersion === 'number');
+/** A build record as this file writes it; a damaged or foreign one counts as no build (it is rebuilt). */
 const isRecord = (v: unknown): v is BuildRecord =>
-    !!v &&
-    typeof v === 'object' &&
-    (v as BuildRecord).v === 1 &&
-    typeof (v as BuildRecord).sha === 'string' &&
-    typeof (v as BuildRecord).profile === 'string' &&
-    !!(v as BuildRecord).targets;
+    isObj(v) &&
+    v.v === 1 &&
+    typeof v.name === 'string' &&
+    typeof v.sha === 'string' &&
+    /^[0-9a-f]{40}$/.test(v.sha) &&
+    typeof v.profile === 'string' &&
+    isProfile(v.profile) &&
+    typeof v.clone === 'string' &&
+    typeof v.repo === 'string' &&
+    (v.node === null || typeof v.node === 'string') &&
+    isObj(v.env) &&
+    TARGETS.every(t => isObj((v.env as Record<string, unknown>)[t])) &&
+    isObj(v.targets) &&
+    Object.entries(v.targets).every(([t, r]) => isTarget(t) && isTargetRecord(r));
 export const readRecord = (clone: string): BuildRecord | null => {
     const r = readJson(recordFile(clone));
 
