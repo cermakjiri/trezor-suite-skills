@@ -6,6 +6,9 @@
  *   - backticked paths in a skill's Markdown that start with one of its folders (`scripts/…`, `rig/…`,
  *     `references/…`, …), checked from the skill's root, and `shared/…` from the repo's root
  *   - relative module specifiers (import, require, new URL(…, import.meta.url)) in scripts
+ * and that a skill's relative Markdown links stay inside the skill as written: an agent opens them through
+ * ~/.claude/skills/<name>/…, and a `..` out of the skill resolves textually to a path that does not exist there
+ * (shared docs are reached through each skill's references/shared link). shared/docs/ links stay in shared/docs/.
  * Exit 1 on any missing target.
  */
 import { execFileSync } from 'node:child_process';
@@ -15,7 +18,9 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
     .split('\n')
-    .filter(f => f && !f.startsWith('node_modules/') && fs.existsSync(path.join(ROOT, f)));
+    // files only: a skill's references/shared is a link to a directory
+    .filter(f => f && !f.startsWith('node_modules/') && fs.existsSync(path.join(ROOT, f)))
+    .filter(f => fs.lstatSync(path.join(ROOT, f)).isFile());
 const SKILLS = new Set(fs.readdirSync(path.join(ROOT, 'skills')));
 const SKILL_DIRS = /^(scripts|rig|references|assets|examples|evals|plans)\//;
 const exists = (p: string): boolean => fs.existsSync(p);
@@ -57,8 +62,19 @@ for (const file of files) {
             const target = m[1] ?? '';
             if (/^(https?:|mailto:|#)/.test(target) || placeholder(target)) continue;
             checked += 1;
-            if (!exists(path.resolve(dir, decodeURI(target.split('#')[0] ?? '')))) {
+            const rel = decodeURI(target.split('#')[0] ?? '');
+            if (!exists(path.resolve(dir, rel))) {
                 report(file, lineOf(prose, m.index), `link target ${target} does not exist`);
+            }
+            // as an agent reads it: textually from where the skill is linked in, without following symlinks
+            const home = skill ? `skills/${skill}/` : file.startsWith('shared/docs/') ? 'shared/docs/' : null;
+            const textual = path.posix.normalize(path.posix.join(path.posix.dirname(file), rel));
+            if (home && rel && !`${textual}/`.startsWith(home)) {
+                report(
+                    file,
+                    lineOf(prose, m.index),
+                    `link ${target} leaves ${home} (reach shared docs via references/shared/)`,
+                );
             }
         }
         if (skill) {
