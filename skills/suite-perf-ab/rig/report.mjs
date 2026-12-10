@@ -38,7 +38,6 @@ import {
     passRole,
     verdictMetrics,
     countKeys,
-    PROFILES,
 } from './lib.mjs';
 import { compilerText } from './fingerprint.mjs';
 import { bundlesText } from './bundlediff.mjs';

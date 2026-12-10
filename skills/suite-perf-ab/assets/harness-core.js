@@ -184,11 +184,11 @@
             new PerformanceObserver(list => onEntries(list.getEntries())).observe({
                 type,
                 buffered: true,
-                ...(extra || {}),
+                ...extra,
             });
 
             return true;
-        } catch (e) {
+        } catch {
             return false;
         }
     };
@@ -462,11 +462,11 @@
                 for (const sheet of document.styleSheets) {
                     try {
                         cssRules += sheet.cssRules.length;
-                    } catch (e) {
+                    } catch {
                         /* cross-origin sheet */
                     }
                 }
-            } catch (e) {
+            } catch {
                 /* ignore */
             }
 
@@ -503,7 +503,6 @@
 
         // Size the fiber tree once, so the cost of stats mode is known rather than guessed.
         census() {
-            const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
             const out = { renderers: P.rendererCount, profilingBuild: P.profilingBuild, roots: [] };
             const el = document.querySelector('[id], body > div');
             const key = el && Object.keys(el).find(k => k.startsWith('__reactContainer'));
@@ -527,7 +526,7 @@
                 performance.mark(`${name}-${i}-end`);
                 try {
                     performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`);
-                } catch (e) {
+                } catch {
                     /* ignore */
                 }
             }
@@ -597,7 +596,7 @@
                     performance.mark(`${name}-${i}-end`);
                     try {
                         performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`);
-                    } catch (e) {
+                    } catch {
                         /* ignore */
                     }
                 }

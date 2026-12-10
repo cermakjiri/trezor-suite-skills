@@ -568,7 +568,7 @@ for (const passName of passes) {
                 if (s.d.meta.altInject) {
                     const injRecs = ok.filter(r => r.inject);
                     const inj = injRecs.map(r => ({ f: flatten(r, s.d), r }));
-                    const keys = Object.keys(flat[0] || {}).filter(k => /\.taskMs$/.test(k) || k === 'total.taskMs');
+                    const keys = Object.keys(flat[0] || {}).filter(k => k.endsWith('.taskMs') || k === 'total.taskMs');
                     const expected = median(
                         inj.map(x => Object.values(x.r.phases).reduce((t, ph) => t + (ph.injectedMs || 0), 0)),
                     );

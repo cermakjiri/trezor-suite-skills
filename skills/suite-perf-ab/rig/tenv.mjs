@@ -63,7 +63,9 @@ if (import.meta.main) {
             }
             if (cmd === 'down') r = down({ force: true });
             else {
-                const held = a.force ? null : await acquire('emulator', { kind: 'tenv prepare', label: 'tenv.mjs prepare' });
+                const held = a.force
+                    ? null
+                    : await acquire('emulator', { kind: 'tenv prepare', label: 'tenv.mjs prepare' });
                 try {
                     r = await prepare({
                         model: a.model,

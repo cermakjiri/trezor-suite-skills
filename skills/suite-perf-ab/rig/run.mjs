@@ -459,7 +459,7 @@ const session = async () => {
                 null,
                 { timeout: 180000, polling: 250 },
             );
-        } catch (e) {
+        } catch {
             const s = await ev(() => ({
                 lifecycle:
                     window.__H.store() &&
