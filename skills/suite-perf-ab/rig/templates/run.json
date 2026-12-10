@@ -1,0 +1,14 @@
+{
+ "id": "pr12345-<short-name>",
+ "title": "PR #12345 — <what the change does>",
+ "pr": "https://github.com/trezor/trezor-suite/pull/12345",
+ "target": "web",
+ "device": "synthetic",
+ "build": { "profile": "release" },
+ "scenario": "scenario/scenario.mjs",
+ "cfg": {},
+ "sides": {
+  "A": { "label": "develop", "rev": "<target branch sha: revs.mjs pins it>" },
+  "B": { "label": "PR head", "rev": "<PR head sha: revs.mjs pins it>" }
+ }
+}

@@ -1,0 +1,98 @@
+{
+ "passes": [
+  {
+   "name": "pilot",
+   "role": "trial",
+   "order": "AB",
+   "args": {
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Web: one walk per side, a smoke test."
+  },
+  {
+   "name": "d-pilot",
+   "role": "trial",
+   "order": "AB",
+   "args": {
+    "target": "desktop",
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Desktop: one walk per side."
+  },
+  {
+   "name": "live1",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Web, full speed: the first walk of a session (each screen opened for the first time), 4 v 4 sessions."
+  },
+  {
+   "name": "live4",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 1,
+    "rates": "4",
+    "warmup": 0
+   },
+   "purpose": "Web, processor slowed four times: the first walk of a session."
+  },
+  {
+   "name": "d-live1",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Desktop, full speed: the first walk of a session."
+  },
+  {
+   "name": "d-live4",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 1,
+    "rates": "4",
+    "warmup": 0
+   },
+   "purpose": "Desktop, slowed four times: the first walk of a session."
+  },
+  {
+   "name": "ctl",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "k": 5,
+    "rates": "1",
+    "warmup": 1,
+    "altInject": 100
+   },
+   "purpose": "Web: paired control, 0 / 100 ms injected per step."
+  },
+  {
+   "name": "d-ctl",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "target": "desktop",
+    "k": 5,
+    "rates": "1",
+    "warmup": 1,
+    "altInject": 100
+   },
+   "purpose": "Desktop: paired control."
+  }
+ ]
+}

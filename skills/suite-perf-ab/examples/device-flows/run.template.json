@@ -1,0 +1,16 @@
+{
+ "//": "Copy to <runs>/<name>/run.json and replace <home> with your home directory (the rig does not expand ~). build.mjs fills in the build paths; each side's electron is the binary suite-bundle-ab extracted for that revision (desktop passes only). For scenario-live.mjs set network to live and add webBase http://localhost:8000/.",
+ "id": "<name>",
+ "title": "Suite device flows: <A> → <B>",
+ "target": "web",
+ "device": "emulator",
+ "network": "none",
+ "emulator": { "model": "T3T1", "fw": "2-latest", "mnemonic": "mnemonic_all" },
+ "build": { "profile": "release" },
+ "scenario": "scenario/scenario.mjs",
+ "cfg": {},
+ "sides": {
+  "A": { "label": "June baseline", "rev": "c7924a79f7e31d480ca3d180de5bc28d1c57302a", "electron": "<home>/.local/share/suite-bundle-ab/electron/v42.2.0-darwin-arm64/Electron.app/Contents/MacOS/Electron" },
+  "B": { "label": "26.12 freeze", "rev": "e2000a2945e172bedb8cacb56bfce0aa2a493ff8", "electron": "<home>/.local/share/suite-bundle-ab/electron/v44.11.2-darwin-arm64/Electron.app/Contents/MacOS/Electron" }
+ }
+}

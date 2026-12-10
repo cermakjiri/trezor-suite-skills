@@ -1,0 +1,197 @@
+{
+ "passes": [
+  {
+   "name": "counts",
+   "role": "counts",
+   "order": "AB",
+   "args": {
+    "k": 1,
+    "rates": "1",
+    "warmup": 0,
+    "cfg": {
+     "fiberStats": true
+    }
+   },
+   "purpose": "Web: deterministic counts (React commits, rendered fibers, layouts) per click. Instrumented: no timing claims."
+  },
+  {
+   "name": "pilot",
+   "role": "trial",
+   "order": "AB",
+   "args": {
+    "k": 1,
+    "rates": "4",
+    "warmup": 0
+   },
+   "purpose": "Web: one short trial of both sides."
+  },
+  {
+   "name": "main",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 8,
+    "rates": "4,1",
+    "warmup": 2
+   },
+   "purpose": "Web, usual wallet (9 accounts, 200 transactions in each opened account): repeat clicks, 4 v 4 sessions at 4x and 1x."
+  },
+  {
+   "name": "ctl",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "k": 10,
+    "rates": "4",
+    "warmup": 2,
+    "altInject": 10
+   },
+   "purpose": "Web: paired control, 0 / 10 ms injected per click inside each session, must land."
+  },
+  {
+   "name": "first4",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 1,
+    "rates": "4",
+    "warmup": 0
+   },
+   "purpose": "Web: the first click of each kind after start-up (26.12 fetches the screen's code then), slow computer."
+  },
+  {
+   "name": "first1",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Web: the first click of each kind after start-up, full speed."
+  },
+  {
+   "name": "big",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "k": 6,
+    "rates": "4",
+    "warmup": 2,
+    "cfg": {
+     "accounts": 40,
+     "txs": 1000
+    }
+   },
+   "purpose": "Web, large wallet (43 accounts, 1,000 transactions in each opened account): repeat clicks at 4x."
+  },
+  {
+   "name": "d-main",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 8,
+    "rates": "4,1",
+    "warmup": 2
+   },
+   "purpose": "Desktop, usual wallet: repeat clicks, 4 v 4 sessions at 4x and 1x."
+  },
+  {
+   "name": "d-ctl",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "target": "desktop",
+    "k": 10,
+    "rates": "4",
+    "warmup": 2,
+    "altInject": 10
+   },
+   "purpose": "Desktop: paired control."
+  },
+  {
+   "name": "d-first4",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 1,
+    "rates": "4",
+    "warmup": 0
+   },
+   "purpose": "Desktop: the first click of each kind after start-up, slow computer."
+  },
+  {
+   "name": "d-first1",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 1,
+    "rates": "1",
+    "warmup": 0
+   },
+   "purpose": "Desktop: the first click of each kind after start-up, full speed."
+  },
+  {
+   "name": "d-big",
+   "role": "timing",
+   "order": "ABBAABBA",
+   "args": {
+    "target": "desktop",
+    "k": 6,
+    "rates": "4",
+    "warmup": 2,
+    "cfg": {
+     "accounts": 40,
+     "txs": 1000
+    }
+   },
+   "purpose": "Desktop, large wallet: repeat clicks at 4x."
+  },
+  {
+   "name": "ctl100",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "k": 10,
+    "rates": "4,1",
+    "warmup": 2,
+    "altInject": 100
+   },
+   "optional": true,
+   "purpose": "Web: paired control with 100 ms injected per click (600 ms per walk): the 10 ms of ctl was below the walk-to-walk noise."
+  },
+  {
+   "name": "d-ctl100",
+   "role": "control",
+   "order": "ABBA",
+   "args": {
+    "target": "desktop",
+    "k": 10,
+    "rates": "4,1",
+    "warmup": 2,
+    "altInject": 100
+   },
+   "optional": true,
+   "purpose": "Desktop: paired control with 100 ms injected per click."
+  },
+  {
+   "name": "more-first1",
+   "role": "timing",
+   "extends": "first1",
+   "order": "ABBA",
+   "optional": true,
+   "purpose": "One more ABBA block of first1 (borderline open.ms, settings.ms)."
+  },
+  {
+   "name": "more-d-first4",
+   "role": "timing",
+   "extends": "d-first4",
+   "order": "ABBA",
+   "optional": true,
+   "purpose": "One more ABBA block of d-first4 (borderline back.ms)."
+  }
+ ]
+}
