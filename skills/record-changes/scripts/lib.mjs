@@ -123,3 +123,79 @@ export const dump = data => {
 
     return file;
 };
+
+/**
+ * Suite's automation tools (`devtoolstooldiscovery`, docs/tests/automation-tools.md in trezor-suite, develop since
+ * 2026-11-28): the `suite` tool group of a gated build. Call `enableAutomationTools(context)` BEFORE the app loads
+ * (the gate reads `window.automationTools` at boot). Codesigned release builds never answer.
+ */
+export const enableAutomationTools = context =>
+    context.addInitScript(() => {
+        window.automationTools = true;
+    });
+
+// Runs one `suite` tool in the page and returns its JSON result: suiteTool(page, 'suite.seed', { storage, selectedDevice }).
+// Suite registers the tools from a lazy chunk shortly after boot, so the discovery is retried for up to 20 s.
+export const suiteTool = (page, name, params = {}) =>
+    page.evaluate(
+        async ([n, p]) => {
+            for (let i = 0; i < 100; i++) {
+                const groups = [];
+                const event = new CustomEvent('devtoolstooldiscovery');
+                event.respondWith = group => groups.push(group);
+                window.dispatchEvent(event);
+                const t = groups.find(g => g.name === 'suite')?.tools.find(x => x.name === n);
+                if (t) return JSON.parse(JSON.stringify((await t.execute(p)) ?? null));
+                await new Promise(r => setTimeout(r, 200));
+            }
+            throw new Error(`no suite tool ${n}: an ungated build (enableAutomationTools before the load) or one without the tools`);
+        },
+        [name, params],
+    );
+
+/**
+ * Pins a message-system A/B experiment to one variant (Home's asset-first layout is one: only its variant B links to
+ * the asset detail page). The config arrives after boot on a fresh profile, so this waits for the experiment.
+ */
+export const pinExperimentVariant = async (page, experimentId, variant, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let groups = null;
+    while (!groups && Date.now() < deadline) {
+        groups = await state(
+            page,
+            `s => (s.messageSystem.config?.experiments ?? []).map(e => e.experiment ?? e).find(e => e.id === '${experimentId}')?.groups ?? null`,
+        );
+        if (!groups) await sleep(200);
+    }
+    let start = 0;
+    let inclusion = null;
+    for (const g of groups ?? []) {
+        if (g.variant === variant) inclusion = start;
+        start += g.percentage;
+    }
+    if (inclusion === null) throw new Error(`experiment ${experimentId} has no variant ${variant}: ${JSON.stringify(groups)}`);
+    await dispatch(page, { type: '@message-system/setExperimentsInclusionOverride', payload: { id: experimentId, inclusion } });
+
+    return { groups, inclusion };
+};
+
+/**
+ * Re-applies a step's inputs until they hold for `streak` checks in a row. Live syncs can overwrite store values a
+ * flow set (an account update even after the connect object's methods were stubbed), so read nothing before this
+ * returns. `check()` resolves to { ok, ...values }; `apply(values)` puts back what does not hold.
+ */
+export const hold = async ({ check, apply, streak = 2, intervalMs = 750, tries = 40 }) => {
+    let held = 0;
+    let last;
+    for (let i = 0; i < tries && held < streak; i++) {
+        last = await check();
+        if (last.ok) {
+            held++;
+        } else {
+            held = 0;
+            await apply(last);
+        }
+        await sleep(intervalMs);
+    }
+    if (held < streak) throw new Error(`inputs did not hold: ${JSON.stringify(last)}`);
+};

@@ -94,6 +94,20 @@ step 3). Everything goes through `dispatch()` / `page.route` from the flow, the 
 These are the recipes proven on PR 36002 (the SegmentedBar on the Earn page and on the asset detail
 page):
 
+- **A wallet without a device**: `RC_DEVICE=none` with `flows/setup-synthetic.mjs` (copied by
+  `init`). It turns on Suite's automation tools (`enableAutomationTools(context)` before the load:
+  `window.automationTools = true`) and seeds a remembered Trezor and one Ethereum account with
+  `suiteTool(page, 'suite.seed', { storage, selectedDevice })`. Then it pins Home and opens it with
+  `suite.goto`. No emulator, no bridge, no onboarding: another session wiping the shared emulator
+  cannot reach the run. The tools ship in every build but codesigned releases, on develop since
+  2026-11-28 (trezor-suite `docs/tests/automation-tools.md`). An older revision has no `suite`
+  group, and `suiteTool` says so. `rc.sh run` still takes the heavy-work lock to serve the build.
+- **The backend stays live for a seeded account.** Replacing methods on the connect object
+  (`suite.services({ name: 'connect' })` is the same object as `window.TrezorConnect`) did not stop
+  Suite's account sync: the all-all address loaded its real history and nonce, and an
+  `updateAccount` reset the faked balance and dropped the staking position. Use `hold({ check,
+  apply })` around every step's inputs, and read nothing before it returns.
+
 - **Fixed fiat rate**: `@common/wallet-core/fiat-rates/updateFiatRates/fulfilled` with `payload:
   [{ status: 'fulfilled', value: { rate, lastTickerTimestamp: <unix s> } }]` and `meta: { arg: {
   tickers: [{ symbol: 'eth' }] /* or { symbol, tokenAddress } */, baseCurrencyCode: 'usd', rateType:
@@ -120,9 +134,13 @@ page):
   Routes live as long as the flow's CDP connection, so set them in the flow, before the page that
   fetches.
 - **A/B experiments**: dispatch `@message-system/setExperimentsInclusionOverride` with `{ id,
-  inclusion }` in setup. Read the experiment's `groups` from `state.messageSystem` and pick the
-  start of the variant's range. The asset-first Home (`da21537c-…`, variant B) is the only path
-  from Home to the asset detail page. Variant A's dashboard rows open the account instead.
+  inclusion }` in setup, or call `pinExperimentVariant(page, id, variant)`. It waits for the
+  message system's config (it arrives after boot on a fresh profile), reads the experiment's
+  `groups` from `messageSystem.config.experiments` and picks the start of the variant's range. The
+  asset-first Home (`da21537c-d393-4292-9908-cba1eabdb651`, variant B) is the only path from Home to
+  the asset detail page; click the row `@dashboard/home-asset-item/eth/coin`, not
+  `@dashboard/home-asset` (the whole Home panel). Variant A's dashboard rows open the account
+  instead.
 
 ## The web app
 
@@ -178,7 +196,9 @@ page):
 | `set -m` "can't change option" | launcher run under zsh | keep launchers inside `rc.sh` (bash) |
 | An `echo "=====…"` fails in the tool's shell | zsh `=command` expansion | quote it |
 | A regtest command prompts for approval | raw docker in the command | only `rc.sh env …` and `tenv()` |
-| `run` sits after `start web`, the serve log says `:8000 already answers` | another session's server on the port | `PERF_WEB_PORT=8003` (or the next free one) on every command of the run |
+| `run` fails at once: `the app exited before it came up: … :8000 already answers` | another session's server on the port | `PERF_WEB_PORT=8003` (or the next free one) on every command of the run |
+| `run` fails after 30 min: `the app did not come up: TIMEOUT …; lock: <holder>` | another session holds the heavy-work lock | wait and run again; `run` stops its queued server, so nothing takes the port later |
+| Setup stops at onboarding, the device asks to pair or "is being used by another app" | another session's app or emulator tool on the bridge | wait, or go device-free: `RC_DEVICE=none` with `setup-synthetic.mjs` |
 | `pair` fails: `Command not found: webpack` | the checkout's install predates a workspace the revision has | build from a worktree whose `yarn.lock` matches; clonefile its `node_modules` from a sibling on the same lockfile |
 | `pair` fails: `Can't resolve '../files/config.v1'`, `app-assets/files/guide` | generated, gitignored assets missing in a fresh worktree | copy them from a sibling checkout (SKILL.md step 1) |
 | Home looks different between runs or builds | the asset-first Home A/B experiment, keyed by the random instance id | pin it in setup (Synthetic state) |

@@ -18,7 +18,8 @@ the two dumps are compared byte for byte. The clips illustrate that comparison f
 - **Starts each run from a clean state:**
   - a fresh browser or Electron profile;
   - a wiped trezor-user-env emulator with the all-all seed. It reuses a running emulator or starts
-    its own, and warns when another session's app shares the bridge;
+    its own, and warns when another session's app shares the bridge. Or no device at all: a wallet
+    seeded through Suite's automation tools (`setup-synthetic.mjs` with `RC_DEVICE=none`);
   - optionally a fresh regtest or electrs chain.
 - **Replays a flow** (Playwright over CDP) under a recorder:
   - every click shows a visible pointer and a ripple;

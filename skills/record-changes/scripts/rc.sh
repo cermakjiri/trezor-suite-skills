@@ -5,7 +5,8 @@
 #   bash ~/.claude/skills/record-changes/scripts/rc.sh <cmd> <WORK> …
 # WORK is a task dir under /private/tmp/claude/ (it survives a session restart; the session scratchpad does not).
 #
-#   rc.sh init <WORK>                    folders, flows/lib.mjs, the setup and flow templates; checks what the rig needs
+#   rc.sh init <WORK>                    folders, flows/lib.mjs, the setup templates (setup.mjs with the emulator,
+#                                        setup-synthetic.mjs seeded, RC_DEVICE=none) and the flow template; checks what the rig needs
 #   rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]
 #                                        builds both revisions (after defaults to HEAD) and keeps them under the
 #                                        labels <pair>-before and <pair>-after (run_in_background, minutes).
@@ -292,7 +293,7 @@ case "$CMD" in
   init)
     need_work "${1:-}"
     printf "export * from '%s/lib.mjs';\n" "$HERE" > "$WORK/flows/lib.mjs"
-    for f in setup.mjs flow-example.mjs; do
+    for f in setup.mjs setup-synthetic.mjs flow-example.mjs; do
       [ -f "$WORK/flows/$f" ] || cp "$HERE/../assets/$f" "$WORK/flows/$f"
     done
     echo "work dir: $WORK (flows/, out/, logs/, builds/)"

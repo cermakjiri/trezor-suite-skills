@@ -101,7 +101,7 @@ too: dump the store slice or the visible value the change produces, so the dump 
 | Real history, fiat rates, many transactions | Bitcoin mainnet with the emulator's all-all seed (legacy account #1 has 100+ transactions) | default: `RC_CHAIN` unset, `networks: ['btc']` in setup |
 | Sending, pending → confirmed, a known balance | regtest (blockbook on `localhost:19121`) | `RC_CHAIN=regtest`, fund and mine through `tenv()` |
 | Electrum backend | electrs regtest on `127.0.0.1:50001`, desktop only | `RC_CHAIN=electrs`, `rc.sh env electrs-fund` / `electrs-mine` |
-| No device | none | `RC_DEVICE=none` |
+| No device, or the shared emulator keeps being taken by other sessions | a wallet seeded through Suite's automation tools | `RC_DEVICE=none` with `flows/setup-synthetic.mjs` (`references/environments.md`, "Synthetic state") |
 | State the real wallet cannot reach (a stake, a yield position, a balance on the all-all seed; an API that refuses a localhost origin) | synthetic state on top of any of the above | store dispatches and `page.route` mocks from the flow (`references/environments.md`, "Synthetic state") |
 
 Live backends change under you (confirmations, today's price, a new transaction on a shared seed):
@@ -117,8 +117,9 @@ dispatching the actions that the real sync dispatches, and mocking unreachable e
   stake, an API that answers localhost) and what would be faked. If no one answers, because the run
   is unattended, go synthetic for a render-only change and real for anything else.
 - **Fake in the flow, not in setup.** A fake must come after any real update that overwrites it.
-  For example, `updateAccount` re-syncs staking positions, so dispatch the position last. Re-apply a
-  fake before each step if a real sync can reset it.
+  For example, `updateAccount` re-syncs staking positions, so dispatch the position last. Wrap each
+  step's inputs in `hold()`: it re-applies them until they hold for two checks in a row, so a live
+  sync landing mid-step cannot change what the dump reads.
 - **Dump the fake inputs too** (the dispatched amounts, the mocked vault), and say in the comment's
   "what it does" column that the state is synthetic and which part.
 - **Pin anything random per instance.** A/B experiments are keyed by the random instance id, so pin
@@ -151,7 +152,8 @@ characters.
 `init` copies two templates into `<WORK>/flows/`: `setup.mjs` (onboarding and state, not recorded)
 and `flow-example.mjs` (the recorded steps). Copy the example to `flow-<flow>.mjs`; `<flow>` names
 what the clip shows (`txlist`, `send`). `flows/lib.mjs` gives `connect`, `onboard`, `click`, `type`,
-`aim`, `dispatch`, `state`, `waitForDiscovery`, `tenv`, `pressYes`, `rc`, `text`, `texts`, `dump`.
+`aim`, `dispatch`, `state`, `waitForDiscovery`, `tenv`, `pressYes`, `rc`, `text`, `texts`, `dump`, and for
+synthetic state `enableAutomationTools`, `suiteTool`, `pinExperimentVariant` and `hold`.
 A flow must call `dump()`: `run` fails one that leaves no dump.
 
 To write a flow against the real app, start it once with setup only and leave it up:
