@@ -11,6 +11,21 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
 
+// Variables that bind git to one repository. Run from a git hook or `git rebase --exec` (which sets GIT_DIR), they would
+// point the fake checkouts' git at the real repo: `git init` there re-initialises it, as a bare one.
+for (const k of [
+    'GIT_DIR',
+    'GIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_COMMON_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_NAMESPACE',
+    'GIT_PREFIX',
+]) {
+    delete process.env[k];
+}
+
 const SHARED = path.resolve(import.meta.dirname, '..');
 const TENV_TS = path.join(SHARED, 'tenv.ts');
 const LOCK_TS = path.join(SHARED, 'lock.ts');
