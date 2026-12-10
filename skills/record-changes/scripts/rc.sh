@@ -493,6 +493,10 @@ case "$CMD" in
       [ "${PIPESTATUS[0]}" -eq 0 ] || die "the emulator did not start" 1
     fi
     step "start $TARGET"
+    # `wait` below starts beside the driver and trusts these files: the previous app's must be gone first, or it could
+    # take them for this one's (the drivers clear them too, but only once they get that far).
+    rm -f "$OUT/electron.log"
+    if [ -f "$OUT/chrome.pid" ] && ! kill -0 "$(cat "$OUT/chrome.pid")" 2>/dev/null; then rm -f "$OUT/chrome.pid"; fi
     # Job control keeps the app alive after this script returns; bash only (zsh refuses `set -m` here).
     set -m
     if [ "$TARGET" = web ]; then
