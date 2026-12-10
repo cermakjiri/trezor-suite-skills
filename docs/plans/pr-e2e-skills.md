@@ -59,11 +59,15 @@ flowchart TD
   flags, automation tools version). `variant <pr>` builds base and PR, and also "PR rebased on current develop".
 - `launch`: a thin layer over `shared/e2e/{web,desktop}-e2e.sh` that always turns the automation-tools gate on
   (`--automation-tools` on desktop, `window.automationTools` on web), uses an isolated desktop profile (never the
-  dev profile) and serves web on 127.0.0.1 so the bridge is reachable.
-- `device <model> <seed> [--passphrase]`: `shared/tenv.ts` under the emulator lease, with the known recoveries
-  (T3W1 first-launch death, stale bridge sessions).
-- `backend mock|regtest|real`: the mock runs trezor-suite's `BlockbookMock` from the checkout, so exploration and
-  tests share one mock and its fixtures.
+  dev profile) and keeps web on `http://localhost`, the only local origin the bridge admits (never `127.0.0.1`).
+  With `--device` it takes machine, emulator and cdp in one go (Q1) and sets the device up only once it holds all
+  three.
+- `device <model> <seed> [--passphrase]`: `shared/tenv.ts` inside a launch's emulator hold (never ahead of a launch,
+  which would hold the emulator while the launcher waits for cdp), with the known recoveries (T3W1 first-launch death,
+  stale bridge sessions).
+- `backend mock|regtest|real`: the mock is trezor-suite's own `BlockbookMock` run from the checkout (D2), so
+  exploration and tests share one mock, its fixtures and its request recording. It also writes the backend calls it
+  answers (method and count), which is how calls are counted on both targets.
 - Docs: `shared/docs/environment.md`, plus traps listed by symptom (bundled git, `build:essential`, profile wipe,
   HTTPS preview vs bridge).
 
@@ -93,7 +97,9 @@ flowchart TD
 - `shared/observe.ts`, its own CDP connection, writing JSONL:
   - redux actions by type prefix (through the `suite.actions` app tool, see T1; until then, a sampler of chosen
     state paths);
-  - backend websocket frames as method plus count, from the CDP `Network.webSocketFrame*` events;
+  - backend calls as method plus count: from the mock (`suite-env backend mock`) on both targets. On desktop, Connect
+    and the blockchain-link workers run in Electron's main process, which :9222 does not show, so the CDP
+    `Network.webSocketFrame*` events count real backends on web only;
   - console errors.
 - Never take timings through the MCP.
 - Takes over the "explore a build in an MCP" trigger that suite-perf-ab lost (issue #1, question 6).
@@ -110,7 +116,8 @@ flowchart TD
 **`suite-e2e-author`**: from `scenarios.json` to Playwright tests in trezor-suite.
 
 - Follows `suite/e2e/AGENTS.md` and the repo skills: mocked backend, existing fixtures and page objects, guards such
-  as `waitForFirstDiscovery`, `expect.soft` for counts, model and platform tags.
+  as `discoveryShouldFinish` (and #36028's `waitForFirstDiscovery` once it is merged), `expect.soft` for counts, model
+  and platform tags.
 - Done means:
   - it passes `--repeat-each=N` on both models and both platforms;
   - lint passes with `ESLINT_RULE_SET=all`;
@@ -161,11 +168,11 @@ flowchart TD
 | ----- | --------------------------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------- |
 | P0    | Decide D1–D5 below                                                                            | —          | answers recorded                                                                         |
 | P1    | `suite-env`: build cache, launch with the gate, device, backend                               | P0         | base and PR, web and desktop, launched with the gate on, from cached builds, in < 15 min |
-| P2    | `suite-states` (seed and device modes, 6 states) and `suite-drive` (attach, tools, observers) | P1         | each state applies on both targets in both modes and is checked through `suite.state`    |
+| P2    | `suite-states` (seed and device modes, 6 states) and `suite-drive` (attach, tools, observers) | P1, T2     | each state applies on both targets in both modes and is checked through `suite.state`    |
 | P3    | `pr-scenarios`, `suite-e2e-author`                                                            | P2         | both work on #36028's diff                                                               |
 | P4    | `suite-ab-verify` and the flake catalogue                                                     | P2         | #36028's tests sorted correctly, known flakes labelled automatically                     |
 | P5    | `pr-deliver` and the `pr-e2e-workflow` orchestrator                                           | P3, P4     | resumes after the session is killed mid-run                                              |
-| T     | trezor-suite PRs T1–T4                                                                        | P0         | merged by a human; observers switch to `suite.actions`                                   |
+| T     | trezor-suite PRs T1–T4; T2's branch comes before P2                                           | P0         | merged by a human; observers switch to `suite.actions`                                   |
 | P6    | Replay #36028 end to end, then a UI PR of a different shape                                   | P5         | same results as by hand, < 1 h of agent time, ≤ 1 batch of reruns                        |
 | P7    | Move record-changes and suite-perf-ab onto `suite-env` and `suite-states`                     | P6         | one build cache and one seeding path in the monorepo                                     |
 
@@ -180,10 +187,12 @@ All five take the recommended option.
   `suite-states`. Each state is one file whose only imports are `import type`, so Node's type stripping loads it from
   any checkout without the repo's build or path aliases. Until T2 is merged, `suite-states` reads the states from a
   checkout of the T2 branch (`--suite <checkout>`) and refuses, naming that branch, when the checkout has none.
-- **D2 The exploration mock is trezor-suite's own**, run from the checkout. `BlockbookMock.start` wraps itself in
-  Playwright's `test.step`, which throws outside a test, so `suite-env backend mock` runs the checkout's `tsx` on a
-  small server that uses the same pieces directly: `BackendWebsocketServerMock` from `@trezor/e2e-utils` and the
-  fixture files next to `blockBookMock.ts`. Exploration and tests then answer from the same fixtures.
+- **D2 The exploration mock is trezor-suite's own `BlockbookMock`**, run from the checkout with its `tsx`.
+  `BlockbookMock.start` wraps itself in Playwright's `test.step`, which throws outside a test, so `suite-env backend
+  mock` loads it with `@playwright/test` resolved to a stub whose `test.step` just runs the step. A PR's changes to the
+  mock (#36028 added request recording) come along. If the stub ever stops loading it, the fallback is a server on
+  the same pieces (`BackendWebsocketServerMock` from `@trezor/e2e-utils` and the fixture files), which shares the
+  fixtures but not the class's behaviour; `backend mock` then says so.
 - **D3 `pr-deliver` is its own skill**, so perf-task-workflow can reuse it.
 - **D4 A new `shared/builds.ts`** owns the build cache now; record-changes (`rc.sh`) and suite-perf-ab
   (`rig/build.mjs`) move onto it in P7.
@@ -192,10 +201,12 @@ All five take the recommended option.
 
 Issue #1 questions this plan settles:
 
-- **Q1 (a resource held idle while waiting):** new code waits for every resource it is about to take while holding
-  nothing, then takes them in the lock order without waiting, as the app launchers already do for `cdp`
-  (`lock.ts wait-free`). `suite-env launch` and `suite-states apply --mode device` follow it from the start;
-  `rig/open.mjs` and `rig/run.mjs` get the same treatment when suite-perf-ab moves onto `suite-env` in P7.
+- **Q1 (a resource held idle while waiting):** new code takes its resources in the lock order and waits in line for
+  each (a ticket keeps its place, so nobody is starved). It waits for a later resource while holding an earlier one
+  for at most 5 minutes; then it releases everything, waits for that resource while holding nothing (`wait-free`) and
+  starts over. An idle hold lasts minutes, not an app's lifetime. `suite-env launch` takes machine, emulator and cdp
+  this way and sets the device up only once it holds all three; `rig/open.mjs` and `rig/run.mjs` move onto the same
+  take in P7.
 - **Q2 (no time cap for apps):** every app a driver starts gets a cap, 90 minutes by default (as `open.mjs`). When it
   runs out, the driver quits the app and releases everything it took. `suite-env launch --minutes <n>` sets it;
   `web-e2e.sh serve` and `desktop-e2e.sh run` take it from `E2E_APP_MINUTES`, so `rc.sh run` gets it too.
@@ -210,8 +221,9 @@ Q4, Q5 and Q7 stay in issue #1; nothing here depends on them.
 ## Risks
 
 - **The shared emulator stays the bottleneck.** The `seed` mode and the mocked backend keep most work device-free;
-  device runs queue on the emulator lease.
+  device runs queue on the emulator lease, never holding the machine for more than the 5 minutes of Q1 meanwhile.
 - **The mock drifts from real Blockbook.** Keep a short by-hand check on real backends in `pr-scenarios`.
 - **Skill triggers overlap** with record-changes and suite-perf-ab. Trigger evals catch it, and each description
   names its "not for" cases.
-- **trezor-suite PRs take human review time.** P1–P4 work without T1 and T2, through fallbacks.
+- **trezor-suite PRs take human review time.** P1–P4 work without T1 (observers sample state paths instead) and need
+  only T2's branch, not its merge: `suite-states --suite <T2 checkout>` reads the states from it.
