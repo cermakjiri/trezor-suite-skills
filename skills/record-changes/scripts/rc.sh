@@ -155,7 +155,7 @@ save_build() {
   mkdir -p "$STORE/$LABEL" || return 1
   for part in $PARTS; do
     [ -d "$APP/$part" ] || { echo "FATAL: no $APP/$part to keep" >&2; return 1; }
-    rm -rf "$STORE/$LABEL/$part"
+    rm -rf "${STORE:?}/${LABEL:?}/${part:?}"
     cp -c -R "$APP/$part" "$STORE/$LABEL/$part" 2>/dev/null || cp -R "$APP/$part" "$STORE/$LABEL/$part" || return 1
   done
   git -C "$WT" rev-parse HEAD > "$STORE/$LABEL.rev"
@@ -166,7 +166,7 @@ use_build() {
   local part
   [ -d "$STORE/$LABEL" ] || { echo "FATAL: no kept $TARGET build $LABEL (rc.sh ls $WORK)" >&2; return 1; }
   for part in $PARTS; do
-    rm -rf "$APP/$part"
+    rm -rf "${APP:?}/${part:?}"
     cp -c -R "$STORE/$LABEL/$part" "$APP/$part" 2>/dev/null || cp -R "$STORE/$LABEL/$part" "$APP/$part" || return 1
   done
   echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev")"
@@ -202,6 +202,7 @@ handed_over() {
   emulator_keepalive_stop
   RC_HOLD=""
 }
+# shellcheck disable=SC2329 # called by the EXIT trap below
 on_exit() {
   local key="$RC_HOLD"
   if [ -n "$key" ]; then
