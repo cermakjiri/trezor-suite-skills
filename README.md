@@ -50,13 +50,13 @@ JavaScript entry points that import `shared/*.ts` need Node >= 22.18 themselves:
 Every heavy or stateful step goes through `shared/lock.ts`. The resources, in the order a holder of several takes
 them (a wait out of this order is refused with exit 5 instead of risking a deadlock):
 
-| Resource                 | Held for                                                            | Mechanism                                                         |
-| ------------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `clone-*`, `tree-<hash>` | one build or revision switch per clone or checkout                  | queue lock                                                        |
-| `machine`                | production builds, installs, timed sessions, load boots, recordings | lease `/private/tmp/claude/perf-heavy.lock` + `machine` queue     |
-| `emulator`               | wipes, seeding, chain resets, sessions relying on the seeded device | lease `/private/tmp/claude/tenv-emulator.lock` + `emulator` queue |
-| `cdp`                    | CDP port 9222 for an app's whole life (the port the MCPs attach to) | lease `/private/tmp/claude/cdp-9222.lock` + `cdp` queue           |
-| `tenv-up`, `cdp-port`, … | short mutexes                                                       | queue lock                                                        |
+| Resource                 | Held for                                                                               | Mechanism                                                         |
+| ------------------------ | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `clone-*`, `tree-<hash>` | one build or revision switch per clone or checkout                                     | queue lock                                                        |
+| `machine`                | production builds, the A/B pipelines' installs, timed sessions, load boots, recordings | lease `/private/tmp/claude/perf-heavy.lock` + `machine` queue     |
+| `emulator`               | wipes, seeding, chain resets, sessions relying on the seeded device                    | lease `/private/tmp/claude/tenv-emulator.lock` + `emulator` queue |
+| `cdp`                    | CDP port 9222 for an app's whole life (the port the MCPs attach to)                    | lease `/private/tmp/claude/cdp-9222.lock` + `cdp` queue           |
+| `tenv-up`, `cdp-port`, … | short mutexes                                                                          | queue lock                                                        |
 
 - **Queue lock**: one ticket file per waiter in `$PERF_AB_HOME/locks/<name>/` (default
   `~/.local/share/suite-perf-ab/locks`), first come first served, the turn decided under a short mkdir gate. A ticket

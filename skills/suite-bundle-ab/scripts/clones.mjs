@@ -24,8 +24,9 @@
  *       Puts back a build dir that a killed run left parked (build does this by itself first).
  *
  * Shares the rig's locks ($PERF_AB_HOME/locks, the suite-skills repo's shared/lock.ts): `clone-<name>`
- * around everything that touches a clone (the rig builds into the same clones), `machine` around the
- * webpack build (no build next to a timed session of any run or another skill's heavy work;
+ * around everything that touches a clone (the rig builds into the same clones), `machine` around a clone's
+ * preparation (clonefile, install, sign-config) and the webpack build (neither next to a timed session of any
+ * run or another skill's heavy work;
  * PERF_AB_SLOT=off skips it). Refuses a rig clone whose build a live suite-perf-ab session is serving.
  */
 import fs from 'node:fs';

@@ -314,8 +314,8 @@ regen_message_system() { # label
   fi
 }
 
-# The machine-wide lock around each checkout-mode build: a production webpack build beside a timed session or another
-# skill's build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold a build just goes on.
+# The machine-wide lock around each checkout-mode install and build: either beside a timed session or another skill's
+# build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold they just go on.
 MACHINE_KEY="ab:$REPO:$$"
 machine_take() { heavy_hold "$MACHINE_KEY" "bundle A/B $1 in $REPO"; }
 machine_free() {
@@ -379,7 +379,8 @@ restore() {
     fi
   fi
   # The restored tree gets its own install too, so other sessions sharing node_modules find it
-  # matching the checkout they see.
+  # matching the checkout they see. Not under the machine lock: putting the user's checkout back must not
+  # wait behind another session's run (a run that stopped mid-install still holds it here).
   if [ "$INSTALL" = 1 ] && [ -n "$INSTALLED_FOR" ] && [ "$INSTALLED_FOR" != "$START_KEY" ]; then
     if yarn_install restore; then INSTALLED_FOR="$START_KEY"
     else say "[restore] node_modules does not match the restored checkout — run yarn install --immutable"; fi
@@ -467,15 +468,23 @@ done
   # Install for every tree this run switches to, so each side builds with its own lockfile's
   # dependency tree (the same sha built twice, e.g. the compiler control, needs no second install).
   key="$sha"; [ "$mode" = worktree ] && key=worktree
-  if [ "$INSTALL" = 1 ] && [ "$INSTALLED_FOR" != "$key" ]; then
-    # Recorded before the attempt: a failed install may have relinked node_modules already, and
-    # the restore then has to install for the starting tree.
-    INSTALLED_FOR="$key"
-    yarn_install "$label" || exit 1
-  fi
-  if [ "$REGEN_FOR" != "$key" ]; then
-    REGEN_FOR="$key"
-    regen_message_system "$label" || exit 1
+  need_install=0; [ "$INSTALL" = 1 ] && [ "$INSTALLED_FOR" != "$key" ] && need_install=1
+  need_regen=0; [ "$REGEN_FOR" != "$key" ] && need_regen=1
+  if [ "$need_install" = 1 ] || [ "$need_regen" = 1 ]; then
+    # The install and the message-system build hold the machine like the builds do: a cold or online install uses
+    # minutes of CPU and disk, which another session's timed run would measure.
+    machine_take "$label/install"
+    if [ "$need_install" = 1 ]; then
+      # Recorded before the attempt: a failed install may have relinked node_modules already, and
+      # the restore then has to install for the starting tree.
+      INSTALLED_FOR="$key"
+      yarn_install "$label" || exit 1
+    fi
+    if [ "$need_regen" = 1 ]; then
+      REGEN_FOR="$key"
+      regen_message_system "$label" || exit 1
+    fi
+    machine_free
   fi
   for p in $PLATFORMS; do build "$label" "$p" "$sha" "$mode" "$variant" || exit 1; done
   if [ "$LOAD" = 1 ] && [ "$variant" = as-configured ]; then

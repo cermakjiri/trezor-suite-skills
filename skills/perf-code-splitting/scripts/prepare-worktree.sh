@@ -3,7 +3,9 @@
 # Usage (from inside the worktree): prepare-worktree.sh <issue> <label>
 # Switches to branch perf/<label>-<issue> (created from origin/develop, or reused), clonefiles node_modules,
 # the yarn cache and the gitignored build inputs from the main checkout where missing, relinks, and builds
-# the message-system config. Prints `BRANCH=<name>` and `BASE=<sha>` on success.
+# the message-system config. Prints `BRANCH=<name>` and `BASE=<sha>` on success. Not under the machine-wide heavy-work
+# lock, on purpose: a session's setup (mostly copy-on-write seeding and an offline install) must not wait behind another
+# session's long build, A/B run or recording.
 # Bash allowed_domains: github.com, registry.npmjs.org, registry.yarnpkg.com.
 set -euo pipefail
 # shellcheck source=../../../shared/lib.sh

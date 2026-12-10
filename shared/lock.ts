@@ -22,7 +22,9 @@
  *
  * The resources, in the order a holder of several takes them:
  *   clone-<name>, tree-<hash>  one build or revision switch per clone or checkout (queue)
- *   machine    one heavy job at a time: production builds, installs, timed sessions, load boots, recordings. The
+ *   machine    one heavy job at a time: production builds, the installs of the measuring pipelines (suite-perf-ab
+ *              build.mjs, suite-bundle-ab's clones and checkout mode), timed sessions, load boots, recordings (a
+ *              worktree's setup, perf-code-splitting's prepare-worktree.sh, installs without it). The
  *              lease /private/tmp/claude/perf-heavy.lock (PERF_HEAVY_LOCK) is the authority, the `machine` queue its
  *              waiting room; acquire('machine') holds both.
  *   emulator   the trezor-user-env emulator, its bridge and the regtest chains beside it: every wipe, re-seed, chain

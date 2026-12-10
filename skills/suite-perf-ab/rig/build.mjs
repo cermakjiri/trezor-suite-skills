@@ -35,8 +35,8 @@
  * Node, with a warning; --node=<binary> overrides).
  *
  * Parallel runs: one build per clone at a time (another run that needs the same commit waits, then
- * finds it built), and every yarn step after the install holds the machine slot (rig/locks.mjs), so no
- * build runs next to another run's page session. --rebuild refuses a clone that a live session or
+ * finds it built), and every yarn step, the install included, holds the machine slot (rig/locks.mjs), so
+ * no install or build runs next to another run's page session. --rebuild refuses a clone that a live session or
  * exploration is serving. --slot=off skips the slot.
  *
  * Writes sha, buildSha, profile, clone, web, desktop, fingerprint and guide into run.json's sides —
@@ -552,46 +552,56 @@ const buildSide = async (job, later) => {
             `   node ${node.version} (${node.bin})${node.exact ? '' : ` — .nvmrc wants ${node.want}, not installed (nvm install ${node.want}); both sides use this one`}`,
         );
         log(`   profile ${PROFILE}: ${PROFILES[PROFILE].about}`);
-        await step('yarn install', async () => {
-            // Offline, seeded with the packages other clones fetched (a target branch newer than the checkout's cache);
-            // the network only on YN0080 (fetch blocked) or --network-install. yarn berry ignores HTTP(S)_PROXY (an
-            // agent sandbox's egress proxy): shared/worktree.ts hands it over explicitly, with 8 downloads at a time
-            // instead of 50 (a proxy aborts the burst: "The server aborted pending request"). The mirror stays on,
-            // moved from ~/.yarn (not writable from the sandbox) to $PERF_AB_HOME/yarn-global: with the mirror off yarn
-            // names cache files by cache key (`<pkg>-10.zip`) instead of checksum, finds none of the checkout's zips
-            // and fetches all ~3,600 again
-            const t0 = Date.now();
-            const inst = await yarnInstall({
-                repo: clone,
-                node: node.bin,
-                baseEnv: buildEnv(),
-                offlineFirst: !args.networkInstall,
-                fallback: 'yn0080',
-                attempts: 1,
-                online: {
-                    YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(home(), 'yarn-global'),
-                    YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
-                    ...proxyEnv(),
-                },
-                seedFrom: [SHARED_CACHE],
-                keepFetchedIn: SHARED_CACHE,
-                logFile: network => path.join(logs, network ? 'install-network.log' : 'install.log'),
-                log: line => log(`   ${line}`),
+        // the install holds the machine slot like the build steps after it: a cold or online one uses minutes of
+        // CPU and disk, which another run's timed session would measure
+        const installSlot = SLOT
+            ? await waitFor('machine', { label: `build ${key} · yarn install` }, `[${key}] yarn install`)
+            : null;
+        try {
+            await step('yarn install', async () => {
+                // Offline, seeded with the packages other clones fetched (a target branch newer than the checkout's cache);
+                // the network only on YN0080 (fetch blocked) or --network-install. yarn berry ignores HTTP(S)_PROXY (an
+                // agent sandbox's egress proxy): shared/worktree.ts hands it over explicitly, with 8 downloads at a time
+                // instead of 50 (a proxy aborts the burst: "The server aborted pending request"). The mirror stays on,
+                // moved from ~/.yarn (not writable from the sandbox) to $PERF_AB_HOME/yarn-global: with the mirror off yarn
+                // names cache files by cache key (`<pkg>-10.zip`) instead of checksum, finds none of the checkout's zips
+                // and fetches all ~3,600 again
+                const t0 = Date.now();
+                const inst = await yarnInstall({
+                    repo: clone,
+                    node: node.bin,
+                    baseEnv: buildEnv(),
+                    offlineFirst: !args.networkInstall,
+                    fallback: 'yn0080',
+                    attempts: 1,
+                    online: {
+                        YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(home(), 'yarn-global'),
+                        YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
+                        ...proxyEnv(),
+                    },
+                    seedFrom: [SHARED_CACHE],
+                    keepFetchedIn: SHARED_CACHE,
+                    logFile: network => path.join(logs, network ? 'install-network.log' : 'install.log'),
+                    log: line => log(`   ${line}`),
+                });
+                if (inst.seeded)
+                    log(`   ${inst.seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier builds)`);
+                if (!inst.ok)
+                    throw new Error(
+                        `yarn install failed (see ${inst.logFile})${inst.online ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`,
+                    );
+                if (inst.kept)
+                    log(`   kept ${inst.kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
+                state.install = {
+                    s: Math.round((Date.now() - t0) / 100) / 10,
+                    network: inst.online,
+                    seeded: inst.seeded,
+                    at: new Date().toISOString(),
+                };
             });
-            if (inst.seeded)
-                log(`   ${inst.seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier builds)`);
-            if (!inst.ok)
-                throw new Error(
-                    `yarn install failed (see ${inst.logFile})${inst.online ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`,
-                );
-            if (inst.kept) log(`   kept ${inst.kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
-            state.install = {
-                s: Math.round((Date.now() - t0) / 100) / 10,
-                network: inst.online,
-                seeded: inst.seeded,
-                at: new Date().toISOString(),
-            };
-        });
+        } finally {
+            installSlot?.release();
+        }
         // a yarn step holds the machine slot: no build runs next to another run's page session
         const yarnRun = async ([stepName, argv, env, wsDir]) => {
             if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), argv.at(-1))) {
