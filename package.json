@@ -1,0 +1,22 @@
+{
+  "name": "suite-skills",
+  "private": true,
+  "description": "Agent skills for Trezor Suite work and the scripts they share. Dev tooling only: the skills run on Node built-ins.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "format": "oxfmt",
+    "format:check": "oxfmt --check"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "shellcheck": "4.1.0",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@11.5.0"
+}
