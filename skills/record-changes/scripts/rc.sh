@@ -409,12 +409,16 @@ case "$CMD" in
     CHAIN="${RC_CHAIN:-}"
     export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="$VARIANT" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh"
 
+    # This WORK's emulator lease and CDP port 9222 (which the drivers hold while its app is up) go by its own keys.
+    export TENV_EMULATOR_KEY="rc:$WORK" CDP_PORT_KEY="rc:$WORK"
     step "quit this WORK's apps"
     quit_apps
     # Before anything touches the build folder, the emulator or a chain: the machine-wide heavy-work lock under the key
     # the driver takes it with (it re-enters it), then, with a device or a chain, the emulator (the lock order every
     # skill follows). Another session's build, check or timed run, and another session's device, wait for this run.
-    export TENV_EMULATOR_KEY="rc:$WORK"
+    # First, another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
+    step "CDP port 9222"
+    cdp_wait_free "$CDP_PORT_KEY"
     NEED_EMULATOR=0
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
     case "$TARGET" in web) hold_machine_and_emulator "web:$OUT" "$NEED_EMULATOR" ;; *) hold_machine_and_emulator "e2e:$OUT" "$NEED_EMULATOR" ;; esac
@@ -544,10 +548,11 @@ case "$CMD" in
 
   quit)
     need_work "${1:-}"
-    # the drivers free this WORK's emulator lease with the machine
-    export TENV_EMULATOR_KEY="rc:$WORK"
+    # the drivers free this WORK's emulator lease and CDP port with the machine
+    export TENV_EMULATOR_KEY="rc:$WORK" CDP_PORT_KEY="rc:$WORK"
     quit_apps
     emulator_release "rc:$WORK" >/dev/null
+    cdp_release "rc:$WORK" >/dev/null
     ;;
 
   *)

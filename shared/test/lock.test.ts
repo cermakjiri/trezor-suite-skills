@@ -21,6 +21,7 @@ interface Box {
     env: NodeJS.ProcessEnv;
     heavy: string;
     emulator: string;
+    cdp: string;
     log: string;
 }
 const boxes: string[] = [];
@@ -32,10 +33,12 @@ const box = (): Box => {
     boxes.push(dir);
     const heavy = path.join(dir, 'locks', 'perf-heavy.lock');
     const emulator = path.join(dir, 'locks', 'tenv-emulator.lock');
+    const cdp = path.join(dir, 'locks', 'cdp-9222.lock');
     const env: NodeJS.ProcessEnv = {
         ...process.env,
         PERF_HEAVY_LOCK: heavy,
         TENV_EMULATOR_LOCK: emulator,
+        CDP_PORT_LOCK: cdp,
         PERF_AB_HOME: path.join(dir, 'home'),
         PERF_HEAVY_STALE_MIN: String(STALE_MIN),
         PERF_HEAVY_POLL_MS: '100',
@@ -43,8 +46,9 @@ const box = (): Box => {
     };
     delete env.PERF_HEAVY_KEY;
     delete env.TENV_EMULATOR_KEY;
+    delete env.CDP_PORT_KEY;
 
-    return { dir, env, heavy, emulator, log: path.join(dir, 'critical.log') };
+    return { dir, env, heavy, emulator, cdp, log: path.join(dir, 'critical.log') };
 };
 const lockCli = (b: Box, ...args: string[]) =>
     spawnSync(process.execPath, [LOCK_TS, ...args], { env: b.env, encoding: 'utf8' });
@@ -482,6 +486,62 @@ describe('lock order and inheritance', () => {
         assert.equal(child.code, 0, child.out);
         assert.match(fs.readFileSync(b.log, 'utf8'), /enter child/);
         assert.equal(lockCli(b, 'holds', 'ab:parent').status, 0, "the parent's hold is left alone");
+    });
+});
+
+describe('CDP port 9222', () => {
+    test('launchers take turns on the port: the second waits for the first app to quit instead of failing', async () => {
+        const b = box();
+        const launcher = write(
+            path.join(b.dir, 'launcher.sh'),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+LOG="$1"; ID="$2"; WT="/wt/$ID"
+cdp_wait_free "cdp:$WT"
+heavy_acquire "web:$ID" "web check $ID" >/dev/null
+trap 'heavy_release "web:$ID" >/dev/null; cdp_release "cdp:$WT" >/dev/null' EXIT
+cdp_acquire "cdp:$WT" "web check $ID" >/dev/null
+echo "enter $ID" >> "$LOG"; sleep 0.4; echo "exit $ID" >> "$LOG"
+`,
+        );
+        const results = await Promise.all([
+            finished(run('bash', [launcher, b.log, 'a'], b.env)),
+            finished(run('bash', [launcher, b.log, 'b'], b.env)),
+            finished(run(process.execPath, [tsWorker(b), b.log, 'explore', '300', 'cdp'], b.env)),
+        ]);
+        for (const r of results) assert.equal(r.code, 0, r.out);
+        assertExclusive(b.log, ['a', 'b', 'explore']);
+        assert.equal(lockCli(b, 'owner', '--lock', 'cdp').stdout.trim(), 'nobody', 'freed as each launcher exited');
+    });
+
+    test('wait-free returns once the port is free and takes nothing', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'cdp:/wt/a', 'app a', '--lock', 'cdp').status, 0);
+        const waiter = run(process.execPath, [LOCK_TS, 'wait-free', 'cdp:/wt/b', '--lock', 'cdp'], b.env);
+        let done = false;
+        const r = finished(waiter).then(x => ((done = true), x));
+        await sleep(600);
+        assert.equal(done, false, 'still waiting while app a has the port');
+        assert.equal(lockCli(b, 'wait-free', 'cdp:/wt/a', '--lock', 'cdp').status, 0, "its own key's hold is free");
+        lockCli(b, 'release', 'cdp:/wt/a', '--lock', 'cdp');
+        assert.equal((await r).code, 0);
+        assert.equal(lockCli(b, 'owner', '--lock', 'cdp').stdout.trim(), 'nobody');
+    });
+
+    test("waiting for the emulator while this worktree's app holds the port is refused (exit 5)", () => {
+        const b = box();
+        const wt = '/some/worktree';
+        assert.equal(lockCli(b, 'acquire', `cdp:${wt}`, 'web check', '--lock', 'cdp', '--wt', wt).status, 0);
+        assert.equal(
+            lockCli(b, 'acquire', `tenv:${wt}`, 'device', '--lock', 'emulator', '--wt', wt).status,
+            0,
+            'no wait while the emulator is free: no refusal',
+        );
+        lockCli(b, 'release', `tenv:${wt}`, '--lock', 'emulator');
+        assert.equal(lockCli(b, 'acquire', 'rc:/work', 'recording', '--lock', 'emulator').status, 0);
+        const r = lockCli(b, 'acquire', `tenv:${wt}`, 'device', '--lock', 'emulator', '--wt', wt);
+        assert.equal(r.status, 5, r.stdout + r.stderr);
+        assert.match(r.stderr, /cannot wait for "emulator" while holding "cdp/);
     });
 });
 

@@ -316,8 +316,9 @@ worktree holds the emulator stops at once (exit 5) instead of risking two sessio
 4. `web-e2e.sh serve <OUTW>` with `run_in_background: true`: serves the build on `http://localhost:8000/` with
    the repo's production security headers (vite preview) and opens a fresh Chrome on `about:blank` with CDP on
    :9222 and Sentry hosts unresolvable. Then `web-e2e.sh wait <OUTW>` until `READY` (it prints the Chrome version
-   for the Test results). If :8000 or :9222 already answers (the user's dev server or Chrome), it stops: ask the
-   user.
+   for the Test results). While another session's app or exploration holds :9222 (its lease), `serve` waits for it
+   before taking the heavy-work lock. If :8000 or :9222 answers outside these skills (the user's dev server or
+   Chrome), it stops: ask the user.
 5. `list_pages`, select the `about:blank` page, then `navigate_page` to `http://localhost:8000/` with
    `initScript: "window.Playwright = true"` — that exposes `window.store` and `window.TrezorConnect`, and it
    applies to that one navigation only, so pass it again on every reload. Then the same checks as 8b step 5:

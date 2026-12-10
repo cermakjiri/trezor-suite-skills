@@ -166,12 +166,21 @@ const box = (): Box => {
         TENV_BLOCKBOOK_URL: `http://127.0.0.1:${port}/api/`,
         PERF_HEAVY_LOCK: path.join(dir, 'locks', 'perf-heavy.lock'),
         TENV_EMULATOR_LOCK: path.join(dir, 'locks', 'tenv-emulator.lock'),
+        CDP_PORT_LOCK: path.join(dir, 'locks', 'cdp-9222.lock'),
         PERF_AB_HOME: path.join(dir, 'home'),
         PERF_HEAVY_POLL_MS: '100',
     };
     delete env.TENV_EMULATOR_KEY;
     delete env.PERF_HEAVY_KEY;
-    for (const k of ['TENV_IMAGE', 'TENV_PULL', 'TENV_NAME', 'TENV_REGTEST_NAME', 'PERF_TENV_NAME', 'RC_TENV_NAME']) {
+    for (const k of [
+        'TENV_IMAGE',
+        'TENV_PULL',
+        'TENV_NAME',
+        'TENV_REGTEST_NAME',
+        'PERF_TENV_NAME',
+        'RC_TENV_NAME',
+        'CDP_PORT_KEY',
+    ]) {
         delete env[k];
     }
 

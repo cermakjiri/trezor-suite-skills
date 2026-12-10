@@ -141,8 +141,8 @@ into the report's caveats.
 ## Exploring a build with the MCPs
 
 Prototype the in-page part against a live build before the first timing pass: `open.mjs --run=<id>
---side=B [--target=desktop]` (sandbox off, background) keeps one side open on CDP :9222 (the next
-free port when taken) with the scenario loaded, and the MCPs attach to it (references/mcp.md): the
+--side=B [--target=desktop]` (sandbox off, background) keeps one side open on CDP :9222 (waiting for
+it while another session's app has it) with the scenario loaded, and the MCPs attach to it (references/mcp.md): the
 Playwright MCP for testids and `browser_evaluate` of `window.__A.phases.x(…)`, the
 chrome-devtools-electron MCP for a trace or a heap snapshot. A Suite that answers
 `devtoolstooldiscovery` (references/discovery.md) lists its own tools there
@@ -177,7 +177,7 @@ Several runs (agents, PRs, web and desktop of one PR) can share the machine, and
 from measuring each other: every page session and every heavy build step takes the machine slot,
 one at a time across all runs, first come first served — a session waiting for it shows stage
 `queued` with who holds it. A clone is built by one run at a time and never rebuilt while a session
-serves it; the emulator is held by whoever uses it; `open.mjs` takes the next free CDP port. So
+serves it; the emulator is held by whoever uses it; CDP port 9222 by whichever app or exploration is up. So
 starting a second run's build or plan is safe; it interleaves and takes longer. Tell the user when
 another run holds the machine (`preflight.mjs` and `status.mjs` say so). Runs on one base share its
 clone: `cleanup.mjs` keeps a clone another run pins (references/builds.md). Start each run in a

@@ -18,8 +18,8 @@ node <skill>/rig/open.mjs --run=<id> --side=B [--target=desktop] [--minutes=90] 
 ```
 
 It launches the side exactly like a timing session (same build, seed, mocks, route), with CDP on
-`127.0.0.1:9222` (or the next free port when another exploration holds it — the MCPs as configured
-attach to 9222 only), prints `READY`, writes `<run>/open-<side>.json` (pid, port, URL) and stays up
+`127.0.0.1:9222`, which it holds (the `cdp` lease) until it closes: while another session's app or
+exploration has the port it waits, since the MCPs as configured attach to 9222 only. Then it prints `READY`, writes `<run>/open-<side>.json` (pid, port, URL) and stays up
 until killed (`kill -TERM <pid from open-<side>.json>`), the minutes pass, or the window closes. It
 registers as a user of the clone it serves (no other run can rebuild it underneath), holds the
 emulator while open with `device: emulator`, and never takes the machine slot: its CPU is load to
@@ -71,6 +71,8 @@ on web (the init script), `--expose-store` on desktop; an ungated page has no li
   commits and lands unevenly).
 - **Heap**: `take_heapsnapshot` on both sides after the same number of iterations, compare retained
   sizes of the suspect class; `performance.memory` alone is allocation history, not live data.
-- Port 9222 is shared machine-wide: a peer session's browser or a leftover `open.mjs` holds it
-  (`preflight.mjs` checks). `open.mjs` then takes the next free port and says so; `--port=9222`
-  refuses a taken port instead.
+- Port 9222 is shared machine-wide: `open.mjs`, and the other skills' app launchers (`web-e2e.sh
+  serve`, `desktop-e2e.sh run`, record-changes), hold its lease while their app is up, and each waits
+  for the others (`preflight.mjs` and `node <suite-skills>/shared/lock.ts status` say who has it). A
+  browser outside these skills on 9222 makes `open.mjs` stop and say so. `--port=auto` takes the next
+  free port instead of waiting (point the MCP there).

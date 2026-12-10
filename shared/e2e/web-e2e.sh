@@ -11,9 +11,11 @@
 #                                   be long while other sessions test)
 #   web-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when the entry chunk (main) has it. The rest
 #                                   of the web boot set (the `app` chunk group) is checked at runtime.
-#   web-e2e.sh serve <OUT>          re-enters the lock this OUT holds, serves the build on :8000 and launches Chrome with
-#                                   a fresh profile on about:blank; refreshes the lock while Chrome runs, stops the server
-#                                   and frees the lock when Chrome quits (run_in_background)
+#   web-e2e.sh serve <OUT>          re-enters the lock this OUT holds, takes CDP port 9222 (waiting while another
+#                                   session's app or open.mjs exploration has it), serves the build on :8000 and launches
+#                                   Chrome with a fresh profile on about:blank; refreshes the lock while Chrome runs,
+#                                   stops the server and frees the lock and the port when Chrome quits
+#                                   (run_in_background)
 #   web-e2e.sh wait <OUT>           returns once :8000 serves the app and CDP lists the Chrome page; prints the Chrome
 #                                   version for the Test results
 #   web-e2e.sh hide <OUT> <chunk>   failed-load check: hides build/js/<chunk> (an id like 9040 or the file name) and
@@ -29,7 +31,7 @@
 #                                   recorder); stops by itself after [seconds] (default 120)
 #   web-e2e.sh record-stop <OUT>    stops it and saves <OUT>/evidence/<name>.mp4 (evidence.sh)
 #   web-e2e.sh quit <OUT>           stops a recording, restores hidden chunks, closes this run's Chrome and preview
-#                                   server, frees the lock
+#                                   server, frees the lock and the port
 #   web-e2e.sh release <OUT>        frees the lock without serving (a failed or abandoned check after build)
 #   (quit and release also free the emulator lease `tenv.sh device` took for this worktree, as the app's exit does)
 #
@@ -37,7 +39,7 @@
 # (exposes window.store and window.TrezorConnect; pass it again on every reload). Sentry hosts do not resolve in this
 # Chrome, so neither errors nor the CSP reports the production headers request leave the machine.
 # Never curl, mv or kill by hand for these checks: those commands stop the session for an approval, the subcommands
-# here do not. Env: PERF_WEB_CHROME (Chrome binary), PERF_WEB_PORT (default 8000; pass the same value to every
+# here do not. Env: CDP_PORT_KEY (the port's lease key; default cdp:<worktree>), PERF_WEB_CHROME (Chrome binary), PERF_WEB_PORT (default 8000; pass the same value to every
 # subcommand of a run), PERF_WEB_CSP=deployed on `serve` (adds suite.trezor.io's 'unsafe-eval' to script-src, so
 # WebAssembly works as in production), PERF_E2E_WAIT_MIN, heavy-lock.sh's variables.
 set -uo pipefail
@@ -65,6 +67,8 @@ WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { e
 eval "$(shared_node worktree layout --repo "$WT" --app web-app --sh)" || exit 2
 # The emulator lease of this worktree's session (tenv.sh device takes it): refreshed while the app runs, freed with it.
 EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
+# CDP port 9222's lease (heavy-lock.sh): held by the app this script launches for its whole life.
+CDP_KEY="${CDP_PORT_KEY:-cdp:$WT}"
 JS="$APP/build/js"
 
 need_out() {
@@ -165,14 +169,17 @@ case "$CMD" in
     need_out
     [ -x "$CHROME" ] || { echo "FATAL: no Chrome at $CHROME (set PERF_WEB_CHROME)" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] || { echo "FATAL: build first" >&2; exit 2; }
+    # Another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
+    cdp_wait_free "$CDP_KEY"
     heavy_acquire "$KEY" "web check in $WT"
     # Refreshes only a lock directory this run holds: a `touch` would create a FILE at the path once the directory is
     # gone, and that file blocks every session's heavy work.
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null' EXIT INT TERM
-    # Ports held outside this lock are someone else's (often the user's dev server or Chrome): never take them over.
-    if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and is not ours; ask the user to free it" >&2; exit 3; fi
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
+    cdp_acquire "$CDP_KEY" "web check in $WT"
+    # Ports held outside these locks are someone else's (often the user's dev server or Chrome): never take them over.
+    if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and no session of these skills holds it (the user's Chrome?); ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi
     shared_build_node "$WT"
     # BROWSER=none: the preview config sets `open: true`, which would open the user's default browser.
@@ -310,6 +317,7 @@ EOF
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
     heavy_release "$KEY"
     emulator_release "$EMU_KEY" >/dev/null
+    cdp_release "$CDP_KEY" >/dev/null
     web_busy && echo "WARNING: :$WEB_PORT still answers" >&2
     true
     ;;
@@ -318,6 +326,7 @@ EOF
     need_out
     if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
     emulator_release "$EMU_KEY"
+    cdp_release "$CDP_KEY"
     ;;
 
   *)

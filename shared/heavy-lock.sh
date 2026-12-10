@@ -14,11 +14,16 @@
 #                                   heavy_keepalive_stop); never creates anything at the lock path
 #   emulator_acquire / emulator_release / emulator_holds / emulator_owner / emulator_keepalive /
 #   emulator_keepalive_stop         the same for the emulator lease (wipes, re-seeds, chain resets, container removal)
+#   cdp_wait_free <key>             waits, holding nothing, until CDP port 9222 is free (or <key>'s): before the
+#                                   machine lock, so a launcher does not hold the machine while another app has the port
+#   cdp_acquire <key> <label>       CDP port 9222 for an app's whole life, bound to this script's process (taken last,
+#                                   after the machine and the emulator); cdp_release / cdp_holds / cdp_owner
 #   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
 #   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time
 #
 # Env: PERF_HEAVY_LOCK (default /private/tmp/claude/perf-heavy.lock), PERF_HEAVY_STALE_MIN (45), TENV_EMULATOR_LOCK
-# (default /private/tmp/claude/tenv-emulator.lock), PERF_HEAVY_KEY / TENV_EMULATOR_KEY (a parent's key to run inside).
+# (default /private/tmp/claude/tenv-emulator.lock), CDP_PORT_LOCK (default /private/tmp/claude/cdp-9222.lock),
+# PERF_HEAVY_KEY / TENV_EMULATOR_KEY / CDP_PORT_KEY (a parent's key to run inside).
 _lease_acquire() { # lock key label
   shared_node lock acquire "$2" "$3" --lock "$1" --pid "$$" ${WT:+--wt "$WT"} || exit $?
 }
@@ -68,6 +73,14 @@ emulator_keepalive_stop() {
   [ -z "${EMULATOR_KEEPALIVE_PID:-}" ] || kill "$EMULATOR_KEEPALIVE_PID" 2>/dev/null
   EMULATOR_KEEPALIVE_PID=""
 }
+
+cdp_wait_free() { shared_node lock wait-free "$1" --lock cdp || exit $?; }
+cdp_acquire() {
+  shared_node lock acquire "$1" "$2" --lock cdp --mode process --pid "$$" ${WT:+--wt "$WT"} || exit $?
+}
+cdp_release() { shared_node lock release "$1" --lock cdp; }
+cdp_holds() { shared_node lock holds "$1" --lock cdp; }
+cdp_owner() { shared_node lock owner --lock cdp; }
 
 lock_hold() { # queue label
   local out pid

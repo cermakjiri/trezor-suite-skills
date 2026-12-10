@@ -55,6 +55,7 @@ them (a wait out of this order is refused with exit 5 instead of risking a deadl
 | `clone-*`, `tree-<hash>` | one build or revision switch per clone or checkout                  | queue lock                                                        |
 | `machine`                | production builds, installs, timed sessions, load boots, recordings | lease `/private/tmp/claude/perf-heavy.lock` + `machine` queue     |
 | `emulator`               | wipes, seeding, chain resets, sessions relying on the seeded device | lease `/private/tmp/claude/tenv-emulator.lock` + `emulator` queue |
+| `cdp`                    | CDP port 9222 for an app's whole life (the port the MCPs attach to) | lease `/private/tmp/claude/cdp-9222.lock` + `cdp` queue           |
 | `tenv-up`, `cdp-port`, … | short mutexes                                                       | queue lock                                                        |
 
 - **Queue lock**: one ticket file per waiter in `$PERF_AB_HOME/locks/<name>/` (default
@@ -64,7 +65,10 @@ them (a wait out of this order is refused with exit 5 instead of risking a deadl
   `mode=process` is broken as soon as its process is gone, `mode=lease` (a bash hold spanning several commands) after
   `PERF_HEAVY_STALE_MIN` (45) minutes without a refresh. Refreshing only touches a directory this key holds, so nothing
   is ever created at the path; a non-directory found there is reported (exit 4), never removed.
-- A child runs inside its parent's hold when `PERF_HEAVY_KEY` / `TENV_EMULATOR_KEY` name the holding key.
+- A child runs inside its parent's hold when `PERF_HEAVY_KEY` / `TENV_EMULATOR_KEY` / `CDP_PORT_KEY` name the holding
+  key.
+- App launchers (`web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run`) wait for `cdp` before they take `machine`
+  (holding nothing), then take it last, so a launcher never holds the machine while another app has the port.
 - The lease path and format are those of the pre-monorepo bash lock, and a bash hold also writes a ticket in the
   queue, so copies of the old scripts still running elsewhere and this code exclude each other.
 
@@ -97,8 +101,9 @@ branch in a separate `git worktree`, run `pnpm check` there, and merge into this
 ## Adding a skill
 
 1. Create `skills/<name>/SKILL.md` (front matter `name` and `description`) and its scripts.
-2. Reach shared code as above; take `machine` for heavy work and `emulator` before touching the device, in that order
-   (`heavy_acquire` / `emulator_acquire` in bash, `acquire('machine')` in Node).
+2. Reach shared code as above; take `machine` for heavy work, `emulator` before touching the device and `cdp` for an
+   app on port 9222, in that order (`heavy_acquire` / `emulator_acquire` / `cdp_acquire` in bash, `acquire('machine')`
+   in Node).
 3. Link it: `ln -sfn "$repo/skills/<name>" ~/.claude/skills/<name>` and the same under `~/.copilot/skills`.
 4. Run `pnpm check`.
 

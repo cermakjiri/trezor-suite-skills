@@ -54,7 +54,8 @@ desktop app lost that race in every emulator session (no `--offline-mode`).
   **relaunches** (up to 3×) and records `env.desktopLaunches`. It never reloads: a renderer reload
   re-runs main's per-renderer IPC registration and can leave the app without a store for good
   (the "Attempted to register a second handler" race the QA harness hit on 6 of 14 reloads).
-- Exploration sessions (`open.mjs`, a fixed `--remote-debugging-port`, 9222 or the next free one):
+- Exploration sessions (`open.mjs`, a fixed `--remote-debugging-port`: 9222, or the next free one with
+  `--port=auto`):
   the window wins every time. The probes are injected after boot instead (`probesLate`) — everything works except React
   commit counts. Fine for MCP work, which is never timing-grade anyway.
 

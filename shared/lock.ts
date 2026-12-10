@@ -28,15 +28,24 @@
  *   emulator   the trezor-user-env emulator, its bridge and the regtest chains beside it: every wipe, re-seed, chain
  *              reset or container removal, and every session relying on the seeded state. The lease
  *              /private/tmp/claude/tenv-emulator.lock (TENV_EMULATOR_LOCK) with the `emulator` queue as waiting room.
+ *   cdp        CDP port 9222, the one the MCPs (chrome-devtools-electron, playwright) and record-changes attach to:
+ *              held for an app's whole life by the app it launches (web-e2e.sh serve, desktop-e2e.sh run, open.mjs),
+ *              so a second launcher waits instead of failing or leaving its agent's MCP on another session's app. The
+ *              lease /private/tmp/claude/cdp-9222.lock (CDP_PORT_LOCK), bound to the launcher's process, with the
+ *              `cdp` queue as waiting room. Taken last, after the device is up (the desktop app starts its own bridge
+ *              when tenv's is not answering yet); wait-free lets a launcher wait for it before taking the machine.
  *   others     (tenv-up, cdp-port, …) short mutexes that never wait for anything while held
  * A wait out of that order is refused (LockOrderError) instead of risking two sessions waiting for each other.
- * A child process runs inside its parent's lease when PERF_HEAVY_KEY / TENV_EMULATOR_KEY names the holding key.
+ * A child process runs inside its parent's lease when PERF_HEAVY_KEY / TENV_EMULATOR_KEY / CDP_PORT_KEY names the
+ * holding key.
  *
  * Clone users: a session or exploration that serves a clone's build registers in <clone>/.perf-ab-users/<pid>.json;
  * build.mjs --rebuild refuses while a live one is there.
  *
  * CLI (the bash scripts reach it through shared/heavy-lock.sh):
- *   node lock.ts acquire <key> <label> [--lock machine|emulator] [--mode lease|process] [--pid N] [--wt DIR] [--no-wait]
+ *   node lock.ts acquire <key> <label> [--lock machine|emulator|cdp] [--mode lease|process] [--pid N] [--wt DIR]
+ *                        [--no-wait]
+ *   node lock.ts wait-free <key> [--lock …]   returns once the lease is free (or <key>'s), taking nothing
  *   node lock.ts release <key> [--lock …]      node lock.ts holds <key> [--lock …]      node lock.ts owner [--lock …]
  *   node lock.ts keepalive <key> --parent <pid> [--lock …]
  *   node lock.ts hold <queue name> --parent <pid> [--label TEXT]   holds a queue lock until <pid> exits; prints HELD
@@ -120,12 +129,13 @@ export class LockBusyError extends Error {
 }
 
 // ------------------------------------------------------------------ lock order
-export type Bridged = 'machine' | 'emulator';
-const isBridged = (name: string): name is Bridged => name === 'machine' || name === 'emulator';
+export type Bridged = 'machine' | 'emulator' | 'cdp';
+const isBridged = (name: string): name is Bridged => name === 'machine' || name === 'emulator' || name === 'cdp';
 const rankOf = (name: string): number | null => {
     if (name.startsWith('clone-') || name.startsWith('tree-')) return 0;
     if (name === 'machine') return 1;
     if (name === 'emulator') return 2;
+    if (name === 'cdp') return 3;
 
     return null;
 };
@@ -149,7 +159,7 @@ export const outOfOrder = (name: string): string | null => {
 };
 const orderText = (want: string, holding: string): string =>
     `cannot wait for "${want}" while holding "${holding}": a session holding "${want}" may be waiting for ` +
-    `"${holding}". Take the locks in the order clone/tree → machine → emulator, or release "${holding}" first`;
+    `"${holding}". Take the locks in the order clone/tree → machine → emulator → cdp, or release "${holding}" first`;
 
 // ------------------------------------------------------------------ queue locks
 const HEARTBEAT_MS = 20000;
@@ -449,6 +459,8 @@ export interface LeaseSpec {
     what: string;
     /** how [lock] lines name it ("" for the heavy-work lock, whose lines other scripts grep as they were) */
     tag: string;
+    /** the key a worktree's own scripts hold it under when no parent passes one down (tenv.sh device, the drivers) */
+    worktreeKey?: (wt: string) => string;
 }
 export const LEASES: Record<Bridged, LeaseSpec> = {
     machine: {
@@ -464,6 +476,15 @@ export const LEASES: Record<Bridged, LeaseSpec> = {
         envKey: 'TENV_EMULATOR_KEY',
         what: 'the emulator',
         tag: 'the emulator: ',
+        worktreeKey: wt => `tenv:${wt}`,
+    },
+    cdp: {
+        name: 'cdp',
+        path: () => process.env.CDP_PORT_LOCK || '/private/tmp/claude/cdp-9222.lock',
+        envKey: 'CDP_PORT_KEY',
+        what: 'CDP port 9222',
+        tag: 'CDP :9222: ',
+        worktreeKey: wt => `cdp:${wt}`,
     },
 };
 export const staleMs = (): number => Number(process.env.PERF_HEAVY_STALE_MIN || 45) * 60000;
@@ -942,23 +963,48 @@ export const cloneUsers = (clone: string | null | undefined): Ticket[] => {
 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: node lock.ts <command> … (see the header of shared/lock.ts)
-  acquire <key> <label> [--lock machine|emulator] [--mode lease|process] [--pid N] [--wt DIR] [--no-wait]
+  acquire <key> <label> [--lock machine|emulator|cdp] [--mode lease|process] [--pid N] [--wt DIR] [--no-wait]
+  wait-free <key> [--lock …]
   release <key> [--lock …]   holds <key> [--lock …]   owner [--lock …]
   keepalive <key> --parent <pid> [--lock …]
   hold <queue name> --parent <pid> [--label TEXT]
   status [--json]`;
 
 /**
- * This session holds the emulator and wants the machine: a wait would break the order. "This session" is the emulator
- * key it passes down (TENV_EMULATOR_KEY) or the one tenv.sh device takes for its worktree (tenv:<worktree>).
+ * A lease taken after `name` in the lock order that this session holds: waiting for `name` under it would break the
+ * order (the emulator while this worktree's app holds the CDP port, the machine while this session holds the
+ * emulator). "This session" is the key it passes down (TENV_EMULATOR_KEY, CDP_PORT_KEY) or the one its worktree's
+ * scripts take (tenv:<worktree>, cdp:<worktree>).
  */
 const sameTreeAbove = (name: Bridged, wt: string | undefined): string | null => {
-    if (name !== 'machine') return null;
-    const s = inspectLease(LEASES.emulator.path());
-    if (s.state !== 'held' || !s.owner) return null;
-    const mine = [process.env[LEASES.emulator.envKey], wt ? `tenv:${wt}` : undefined].filter(Boolean);
+    const r = rankOf(name) ?? 0;
+    for (const spec of Object.values(LEASES)) {
+        if ((rankOf(spec.name) ?? 0) <= r) continue;
+        const s = inspectLease(spec.path());
+        if (s.state !== 'held' || !s.owner) continue;
+        const mine = [process.env[spec.envKey], wt && spec.worktreeKey ? spec.worktreeKey(wt) : undefined];
+        if (mine.includes(s.owner.key)) return spec.name;
+    }
 
-    return mine.includes(s.owner.key) ? 'emulator' : null;
+    return null;
+};
+
+/** Wait, taking nothing, until a lease is free, stale or held by `key`: a launcher's wait before the machine lock. */
+export const waitFree = async (spec: LeaseSpec, key: string, log: (line: string) => void): Promise<void> => {
+    const keys = [key, process.env[spec.envKey]].filter(Boolean);
+    const t0 = Date.now();
+    let lastSaid = -1;
+    for (;;) {
+        const s = inspectLease(spec.path());
+        if (s.state === 'blocked') throw new LockBlockedError(blockedText(spec.path(), s, spec));
+        if (s.state !== 'held' || (s.owner && keys.includes(s.owner.key)) || staleReason(s)) return;
+        const bucket = Math.floor((Date.now() - t0) / 120000);
+        if (bucket !== lastSaid) {
+            lastSaid = bucket;
+            log(`[lock] waiting ${Math.round((Date.now() - t0) / 1000)}s for ${spec.what}, held by: ${ownerText(s)}`);
+        }
+        await sleep(leasePollMs());
+    }
 };
 
 export const main = async (argv: string[]): Promise<number> => {
@@ -995,7 +1041,7 @@ export const main = async (argv: string[]): Promise<number> => {
     }
     const lockName = o.lock;
     if (!isBridged(lockName)) {
-        console.error(`--lock is machine or emulator, not ${lockName}`);
+        console.error(`--lock is machine, emulator or cdp, not ${lockName}`);
 
         return 2;
     }
@@ -1023,6 +1069,11 @@ export const main = async (argv: string[]): Promise<number> => {
 
                 return 0;
             }
+            case 'wait-free':
+                if (!arg1) break;
+                await waitFree(spec, arg1, log);
+
+                return 0;
             case 'release':
                 if (!arg1) break;
                 dropHolderTickets(lockName, arg1);

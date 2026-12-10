@@ -38,8 +38,10 @@ checks them).
 - **`WORK` lives under `/private/tmp/claude/<task>/`**, not in the session scratchpad: the
   scratchpad is wiped when the session restarts, and the kept builds are what make a re-record cheap.
 - **One app at a time on the machine.** CDP port 9222 and the heavy-work lock are shared with other
-  sessions. If `run` reports a port taken, use another web port (`PERF_WEB_PORT=8003` on every command
-  of the run) or wait; do not kill someone else's app.
+  sessions: `run` waits for another session's app or suite-perf-ab exploration on 9222 (its lease) before
+  it takes the machine, and holds the port until `rc.sh quit`. If `run` reports a port taken outside these
+  skills, or :8000 taken, use another web port (`PERF_WEB_PORT=8003` on every command of the run) or ask the
+  user; do not kill someone else's app.
 - **The emulator: reuse it or start one, without asking.** `run` reuses whatever emulator container
   is up (this rig's, `tenv.sh`'s, another session's) and starts its own when none is. There is only
   ever one, since Suite always talks to the bridge on 21328. With a device or a chain, `run` holds the

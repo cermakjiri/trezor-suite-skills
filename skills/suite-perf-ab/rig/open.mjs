@@ -1,7 +1,6 @@
 /**
  * Exploration session: one side of a run, seeded exactly as a timing session would be, left open
- * with CDP on 127.0.0.1:9222 (the first free port from 9222 on, when another session holds it) so
- * the MCPs can attach:
+ * with CDP on 127.0.0.1:9222 so the MCPs can attach:
  *
  *   playwright MCP               (`playwright mcp --cdp-endpoint=http://127.0.0.1:9222`)
  *       browser_snapshot for testids/roles, browser_evaluate / browser_run_code_unsafe to prototype
@@ -18,18 +17,21 @@
  * MCP-attached page: the DevTools MCP enables the V8 debugger, which makes array spreads ~20x
  * slower. Timings come from plan.mjs/run.mjs only. Only one MCP should drive the page at a time.
  *
- * Parallel runs: the port is the first free one from 9222 unless --port names one (the MCPs as
- * configured attach to 9222 only: another port means pointing the MCP there); the session's pid,
- * port and URL go to <run>/open-<side>.json; the web profile is per run and side. It registers as a
- * user of the clone it serves and, with device=emulator, holds the emulator until it closes — it
- * never takes the machine slot, so another run's timing session next to it sees its CPU as load.
+ * Parallel runs: port 9222 is the machine's one attach point (the MCPs as configured attach to it
+ * only), so the session holds its lease (shared/lock.ts `cdp`) until it closes, and waits for it
+ * while another session's app or exploration has it — never on another port its agent's MCP would
+ * not reach. --port=auto takes the first free port from 9222 instead (then point the MCP there),
+ * --port=<n> that port. The session's pid, port and URL go to <run>/open-<side>.json; the web
+ * profile is per run and side. It registers as a user of the clone it serves and, with
+ * device=emulator, holds the emulator until it closes (before the port: the lock order) — it never
+ * takes the machine slot, so another run's timing session next to it sees its CPU as load.
  */
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.mjs';
 import { launch } from './launch.mjs';
-import { acquire, holderText, cloneOf, useClone } from './locks.mjs';
+import { acquire, busyWith, holderText, cloneOf, useClone } from './locks.mjs';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -61,19 +63,43 @@ const busy = port =>
         s.once('error', () => resolve(false));
     });
 
-// the first free port from 9222 (another exploration, a peer session or a Chrome with remote debugging may hold it)
-const freePort = async () => {
-    if (args.port && args.port !== 'auto') {
-        const p = Number(args.port);
-        if (await busy(p))
-            throw new Error(
-                `127.0.0.1:${p} is taken (another open.mjs, a peer session, a Chrome with remote debugging?) — stop it, or leave --port out to take the next free one`,
-            );
+const cdpInfo = () => ({ kind: 'explore', run: RUN_ID, label: `open ${side.key}` });
+/** Port 9222's lease, waited for while another session's app or exploration has it; held until this process exits. */
+const holdCdp = async () => {
+    let next = 0;
+    await acquire('cdp', cdpInfo(), {
+        onWait: w => {
+            if (Date.now() < next) return;
+            next = Date.now() + 30000;
+            log(`waiting for CDP port 9222 · ${holderText(w.holder)} (--port=auto takes the next free port instead)`);
+        },
+    });
+};
+/**
+ * The CDP port: 9222 under its lease (default); with --port=auto 9222 when nobody has it, else the first free one
+ * after it; with --port=<n> that one. Returns the port and a mutex to release once the browser listens on it.
+ */
+const pickPort = async () => {
+    if (args.port === 'auto') {
+        // two explorations started together would both find the same port free: pick it and bind it one at a time
+        const portLock = await acquire('cdp-port', cdpInfo());
+        if (!busyWith('cdp') && !(await busy(9222))) {
+            await holdCdp();
 
-        return p;
+            return { port: 9222, portLock };
+        }
+        for (let p = 9223; p < 9300; p++) if (!(await busy(p))) return { port: p, portLock };
+        portLock.release();
+        throw new Error('no free port in 9223-9299');
     }
-    for (let p = 9222; p < 9300; p++) if (!(await busy(p))) return p;
-    throw new Error('no free port in 9222-9299');
+    const p = args.port ? Number(args.port) : 9222;
+    if (p === 9222) await holdCdp();
+    if (await busy(p))
+        throw new Error(
+            `127.0.0.1:${p} already answers and no session of these skills holds it (a Chrome with remote debugging?) — stop it, or pass --port=auto to take the next free one`,
+        );
+
+    return { port: p, portLock: null };
 };
 
 const main = async () => {
@@ -98,12 +124,10 @@ const main = async () => {
         );
         log('emulator', JSON.stringify(await (await import('./tenv.mjs')).prepare(run.emulator || {})));
     }
-    // two explorations started together would both find 9222 free: pick the port and bind it one at a time
-    const portLock = await acquire('cdp-port', { kind: 'explore', run: RUN_ID, label: `open ${side.key}` });
-    const PORT = await freePort();
+    const { port: PORT, portLock } = await pickPort();
     if (PORT !== 9222)
         log(
-            `port 9222 is taken: CDP on ${PORT} — the MCPs as configured attach to 9222 only (point them at http://127.0.0.1:${PORT}, or stop the other session)`,
+            `CDP on ${PORT}, not 9222 — the MCPs as configured attach to 9222 only (point them at http://127.0.0.1:${PORT})`,
         );
     let L;
     try {
@@ -121,7 +145,7 @@ const main = async () => {
             webBase: run.webBase,
         });
     } finally {
-        portLock.release();
+        portLock?.release();
     }
     const { page } = L;
     const ev = (fn, a) => page.evaluate(fn, a);

@@ -40,7 +40,7 @@ import {
     sideCommit,
     powerState,
 } from './lib.mjs';
-import { bridgedQueue, holderText } from './locks.mjs';
+import { bridgedQueue, busyWith, holderText } from './locks.mjs';
 import { fingerprint, fingerprintText, compilerText } from './fingerprint.mjs';
 import { compareRun, bundlesText, PARTS } from './bundlediff.mjs';
 
@@ -236,7 +236,7 @@ const main = async () => {
         p9222 === null
             ? 'unknown (sandbox)'
             : p9222
-              ? 'in use (another exploration or browser) — open.mjs takes the next free port, which the MCPs as configured do not see'
+              ? `in use (${busyWith('cdp') ?? 'a browser outside these skills'}) — open.mjs waits for it (--port=auto takes the next free port, which the MCPs as configured do not see)`
               : 'free (open.mjs + MCPs)',
     );
     // the machine slot: one page session or build step per machine, across runs (rig/locks.mjs)

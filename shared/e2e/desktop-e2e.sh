@@ -9,9 +9,10 @@
 #                                       empties and builds the production renderer + main into <app>/build and
 #                                       <app>/dist (~2 min, run_in_background: the wait can be long)
 #   desktop-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when an initial chunk has it
-#   desktop-e2e.sh run <OUT>            re-enters the lock this OUT holds, launches Electron with a fresh profile,
-#                                       refreshes the lock while it runs and frees it when Electron quits
-#                                       (run_in_background); PERF_E2E_KEEP_PROFILE=1 keeps <OUT>/userdata from the
+#   desktop-e2e.sh run <OUT>            re-enters the lock this OUT holds, takes CDP port 9222 (waiting while
+#                                       another session's app or open.mjs exploration has it), launches Electron
+#                                       with a fresh profile, refreshes the lock while it runs and frees the lock
+#                                       and the port when Electron quits (run_in_background); PERF_E2E_KEEP_PROFILE=1 keeps <OUT>/userdata from the
 #                                       previous run (upgrade / migration checks across two builds)
 #   desktop-e2e.sh wait <OUT>           returns once the app window is up and CDP lists the Suite page (file://…/build/
 #                                       index.html, or suite://app/index.html since PR #34924); prints the
@@ -28,13 +29,14 @@
 #   desktop-e2e.sh record-stop <OUT>    stops it and saves <OUT>/evidence/<name>.mp4 (Electron 44 has no mp4
 #                                       recorder: frames encoded by frames2mp4.swift, compiled once per OUT)
 #   desktop-e2e.sh quit <OUT>           stops a recording, restores hidden chunks, graceful quit of this run's
-#                                       Electron (matched by its profile dir), frees the lock
+#                                       Electron (matched by its profile dir), frees the lock and the port
 #   desktop-e2e.sh release <OUT>        frees the lock without running Electron (a failed or abandoned check)
 #   (quit and release also free the emulator lease `tenv.sh device` took for this worktree, as the app's exit does)
 #
 # One check at a time on the machine: the lock spans build → run → the hands-on checks → quit, and bundle A/B runs
 # (other skills' builds and checks) take the same lock. Never curl, mv, pgrep or kill by hand for these checks: those commands stop
-# the session for an approval, the subcommands here do not. Env: PERF_E2E_WAIT_MIN, heavy-lock.sh's variables.
+# the session for an approval, the subcommands here do not. Env: CDP_PORT_KEY (the port's lease key; default
+# cdp:<worktree>), PERF_E2E_WAIT_MIN, heavy-lock.sh's variables.
 set -uo pipefail
 
 CMD="${1:-}"
@@ -58,6 +60,8 @@ WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { e
 eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2
 # The emulator lease of this worktree's session (tenv.sh device takes it): refreshed while the app runs, freed with it.
 EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
+# CDP port 9222's lease (heavy-lock.sh): held by the app this script launches for its whole life.
+CDP_KEY="${CDP_PORT_KEY:-cdp:$WT}"
 ELECTRON="$WT/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
 JS="$APP/build/js"
 
@@ -149,16 +153,19 @@ case "$CMD" in
     need_out
     [ -x "$ELECTRON" ] || { echo "FATAL: no Electron binary at $ELECTRON" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] && [ -d "$APP/dist" ] || { echo "FATAL: build first" >&2; exit 2; }
+    # Another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
+    cdp_wait_free "$CDP_KEY"
     heavy_acquire "$KEY" "desktop check in $WT"
     # Keep the lock fresh, however long the check takes; free it when Electron quits. The refresher touches only a
     # lock directory this run holds: a `touch` would create a FILE at the path once the directory is gone, and that
     # file blocks every session's heavy work.
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null' EXIT INT TERM
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
+    cdp_acquire "$CDP_KEY" "desktop check in $WT"
     if port_busy; then
-      # Someone else's Chrome or Electron (often the user's dev app) holds the port outside this lock.
-      echo "FATAL: :$PORT already answers and is not ours; ask the user to free it" >&2
+      # Someone else's Chrome or Electron (often the user's dev app) holds the port outside these locks.
+      echo "FATAL: :$PORT already answers and no session of these skills holds it (the user's dev app?); ask the user to free it" >&2
       exit 3
     fi
     rm -f "$OUT/electron.log"
@@ -258,6 +265,7 @@ case "$CMD" in
       echo "not running"
       heavy_release "$KEY"
       emulator_release "$EMU_KEY" >/dev/null
+      cdp_release "$CDP_KEY" >/dev/null
       exit 0
     fi
     kill -TERM "$pid"
@@ -274,12 +282,14 @@ case "$CMD" in
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
     heavy_release "$KEY"
     emulator_release "$EMU_KEY" >/dev/null
+    cdp_release "$CDP_KEY" >/dev/null
     ;;
 
   release)
     need_out
     if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
     emulator_release "$EMU_KEY"
+    cdp_release "$CDP_KEY"
     ;;
 
   *)

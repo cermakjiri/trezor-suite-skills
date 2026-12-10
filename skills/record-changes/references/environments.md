@@ -171,8 +171,9 @@ page):
   from the cache: `ditto -x -k ~/Library/Caches/electron/<hash>/electron-v<version>-darwin-arm64.zip
   node_modules/electron/dist`, then write `Electron.app/Contents/MacOS/Electron` into
   `node_modules/electron/path.txt`. `rc.sh init` notes when it is missing.
-- If port 9222 answers and is not this run's app, it is usually the user's dev app: ask them to
-  free it.
+- Port 9222 has a lease (`/private/tmp/claude/cdp-9222.lock`) that the app launchers of every suite
+  skill hold while their app is up: `run` waits for another session's app there. If 9222 answers and
+  nobody holds the lease, it is usually the user's dev app: ask them to free it.
 
 ## Recording
 
