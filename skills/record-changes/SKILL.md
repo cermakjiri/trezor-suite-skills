@@ -24,9 +24,10 @@ videos by eye.
 
 Everything runs through one script, `scripts/rc.sh` (run it with no arguments for its commands). It
 builds and keeps both revisions, starts the emulator and the chains, replays a flow under the
-recorder and compares the dumps. Its helpers in `scripts/e2e/` do the building, serving, launching
-and recording: `web-e2e.sh`, `desktop-e2e.sh`, `tenv.sh` and the recorder (`rc.sh init` checks
-them).
+recorder and compares the dumps. Its helpers do the building, serving, launching and recording:
+`web-e2e.sh`, `desktop-e2e.sh`, `tenv.sh` and the recorder, in the suite-skills repo's `shared/e2e/`
+beside the other skills that use them (`scripts/e2e/` keeps wrappers at the old paths; `rc.sh init`
+checks them).
 
 ## Ground rules
 

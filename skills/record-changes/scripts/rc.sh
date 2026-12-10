@@ -43,14 +43,19 @@
 # device), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
 # `electrs` or both, comma separated: a fresh chain before the run; default none =
 # live backends), RC_SECONDS (longest clip, 5–600, default 300), RC_CSP (web, default `deployed`).
-# scripts/e2e/ holds the helpers (web-e2e.sh, desktop-e2e.sh, tenv.sh, the recorder; RC_E2E_SCRIPTS overrides), which
-# build, serve, launch and record.
+# The helpers that build, serve, launch and record (web-e2e.sh, desktop-e2e.sh, tenv.sh, the recorder) are the suite-skills
+# repo's shared/e2e/ (RC_E2E_SCRIPTS overrides; scripts/e2e/ keeps wrappers at their old paths). Several sessions share
+# the machine: a run waits for the machine-wide heavy-work lock (other sessions' builds, checks, timed sessions) and,
+# with a device or a chain, for the emulator; `[lock] waiting … held by:` lines name the holder.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-E2E="${RC_E2E_SCRIPTS:-$HERE/e2e}"
-TENV="${RC_TENV_NAME:-rc-tenv}"
-REGTEST="${RC_REGTEST_NAME:-rc-regtest}"
+# shared/ is found from this file's real path: the skill is reached through ~/.claude/skills and ~/.copilot/skills links.
+# shellcheck source=../../../shared/lib.sh
+source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"
+# shellcheck source=../../../shared/heavy-lock.sh
+source "$SHARED/heavy-lock.sh"
+E2E="${RC_E2E_SCRIPTS:-$SHARED/e2e}"
 ELECTRS="${RC_ELECTRS_NAME:-rc-electrs}"
 CMD="${1:-}"
 [ $# -eq 0 ] || shift
@@ -98,11 +103,11 @@ need_work() {
 need_target() {
   TARGET="${1:-}"
   case "$TARGET" in
-    web) APP="$WT/suite-app/web-app"; [ -d "$APP" ] || APP="$WT/suite/web-app"; DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
-    desktop) APP="$WT/suite-app/desktop-app"; [ -d "$APP" ] || APP="$WT/suite/desktop-app"; DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
+    web) eval "$(shared_node worktree layout --repo "$WT" --app web-app --sh)" || exit 2; DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
+    desktop) eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2; DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
     *) die "the target is web or desktop" ;;
   esac
-  [ -f "$DRIVER" ] || die "missing $DRIVER (scripts/e2e of this skill; RC_E2E_SCRIPTS overrides the folder)"
+  [ -f "$DRIVER" ] || die "missing $DRIVER (shared/e2e of the suite-skills repo; RC_E2E_SCRIPTS overrides the folder)"
   OUT="$WORK/$TARGET"
   STORE="$WORK/builds/$TARGET"
 }
@@ -211,51 +216,17 @@ build_at() {
 }
 
 # ---------------------------------------------------------------- environment (containers)
-ws() { node "$E2E/tenv-ws.mjs" "$@"; }
-running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"; }
-# The container that serves the emulator API: ours, else whichever already publishes 9001 (tenv.sh's, another run's).
-tenv_name() { if running "$TENV"; then echo "$TENV"; else docker ps --filter publish=9001 --format '{{.Names}}' 2>/dev/null | head -1; fi; }
-
-tenv_up() {
-  local image name
-  if ! docker info >/dev/null 2>&1; then
-    echo "Docker is not running; starting Docker Desktop"
-    docker desktop start >/dev/null 2>&1 || open -a Docker
-    for _ in $(seq 1 90); do docker info >/dev/null 2>&1 && break; sleep 2; done
-    docker info >/dev/null 2>&1 || { echo "FATAL: Docker did not come up (is the sandbox off?)" >&2; return 2; }
-  fi
-  name="$(tenv_name)"
-  if [ -z "$name" ]; then
-    image="$(grep -m1 -o -E 'ghcr\.io/trezor/trezor-user-env:[0-9a-f]{40}' "$WT/docker/docker-compose.suite-ci-e2e.yml")" || { echo "FATAL: no trezor-user-env image pin in docker/docker-compose.suite-ci-e2e.yml" >&2; return 2; }
-    docker rm -f "$TENV" >/dev/null 2>&1
-    # macOS has no host networking: publish the emulator ports and, for a regtest chain sharing this network
-    # namespace, blockbook (19121) and the bitcoind RPC (18021). A port cannot be added to a running container.
-    docker run -d --name "$TENV" \
-      -p 21328:21328 -p 9001:9001 -p 9002:9002 -p 9003:9003 -p 6080:6080 -p 19121:19121 -p 18021:18021 \
-      -e SDL_VIDEODRIVER=dummy -e XDG_RUNTIME_DIR=/var/tmp "$image" >/dev/null || return 2
-    name="$TENV"
-  elif [ "$name" != "$TENV" ]; then
-    echo "reusing the container $name, which already publishes the emulator API on 9001"
-  fi
-  # tenv-ws.mjs with no command connects and retries for up to 5 min while the container starts
-  ws >/dev/null 2>&1 || { echo "FATAL: the tenv websocket API on 9001 does not answer" >&2; return 1; }
-  echo "tenv ready ($name)"
-}
-
-regtest_reset() {
-  local name out
-  name="$(tenv_name)"
-  [ -n "$name" ] || { echo "FATAL: no tenv container: rc.sh env up" >&2; return 2; }
-  docker port "$name" 19121 >/dev/null 2>&1 || { echo "FATAL: the container $name serves the emulator but does not publish 19121 (blockbook), and a port cannot be added to it. It is not this rig's: when no other session uses it, remove it (one started by tenv.sh: scripts/e2e/tenv.sh down), then rc.sh env up" >&2; return 2; }
-  docker rm -f "$REGTEST" >/dev/null 2>&1
-  docker run -d --name "$REGTEST" --network "container:$name" ghcr.io/trezor/trezor-user-env-regtest >/dev/null || return 2
-  for _ in $(seq 1 90); do
-    out="$(curl -s -m 4 http://localhost:19121/api/ 2>/dev/null)"
-    case "$out" in *'"inSync":true'*) echo "regtest blockbook in sync: $(printf '%s' "$out" | grep -o '"bestHeight":[0-9]*' | head -1)"; return 0 ;; esac
-    sleep 2
-  done
-  echo "FATAL: regtest blockbook not in sync" >&2
-  return 1
+ws() { shared_node tenv ws "$@"; }
+# The container that serves the emulator API: whichever publishes 9001 (this rig's rc-tenv, tenv.sh's, another run's).
+tenv_name() { shared_node tenv serving 2>/dev/null; }
+# Docker Desktop if needed, then the tenv container with the ports a regtest chain needs (shared/tenv.ts, profile rc).
+tenv_up() { shared_node tenv up --profile rc --repo "$WT"; }
+# A fresh regtest bitcoind + blockbook in the tenv container's network namespace, once blockbook is in sync.
+regtest_reset() { shared_node tenv regtest --profile rc --fresh; }
+# A standalone chain reset holds the emulator lease for the command (inside a run it holds it already).
+emulator_for_command() {
+  shared_node lock acquire "${TENV_EMULATOR_KEY:-rc-env:$$}" "rc.sh env $SUB in $WT" --lock emulator --mode process --pid "$$" ||
+    exit $?
 }
 
 electrs_image() {
@@ -298,7 +269,7 @@ case "$CMD" in
     done
     echo "work dir: $WORK (flows/, out/, logs/, builds/)"
     for f in web-e2e.sh desktop-e2e.sh tenv.sh tenv-ws.mjs; do
-      [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (scripts/e2e of this skill)"
+      [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (shared/e2e of the suite-skills repo)"
     done
     (cd "$WT" && node -e "require.resolve('playwright')" 2>/dev/null) || echo "MISSING: playwright does not resolve from $WT (yarn install)"
     [ -x "${PERF_WEB_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}" ] || echo "MISSING: Google Chrome (web flows)"
@@ -348,8 +319,8 @@ case "$CMD" in
     [ $# -eq 0 ] || shift
     case "$SUB" in
       up) tenv_up || exit $? ;;
-      regtest-reset) regtest_reset || exit $? ;;
-      electrs-reset) electrs_reset || exit $? ;;
+      regtest-reset) emulator_for_command; regtest_reset || exit $? ;;
+      electrs-reset) emulator_for_command; electrs_reset || exit $? ;;
       electrs-fund)
         [[ "${1:-}" =~ ^bcrt1[0-9a-z]+$ && "${2:-}" =~ ^[0-9.]+$ ]] || die "usage: rc.sh env electrs-fund <bcrt1 address> <btc>"
         electrs_cli sendtoaddress "$1" "$2"
@@ -360,8 +331,13 @@ case "$CMD" in
         docker info --format 'docker {{.ServerVersion}}' 2>&1 | tail -1
         docker ps -a --format '{{.Names}} | {{.Image}} | {{.Status}} | {{.Ports}}'
         ;;
-      down) docker rm -f "$ELECTRS" "$REGTEST" "$TENV" 2>/dev/null; echo "removed what this rig started" ;;
-      *) die "rc.sh env up | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down" ;;
+      down)
+        # refused while another session holds the emulator (--force removes them anyway)
+        shared_node tenv down --profile rc ${1:+"$1"} || exit $?
+        docker rm -f "$ELECTRS" >/dev/null 2>&1
+        echo "removed what this rig started"
+        ;;
+      *) die "rc.sh env up | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down [--force]" ;;
     esac
     ;;
 
