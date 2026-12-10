@@ -403,7 +403,7 @@ describe('lock order and inheritance', () => {
         assert.equal(
             spawnSync(
                 process.execPath,
-                [LOCK_TS, 'acquire', 'tenv:wt', 'device', '--lock', 'emulator', '--wt', env.WT],
+                [LOCK_TS, 'acquire', `tenv:${env.WT}`, 'device', '--lock', 'emulator', '--wt', env.WT],
                 { env },
             ).status,
             0,
@@ -417,6 +417,28 @@ describe('lock order and inheritance', () => {
         assert.equal(r.status, 5, r.stdout + r.stderr);
         assert.match(r.stderr, /cannot wait for "machine" while holding "emulator/);
         assert.ok(Date.now() - t0 < 5000, 'refused at once, not after a wait');
+    });
+
+    test("another WORK's emulator hold in the same worktree does not refuse a machine wait", async () => {
+        const b = box();
+        const env = { ...b.env, WT: '/some/worktree', TENV_EMULATOR_KEY: 'rc:/work/b' };
+        assert.equal(
+            spawnSync(
+                process.execPath,
+                [LOCK_TS, 'acquire', 'rc:/work/a', 'other WORK', '--lock', 'emulator', '--wt', env.WT],
+                {
+                    env,
+                },
+            ).status,
+            0,
+        );
+        assert.equal(lockCli(b, 'acquire', 'other', 'another session building').status, 0);
+        const waiter = finished(run(process.execPath, [LOCK_TS, 'acquire', 'web:out', 'build', '--wt', env.WT], env));
+        await sleep(800);
+        lockCli(b, 'release', 'other');
+        const r = await waiter;
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /waiting \d+s for the heavy-work lock/);
     });
 
     test('in-process: machine after emulator is refused while the machine is busy, allowed while it is free', async () => {

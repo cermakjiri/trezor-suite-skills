@@ -881,12 +881,17 @@ const USAGE = `usage: node lock.ts <command> … (see the header of shared/lock.
   hold <queue name> --parent <pid> [--label TEXT]
   status [--json]`;
 
-/** The other lease held for the same worktree that ranks above `name`: a wait for `name` would break the order. */
+/**
+ * This session holds the emulator and wants the machine: a wait would break the order. "This session" is the emulator
+ * key it passes down (TENV_EMULATOR_KEY) or the one tenv.sh device takes for its worktree (tenv:<worktree>).
+ */
 const sameTreeAbove = (name: Bridged, wt: string | undefined): string | null => {
-    if (!wt || name !== 'machine') return null;
+    if (name !== 'machine') return null;
     const s = inspectLease(LEASES.emulator.path());
+    if (s.state !== 'held' || !s.owner) return null;
+    const mine = [process.env[LEASES.emulator.envKey], wt ? `tenv:${wt}` : undefined].filter(Boolean);
 
-    return s.state === 'held' && s.owner?.wt === wt ? 'emulator' : null;
+    return mine.includes(s.owner.key) ? 'emulator' : null;
 };
 
 export const main = async (argv: string[]): Promise<number> => {
@@ -944,7 +949,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     pid: o.pid ? Number(o.pid) : process.ppid,
                     wt: o.wt,
                     wait: !o['no-wait'],
-                    refuse: above ? orderText(lockName, `${above} (held for ${o.wt})`) : null,
+                    refuse: above ? orderText(lockName, `${above} (held by this session)`) : null,
                     waitingRoom: lockName,
                     log,
                 });
