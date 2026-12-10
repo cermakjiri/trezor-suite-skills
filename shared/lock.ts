@@ -677,9 +677,10 @@ export const releaseLease = (p: string, key: string): boolean => {
 };
 /**
  * Break a stale lease, one breaker at a time (a mkdir mutex beside it): the breaker looks again under the mutex,
- * so two waiters that both saw it stale cannot both break it and end up holding it together.
+ * so two waiters that both saw it stale cannot both break it and end up holding it together. Returns whether the
+ * lease was removed; when not (another breaker is at it, or it changed meanwhile) the caller polls again later.
  */
-const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: string) => void): void => {
+const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: string) => void): boolean => {
     const mutex = `${p}.break`;
     try {
         fs.mkdirSync(mutex);
@@ -692,8 +693,9 @@ const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: str
             // gone meanwhile
         }
 
-        return;
+        return false;
     }
+    let broken = false;
     try {
         const now = inspectLease(p);
         const same =
@@ -704,12 +706,15 @@ const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: str
         if (same) {
             log(`[lock] breaking a lock ${reason}: ${ownerText(now)}`);
             removeAside(p);
+            broken = true;
         }
     } catch (e) {
         if (errCode(e) !== 'ENOENT') throw e;
     } finally {
         fs.rmSync(mutex, { recursive: true, force: true });
     }
+
+    return broken;
 };
 
 export interface LeaseAcquireOptions {
@@ -814,7 +819,8 @@ export const acquireLease = async (o: LeaseAcquireOptions): Promise<LeaseResult>
             }
             const reason = staleReason(s);
             if (reason) {
-                breakStale(p, s, reason, log);
+                // without the sleep, a mutex left by a breaker killed mid-way would spin this loop (and `ps`) for 60 s
+                if (!breakStale(p, s, reason, log)) await sleep(leasePollMs());
                 continue;
             }
             if (o.refuse) throw new LockOrderError(`${o.refuse} (${o.spec.what} is held by: ${ownerText(s)})`);

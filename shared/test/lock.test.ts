@@ -398,6 +398,20 @@ heavy_acquire orphan "killed while waiting"
         assert.deepEqual(fs.readdirSync(room), [], 'its place in line is gone too');
     });
 
+    test("a breaker's leftover mutex makes waiters poll, not spin", async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'old', 'abandoned').status, 0);
+        age(b.heavy, STALE_MIN + 1);
+        fs.mkdirSync(`${b.heavy}.break`);
+        const waiter = spawn(process.execPath, [LOCK_TS, 'acquire', 'new', 'waiter'], { env: b.env, stdio: 'ignore' });
+        await sleep(2000);
+        const cpu = spawnSync('ps', ['-o', 'time=', '-p', String(waiter.pid)], { encoding: 'utf8' }).stdout.trim();
+        waiter.kill();
+        const [min = '0', sec = '0'] = cpu.split(':');
+        const seconds = Number(min) * 60 + Number(sec);
+        assert.ok(seconds < 0.8, `the waiter used ${cpu} of CPU in 2 s`);
+    });
+
     test('several waiters breaking one stale lease end up one at a time', async () => {
         const b = box();
         assert.equal(lockCli(b, 'acquire', 'old', 'abandoned').status, 0);
