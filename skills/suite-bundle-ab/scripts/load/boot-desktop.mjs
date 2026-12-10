@@ -213,7 +213,7 @@ const record = {
 const save = () => rig.writeJsonAtomic(OUT, record);
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 
-// the transport the machine offers decides the locks: the emulator first, then the machine (rig order)
+// the transport the machine offers decides whether the emulator is locked too
 const found = await bridgeState();
 const transport = a.transport === 'auto' ? found.state : a.transport;
 if (found.state !== transport && !(transport === 'emulator' && found.state === 'held')) {
@@ -239,17 +239,18 @@ const who = {
     run: `bundle-ab ${path.basename(path.resolve(a.out))}`,
     label: `load desktop ${a.side} ${a.case}`,
 };
+// the order every skill takes them in: the machine first, then the emulator
+const lock = locks.slotOff()
+    ? null
+    : await locks.acquire('machine', who, {
+          onWait: ({ ahead, holder }) => log(`queued: ${ahead} ahead, held by ${locks.holderText(holder)}`),
+      });
 const emulatorLock =
     transport === 'emulator'
         ? await locks.acquire('emulator', who, {
               onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
           })
         : null;
-const lock = locks.slotOff()
-    ? null
-    : await locks.acquire('machine', who, {
-          onWait: ({ ahead, holder }) => log(`queued: ${ahead} ahead, held by ${locks.holderText(holder)}`),
-      });
 try {
     if (transport === 'emulator') {
         record.meta.device = await ensureDevice(templateMeta.emulator);
@@ -302,7 +303,7 @@ try {
     record.complete = true;
     save();
 } finally {
-    if (lock) lock.release();
     if (emulatorLock) emulatorLock.release();
+    if (lock) lock.release();
 }
 process.exit(0);
