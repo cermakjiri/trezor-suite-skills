@@ -86,6 +86,9 @@ browser_version() {
     node -e 'let s="";process.stdin.on("data",d=>(s+=d)).on("end",()=>{try{console.log(JSON.parse(s).Browser)}catch{console.log("unknown")}})'
 }
 
+# shellcheck disable=SC2329 # run by app_locks_take's trap when `run` ends
+run_cleanup() { restore_hidden >/dev/null; }
+
 restore_hidden() {
   local f n=0
   if [ -f "$OUT/hidden.list" ]; then
@@ -158,23 +161,11 @@ case "$CMD" in
     # `wait` trusts this log: the previous run's must be gone before anything here can wait, or another app on
     # :9222 would read as this one.
     rm -f "$OUT/electron.log"
-    # Another session's app or exploration on :9222: waited for only while this run holds nothing. After a build that
-    # kept the heavy-work lock (or inside rc.sh run) a busy port stops the check below instead of holding the lock idle.
-    heavy_holds "$KEY" || cdp_wait_free "$CDP_KEY"
-    heavy_acquire "$KEY" "desktop check in $WT"
-    # Keep the lock fresh, however long the check takes; free it when Electron quits. The refresher touches only a
-    # lock directory this run holds: a `touch` would create a FILE at the path once the directory is gone, and that
-    # file blocks every session's heavy work.
-    heavy_keepalive "$KEY"
-    if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; cdp_release "$CDP_KEY" >/dev/null; emulator_release "$EMU_KEY" >/dev/null; heavy_release "$KEY"' EXIT INT TERM
-    cdp_acquire "$CDP_KEY" "desktop check in $WT" --no-wait || {
-      rc=$?
-      # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
-      [ "$rc" = 1 ] || exit "$rc"
-      echo "FATAL: CDP port 9222 is held by $(cdp_owner); this check holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): run again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
-      exit 3
-    }
+    # The machine, then CDP port 9222, kept fresh however long the check takes and freed when Electron quits
+    # (heavy-lock.sh). Another session's app or exploration on :9222 is waited for only while this run holds nothing;
+    # after a build that kept the heavy-work lock (or inside rc.sh run) a busy port stops the run instead of holding
+    # the lock idle.
+    app_locks_take "$KEY" "desktop check in $WT" "$EMU_KEY" "$CDP_KEY" run_cleanup
     if port_busy; then
       # Someone else's Chrome or Electron (often the user's dev app) holds the port outside these locks.
       echo "FATAL: :$PORT already answers and no session of these skills holds it (the user's dev app?); ask the user to free it" >&2

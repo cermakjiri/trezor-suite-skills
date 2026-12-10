@@ -630,16 +630,14 @@ echo "enter $ID" >> "$LOG"; sleep 0.4; echo "exit $ID" >> "$LOG"
 source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
 WT=/wt/x
 heavy_acquire web:x "build x" >/dev/null
-trap 'heavy_release web:x >/dev/null; cdp_release cdp:/wt/x >/dev/null' EXIT
-heavy_holds web:x || cdp_wait_free cdp:/wt/x
-cdp_acquire cdp:/wt/x "web check x" --no-wait || { echo "FATAL: port busy: $(cdp_owner)"; exit 3; }
+app_locks_take web:x "web check x" tenv:/wt/x cdp:/wt/x
 echo "launched"
 `,
         );
         const t0 = Date.now();
         const r = await finished(run('bash', [launcher], b.env));
         assert.equal(r.code, 3, r.out);
-        assert.match(r.out, /FATAL: port busy: cdp:\/wt\/other exploration/);
+        assert.match(r.out, /FATAL: CDP port 9222 is held by cdp:\/wt\/other exploration/);
         assert.ok(Date.now() - t0 < 8000, 'stopped at once, not after a wait');
         assert.equal(lockCli(b, 'owner').stdout.trim(), 'nobody', 'the machine is free again');
     });

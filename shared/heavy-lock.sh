@@ -20,6 +20,16 @@
 #                                   CDP port 9222 for an app's whole life, bound to this script's process (taken last,
 #                                   after the machine and the emulator); RETURNS non-zero when it cannot (1 busy with
 #                                   --no-wait), so the caller says why; cdp_release / cdp_holds / cdp_owner
+#   app_machine_take <key> <label> <cdp key>
+#                                   an app launcher's machine hold: while it holds nothing yet, it first waits for
+#                                   CDP port 9222 (never holding the machine idle while another app has the port), then
+#                                   takes the machine under <key> and keeps it fresh
+#   app_locks_take <key> <label> <emulator key> <cdp key> [cleanup function]
+#                                   a launcher's whole sequence (web-e2e.sh serve, desktop-e2e.sh run):
+#                                   app_machine_take, keeps the emulator fresh if <emulator key> holds it, sets the
+#                                   EXIT/INT/TERM trap (the cleanup function, then app_locks_release) and takes the port
+#                                   with --no-wait; exits 3 when another session's app has it (the trap frees the rest)
+#   app_locks_release               frees what app_locks_take took, in reverse order: the port, the emulator, the machine
 #   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
 #   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time;
 #                                   passed down to children (TREE_HOLD), which run inside it
@@ -84,6 +94,36 @@ cdp_acquire() {
 cdp_release() { shared_node lock release "$1" --lock cdp; }
 cdp_holds() { shared_node lock holds "$1" --lock cdp; }
 cdp_owner() { shared_node lock owner --lock cdp; }
+
+app_machine_take() { # key label cdp-key
+  heavy_holds "$1" || cdp_wait_free "$3"
+  heavy_acquire "$1" "$2"
+  # Refreshes only a lock directory this key holds: a `touch` would create a FILE at the path once the directory is
+  # gone, and that file blocks every session's heavy work.
+  heavy_keepalive "$1"
+}
+app_locks_take() { # key label emulator-key cdp-key [cleanup function]
+  local rc
+  APPLOCK_KEY="$1" APPLOCK_EMU_KEY="$3" APPLOCK_CDP_KEY="$4" APPLOCK_CLEANUP="${5:-}"
+  app_machine_take "$1" "$2" "$4"
+  if emulator_holds "$3"; then emulator_keepalive "$3"; fi
+  trap app_locks_release EXIT INT TERM
+  cdp_acquire "$4" "$2" --no-wait || {
+    rc=$?
+    # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
+    [ "$rc" = 1 ] || exit "$rc"
+    echo "FATAL: CDP port 9222 is held by $(cdp_owner); this launcher holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): start it again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
+    exit 3
+  }
+}
+app_locks_release() {
+  [ -z "${APPLOCK_CLEANUP:-}" ] || "$APPLOCK_CLEANUP"
+  heavy_keepalive_stop
+  emulator_keepalive_stop
+  cdp_release "${APPLOCK_CDP_KEY:-}" >/dev/null
+  emulator_release "${APPLOCK_EMU_KEY:-}" >/dev/null
+  heavy_release "${APPLOCK_KEY:-}"
+}
 
 lock_hold() { # queue label
   local out pid rc

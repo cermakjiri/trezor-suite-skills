@@ -104,6 +104,9 @@ stop_server() {
   rm -f "$OUT/preview.pid"
 }
 
+# shellcheck disable=SC2329 # run by app_locks_take's trap when `serve` ends
+serve_cleanup() { restore_hidden >/dev/null; stop_server; }
+
 restore_hidden() {
   local f n=0
   if [ -f "$OUT/hidden.list" ]; then
@@ -172,22 +175,10 @@ case "$CMD" in
     [ -f "$APP/build/index.html" ] || { echo "FATAL: build first" >&2; exit 2; }
     # `wait` trusts chrome.pid: a dead one from the previous serve of this OUT must not stand for this one's Chrome.
     pid_alive "$OUT/chrome.pid" || rm -f "$OUT/chrome.pid"
-    # Another session's app or exploration on :9222: waited for only while this run holds nothing. After a build that
-    # kept the heavy-work lock (or inside rc.sh run) a busy port stops the check below instead of holding the lock idle.
-    heavy_holds "$KEY" || cdp_wait_free "$CDP_KEY"
-    heavy_acquire "$KEY" "web check in $WT"
-    # Refreshes only a lock directory this run holds: a `touch` would create a FILE at the path once the directory is
-    # gone, and that file blocks every session's heavy work.
-    heavy_keepalive "$KEY"
-    if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; cdp_release "$CDP_KEY" >/dev/null; emulator_release "$EMU_KEY" >/dev/null; heavy_release "$KEY"' EXIT INT TERM
-    cdp_acquire "$CDP_KEY" "web check in $WT" --no-wait || {
-      rc=$?
-      # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
-      [ "$rc" = 1 ] || exit "$rc"
-      echo "FATAL: CDP port 9222 is held by $(cdp_owner); this check holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): serve again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
-      exit 3
-    }
+    # The machine, then CDP port 9222, freed when Chrome quits (heavy-lock.sh). Another session's app or exploration on
+    # :9222 is waited for only while this run holds nothing; after a build that kept the heavy-work lock (or inside
+    # rc.sh run) a busy port stops the check instead of holding the lock idle.
+    app_locks_take "$KEY" "web check in $WT" "$EMU_KEY" "$CDP_KEY" serve_cleanup
     # Ports held outside these locks are someone else's (often the user's dev server or Chrome): never take them over.
     if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and no session of these skills holds it (the user's Chrome?); ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi

@@ -204,9 +204,10 @@ restore_checkout() {
 RC_HOLD=""
 hold_machine_and_emulator() { # key, then whether the emulator is needed (1/0)
   RC_HOLD="$1"
-  step "machine"
-  heavy_acquire "$RC_HOLD" "record-changes $LABEL ($TARGET) in $WT"
-  heavy_keepalive "$RC_HOLD"
+  # First another session's app or exploration on :9222, waited for before the machine and never while holding it
+  # (the driver takes the port once the device is up), then the machine.
+  step "CDP port 9222, then the machine"
+  app_machine_take "$RC_HOLD" "record-changes $LABEL ($TARGET) in $WT" "$CDP_PORT_KEY"
   if [ "$2" = 1 ]; then
     step "emulator"
     emulator_acquire "$TENV_EMULATOR_KEY" "record-changes $LABEL in $WORK"
@@ -441,9 +442,6 @@ case "$CMD" in
     # Before anything touches the build folder, the emulator or a chain: the machine-wide heavy-work lock under the key
     # the driver takes it with (it re-enters it), then, with a device or a chain, the emulator (the lock order every
     # skill follows). Another session's build, check or timed run, and another session's device, wait for this run.
-    # First, another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
-    step "CDP port 9222"
-    cdp_wait_free "$CDP_PORT_KEY"
     NEED_EMULATOR=0
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
     hold_machine_and_emulator "$APP_KEY" "$NEED_EMULATOR"
