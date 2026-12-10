@@ -41,7 +41,14 @@ before(async () => {
     server = http.createServer((req, res) => {
         // the bridge: one device, whatever the origin
         res.setHeader('content-type', 'application/json');
-        res.end(req.url === '/enumerate' ? '[{"path":"1","session":null}]' : '{}');
+        // and a regtest blockbook in sync
+        res.end(
+            req.url === '/enumerate'
+                ? '[{"path":"1","session":null}]'
+                : req.url === '/api/'
+                  ? '{"blockbook":{"inSync":true,"bestHeight":101}}'
+                  : '{}',
+        );
     });
     server.on('upgrade', (req, socket) => {
         const accept = createHash('sha1')
@@ -96,20 +103,41 @@ after(() => {
     for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
 const STUB_DOCKER = `#!/usr/bin/env bash
-# a stand-in for docker: running containers are files in $STUB_DOCKER_DIR, every call is logged
+# a stand-in for docker: a container is a file in $STUB_DOCKER_DIR (run-<name> running, stopped-<name> stopped)
+# listing the host ports it publishes; every call is logged
 D="$STUB_DOCKER_DIR"
 echo "$*" >> "$D/calls.log"
-names() { for f in "$D"/run-*; do [ -e "$f" ] && basename "$f" | sed 's/^run-//'; done; }
+file() { if [ -e "$D/run-$1" ]; then echo "$D/run-$1"; elif [ -e "$D/stopped-$1" ]; then echo "$D/stopped-$1"; fi; }
 case "$1" in
-  ps) [ "\${2:-}" = -q ] && exit 0; names ;;
-  inspect) name="\${!#}"; if [ -e "$D/run-$name" ]; then echo running; else exit 1; fi ;;
-  rm) shift; [ "$1" = -f ] && shift; for n in "$@"; do rm -f "$D/run-$n"; done ;;
-  run) name=""; while [ $# -gt 0 ]; do [ "$1" = --name ] && name="$2"; shift; done
+  ps) [ "\${2:-}" = -q ] && exit 0
+      pub=""; all=""
+      for a in "$@"; do case "$a" in publish=*) pub="\${a#publish=}" ;; -a) all=1 ;; esac; done
+      for f in "$D"/run-* \${all:+"$D"/stopped-*}; do
+        [ -e "$f" ] || continue
+        n="$(basename "$f" | sed 's/^run-//; s/^stopped-//')"
+        [ -z "$pub" ] || grep -qx "$pub" "$f" || continue
+        case "$*" in *Status*) printf '%s\\tUp 1 minute\\n' "$n" ;; *) echo "$n" ;; esac
+      done ;;
+  inspect) name="\${!#}"; f="$(file "$name")"; [ -n "$f" ] || exit 1
+      case "$*" in
+        *PortBindings*) printf '{'; sep=""
+          while read -r p; do [ -n "$p" ] && printf '%s"%s/tcp":[{"HostIp":"","HostPort":"%s"}]' "$sep" "$p" "$p" && sep=,; done < "$f"
+          echo '}' ;;
+        *) case "$f" in */run-*) echo running ;; *) echo exited ;; esac ;;
+      esac ;;
+  rm) shift; [ "$1" = -f ] && shift; for n in "$@"; do rm -f "$D/run-$n" "$D/stopped-$n"; done ;;
+  start) [ -e "$D/stopped-$2" ] && mv "$D/stopped-$2" "$D/run-$2" ;;
+  run) name=""; ports=""
+       while [ $# -gt 0 ]; do
+         case "$1" in --name) name="$2" ;; -p) ports="$ports \${2%%:*}" ;; esac
+         shift
+       done
        sleep 0.5
-       [ -e "$D/run-$name" ] && { echo "Conflict. The container name is already in use" >&2; exit 125; }
-       touch "$D/run-$name"; echo containerid ;;
-  port) exit 0 ;;
-  images) printf 'ghcr.io/trezor/trezor-user-env:${PIN}\\t2026-01-01\\n' ;;
+       [ -n "$(file "$name")" ] && { echo "Conflict. The container name is already in use" >&2; exit 125; }
+       : > "$D/run-$name"; for p in $ports; do echo "$p" >> "$D/run-$name"; done; echo containerid ;;
+  port) f="$(file "$2")"; [ -n "$f" ] && grep -qx "$3" "$f" ;;
+  pull) exit 0 ;;
+  images) [ -n "\${STUB_NO_IMAGES:-}" ] && exit 0; printf 'ghcr.io/trezor/trezor-user-env:%s\\t2026-01-01\\n' "\${STUB_IMAGE_TAG:-${PIN}}" ;;
   *) exit 0 ;;
 esac
 `;
@@ -118,6 +146,8 @@ interface Box {
     env: NodeJS.ProcessEnv;
     calls: () => string[];
     repo: (name: string) => string;
+    /** a container that is already there: someone else's, or one an earlier run left stopped */
+    container: (name: string, ports: number[], state?: 'running' | 'stopped') => void;
 }
 const box = (): Box => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-tenv-test-'));
@@ -133,6 +163,7 @@ const box = (): Box => {
         STUB_DOCKER_DIR: state,
         TENV_WS_URL: `ws://127.0.0.1:${port}/`,
         TENV_BRIDGE_PORT: String(closedPort),
+        TENV_BLOCKBOOK_URL: `http://127.0.0.1:${port}/api/`,
         PERF_HEAVY_LOCK: path.join(dir, 'locks', 'perf-heavy.lock'),
         TENV_EMULATOR_LOCK: path.join(dir, 'locks', 'tenv-emulator.lock'),
         PERF_AB_HOME: path.join(dir, 'home'),
@@ -140,7 +171,9 @@ const box = (): Box => {
     };
     delete env.TENV_EMULATOR_KEY;
     delete env.PERF_HEAVY_KEY;
-    delete env.TENV_IMAGE;
+    for (const k of ['TENV_IMAGE', 'TENV_PULL', 'TENV_NAME', 'TENV_REGTEST_NAME', 'PERF_TENV_NAME', 'RC_TENV_NAME']) {
+        delete env[k];
+    }
 
     return {
         dir,
@@ -149,6 +182,12 @@ const box = (): Box => {
             const f = path.join(state, 'calls.log');
 
             return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n') : [];
+        },
+        container: (name, ports, st = 'running') => {
+            fs.writeFileSync(
+                path.join(state, `${st === 'running' ? 'run' : 'stopped'}-${name}`),
+                ports.join('\n') + '\n',
+            );
         },
         repo: name => {
             const r = path.join(dir, name);
@@ -174,12 +213,12 @@ const finished = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; c
 
 // ------------------------------------------------------------------ tests
 describe('the tenv container', () => {
-    test('four sessions starting tenv at once start one container', async () => {
+    test('four sessions starting tenv at once, through any skill, start one container with every port', async () => {
         const b = box();
         const repo = b.repo('suite');
         const runs = await Promise.all(
-            [0, 1, 2, 3].map(() =>
-                finished(process.execPath, [TENV_TS, 'up', '--profile', 'e2e', '--repo', repo], { env: b.env }),
+            [['--profile', 'e2e'], ['--profile', 'rc'], ['--profile', 'perf-ab'], []].map(alias =>
+                finished(process.execPath, [TENV_TS, 'up', ...alias, '--repo', repo], { env: b.env }),
             ),
         );
         for (const r of runs) assert.equal(r.code, 0, r.out);
@@ -187,9 +226,82 @@ describe('the tenv container', () => {
         assert.equal(started.length, 1, b.calls().join('\n'));
         assert.match(
             started[0] ?? '',
-            /--name trezor-user-env-perf -p 21328:21328 -p 9001:9001 -p 9002:9002 -p 9003:9003 -p 6080:6080/,
+            new RegExp(
+                '--name suite-tenv -p 21328:21328 -p 9001:9001 -p 9002:9002 -p 9003:9003 -p 6080:6080 ' +
+                    `-p 19121:19121 -p 19021:19021 -p 18021:18021 .* ghcr.io/trezor/trezor-user-env:${PIN}$`,
+            ),
         );
-        assert.equal(runs.filter(r => /reusing container trezor-user-env-perf/.test(r.out)).length, 3);
+        assert.equal(runs.filter(r => /reusing container suite-tenv/.test(r.out)).length, 3);
+    });
+
+    test('a regtest chain another container serves keeps its ports, and regtest uses it without resetting it', async () => {
+        const b = box();
+        const repo = b.repo('suite');
+        b.container('trezor-user-env-regtest', [19121, 19021, 18021]);
+        let r = await finished(process.execPath, [TENV_TS, 'up', '--repo', repo], { env: b.env });
+        assert.equal(r.code, 0, r.out);
+        const run = b.calls().find(c => c.startsWith('run ')) ?? '';
+        assert.ok(!/19121|19021|18021:/.test(run), run);
+        assert.match(run, /-e REGTEST_RPC_URL=http:\/\/host.docker.internal:18021/);
+        r = await finished(process.execPath, [TENV_TS, 'regtest'], { env: b.env });
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /using the regtest chain trezor-user-env-regtest serves on :19121/);
+        assert.match(r.out, /regtest blockbook in sync: "bestHeight":101/);
+        r = await finished(process.execPath, [TENV_TS, 'regtest', '--fresh'], { env: b.env });
+        assert.equal(r.code, 2);
+        assert.match(r.out, /is trezor-user-env-regtest's, which these skills did not start/);
+        assert.ok(!b.calls().some(c => /^(rm|run|start) .*regtest/.test(c)), b.calls().join('\n'));
+    });
+
+    test('a stopped container is started again when its ports are right, replaced when they are not', async () => {
+        const all = [21328, 9001, 9002, 9003, 6080, 19121, 19021, 18021];
+        let b = box();
+        b.container('suite-tenv', all, 'stopped');
+        let r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], { env: b.env });
+        assert.equal(r.code, 0, r.out);
+        assert.ok(b.calls().includes('start suite-tenv'), b.calls().join('\n'));
+        assert.ok(!b.calls().some(c => c.startsWith('run ')));
+        b = box();
+        b.container('suite-tenv', [21328, 9001, 9002, 9003, 6080], 'stopped');
+        r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], { env: b.env });
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /publishes other ports: starting a new one/);
+        assert.ok(b.calls().includes('rm -f suite-tenv'), b.calls().join('\n'));
+        assert.ok(b.calls().some(c => c.startsWith('run ') && c.includes('19121:19121')));
+    });
+
+    test('never downloads the image unasked: a local one with a warning, or a request for --pull', async () => {
+        let b = box();
+        const other = 'b'.repeat(40);
+        let r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], {
+            env: { ...b.env, STUB_IMAGE_TAG: other },
+        });
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /WARNING: the repo pins .* which is not pulled; using the local .*bbbb/);
+        assert.ok(b.calls().some(c => c.startsWith('run ') && c.endsWith(`trezor-user-env:${other}`)));
+        assert.ok(!b.calls().some(c => c.startsWith('pull')));
+        b = box();
+        r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], {
+            env: { ...b.env, STUB_NO_IMAGES: '1' },
+        });
+        assert.equal(r.code, 2);
+        assert.match(r.out, /no trezor-user-env image is pulled — `up --pull` \(or TENV_PULL=1\)/);
+        r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite2')], {
+            env: { ...b.env, STUB_NO_IMAGES: '1', TENV_PULL: '1' },
+        });
+        assert.equal(r.code, 0, r.out);
+        assert.ok(b.calls().includes(`pull ghcr.io/trezor/trezor-user-env:${PIN}`), b.calls().join('\n'));
+    });
+
+    test('down removes stopped containers of the old per-skill names and leaves running ones alone', async () => {
+        const b = box();
+        b.container('perf-ab-tenv', [9001, 21328], 'stopped');
+        b.container('rc-tenv', [9001, 21328]);
+        const r = await finished(process.execPath, [TENV_TS, 'down'], { env: b.env });
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /removed perf-ab-tenv/);
+        assert.ok(b.calls().includes('rm -f perf-ab-tenv'), b.calls().join('\n'));
+        assert.ok(!b.calls().some(c => c.startsWith('rm ') && c.includes('rc-tenv')));
     });
 
     test('down refuses while another session holds the emulator; --force overrides', async () => {

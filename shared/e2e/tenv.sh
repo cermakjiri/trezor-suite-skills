@@ -5,9 +5,12 @@
 # `bash <skill>/scripts/…/tenv.sh <cmd> …` (record-changes: scripts/e2e/, perf-code-splitting: scripts/; both run this file
 # in shared/e2e/, which drives shared/tenv.ts).
 #
-#   tenv.sh up                        Docker Desktop + the tenv container (image pinned by the repo's suite e2e
-#                                     compose); reuses a container that already publishes 9001. Idempotent. Sessions
-#                                     started AFTER this connect to the trezor-emulator MCP; earlier ones never do.
+#   tenv.sh up [--pull]               Docker Desktop + the machine's one tenv container, suite-tenv (every suite skill
+#                                     starts the same one, with every port they need; the image the repo's suite e2e
+#                                     compose pins when it is pulled, else the newest local one with a warning;
+#                                     --pull fetches the pin, ~5.5 GB); reuses a container that already publishes
+#                                     9001. Idempotent. Sessions started AFTER this connect to the trezor-emulator MCP;
+#                                     earlier ones never do.
 #   tenv.sh device [MODEL] [VERSION]  emulator-start MODEL (default T3T1) on VERSION (default 2-latest, 1-latest for
 #                                     T1B1; `2-main` = firmware main, for features newer than the release), wiped,
 #                                     screenshots on → bridge-stop → emulator-setup with the all-all test seed (no PIN
@@ -23,12 +26,13 @@
 #   tenv.sh ws '<json>' …             raw commands: '{"type":"emulator-press-yes"}', …
 #   tenv.sh device-off                emulator-stop and free the lease; refused while another session holds the
 #                                     emulator. The container and its bridge stay for the next session
-#   tenv.sh down [--force]            remove the container this script started (end of a batch); refused while another
-#                                     session holds the emulator
+#   tenv.sh down [--force]            remove suite-tenv (end of a batch); refused while another session holds the
+#                                     emulator
 #   tenv.sh status
 #
 # Never call docker or curl by hand for the device: those commands stop the session for an approval, the
-# subcommands here do not. Env: PERF_TENV_NAME (container name, default trezor-user-env-perf), PERF_TENV_SEED,
+# subcommands here do not. Env: TENV_NAME (container name, default suite-tenv; PERF_TENV_NAME too), TENV_PULL=1
+# (as --pull), PERF_TENV_SEED,
 # TENV_EMULATOR_KEY (the emulator lease key; default tenv:<worktree>), the lock variables of shared/heavy-lock.sh.
 set -uo pipefail
 
@@ -48,7 +52,8 @@ ws() { shared_node tenv ws "$@"; }
 
 case "$CMD" in
   up)
-    shared_node tenv up --profile e2e --repo "$WT" || exit $?
+    case "${2:-}" in "" | --pull) ;; *) echo "usage: tenv.sh up [--pull]" >&2; exit 2 ;; esac
+    shared_node tenv up --profile e2e --repo "$WT" ${2:+"$2"} || exit $?
     ws || exit 1
     echo "tenv ready: dashboard http://127.0.0.1:9002, MCP http://127.0.0.1:9003/sse"
     ;;

@@ -18,8 +18,9 @@
 #   rc.sh ls <WORK>                      kept builds with their commits, flows, dumps and clips
 #   rc.sh behind <rev> [target]          how far <rev> is behind the target branch (default origin/develop) and
 #                                        whether to suggest a rebase first (exit 3 when over RC_BEHIND_MAX)
-#   rc.sh env up                         Docker Desktop if needed, then trezor-user-env (emulator, bridge 21328,
-#                                        websocket API 9001) with the ports a regtest chain needs published on it
+#   rc.sh env up [--pull]                Docker Desktop if needed, then the machine's one trezor-user-env container
+#                                        (emulator, bridge 21328, websocket API 9001, the regtest ports); --pull
+#                                        fetches the image the repo pins when it is not pulled
 #   rc.sh env regtest-reset              a fresh regtest bitcoind + blockbook (http://localhost:19121) beside tenv
 #   rc.sh env electrs-reset              a fresh electrs regtest chain on 127.0.0.1:50001 (desktop only)
 #   rc.sh env electrs-fund <bcrt1…> <btc> | electrs-mine
@@ -246,11 +247,12 @@ build_at() {
 
 # ---------------------------------------------------------------- environment (containers)
 ws() { shared_node tenv ws "$@"; }
-# The container that serves the emulator API: whichever publishes 9001 (this rig's rc-tenv, tenv.sh's, another run's).
+# The container that serves the emulator API: whichever publishes 9001 (suite-tenv, another session's, a manual one).
 tenv_name() { shared_node tenv serving 2>/dev/null; }
-# Docker Desktop if needed, then the tenv container with the ports a regtest chain needs (shared/tenv.ts, profile rc).
-tenv_up() { shared_node tenv up --profile rc --repo "$WT"; }
-# A fresh regtest bitcoind + blockbook in the tenv container's network namespace, once blockbook is in sync.
+# Docker Desktop if needed, then the machine's one tenv container, suite-tenv (shared/tenv.ts).
+tenv_up() { shared_node tenv up --profile rc --repo "$WT" "$@"; }
+# A fresh regtest bitcoind + blockbook in the tenv container's network namespace, once blockbook is in sync (refused
+# when the chain on 19121 is another container's: these skills never reset a chain they did not start).
 regtest_reset() { shared_node tenv regtest --profile rc --fresh; }
 # A standalone chain reset holds the emulator lease for the command (inside a run it holds it already).
 emulator_for_command() {
@@ -351,7 +353,10 @@ case "$CMD" in
     SUB="${1:-}"
     [ $# -eq 0 ] || shift
     case "$SUB" in
-      up) tenv_up || exit $? ;;
+      up)
+        case "${1:-}" in "" | --pull) ;; *) die "usage: rc.sh env up [--pull]" ;; esac
+        tenv_up "$@" || exit $?
+        ;;
       regtest-reset) emulator_for_command; regtest_reset || exit $? ;;
       electrs-reset) emulator_for_command; electrs_reset || exit $? ;;
       electrs-fund)
@@ -370,7 +375,7 @@ case "$CMD" in
         docker rm -f "$ELECTRS" >/dev/null 2>&1
         echo "removed what this rig started"
         ;;
-      *) die "rc.sh env up | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down [--force]" ;;
+      *) die "rc.sh env up [--pull] | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down [--force]" ;;
     esac
     ;;
 

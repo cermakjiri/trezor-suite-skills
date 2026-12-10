@@ -17,14 +17,18 @@ section for the environment you picked.
 
 ## The device (trezor-user-env)
 
-`rc.sh env up` starts the container (image pinned by `docker/docker-compose.suite-ci-e2e.yml`) with
-the emulator view (6080), the websocket API (9001), the bridge (21328) and the regtest ports (19121, 18021) published. macOS has no host networking, and a port cannot be added to a running container,
-which is why the regtest ports are published even when no chain is used. It starts Docker Desktop
-when Docker is not running. If another container already serves 9001 (one started by
-`scripts/e2e/tenv.sh up`, or another session's), the rig reuses it. That one has no regtest ports, so a
-regtest run stops and says so: when no other session is using that container, remove it (`bash
-~/.claude/skills/record-changes/scripts/e2e/tenv.sh down` for a `tenv.sh` one) and run
-`rc.sh env up`; when one is, wait or pick mainnet.
+`rc.sh env up` starts the machine's one trezor-user-env container, `suite-tenv`, the same one every suite
+skill starts, with the emulator view (6080), the websocket API (9001), the bridge (21328) and the regtest
+ports (19121, 19021, 18021) published. macOS has no host networking, and a port cannot be added to a
+running container, which is why the regtest ports are published even when no chain is used. The image is
+the one `docker/docker-compose.suite-ci-e2e.yml` pins when it is pulled, else the newest local one with a
+warning; `rc.sh env up --pull` fetches the pin (~5.5 GB). It starts Docker Desktop when Docker is not
+running. If another container already serves 9001 (another session's, the QA harness's, a manual one),
+the rig reuses it. If that one has no regtest ports, a regtest run uses the chain another container
+serves on 19121 (trezor-user-env's own compose runs one, `trezor-user-env-regtest`), but it never resets
+a chain these skills did not start, so a run that needs a fresh chain stops and says so. Then, when no
+other session is using `suite-tenv`, `rc.sh env down` and `rc.sh env up` give it a chain of its own; a
+container someone else started is theirs to stop; otherwise wait or pick mainnet.
 
 There is only one emulator on the machine at a time, because Suite (web and desktop) always talks to
 the bridge on `127.0.0.1:21328`. `run` reuses whichever one is up and starts one when none is. With a

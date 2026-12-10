@@ -6,11 +6,15 @@
  *   controller  connect(), then send(type, params) per command; a command's reply carries its id. The first message
  *               is the `client` hello with the firmwares the container can start.
  *   container   up() reuses whatever container already publishes 9001 (another skill's, the QA harness's, a manual
- *               one); with none it starts the caller's profile under the `tenv-up` lock, so two sessions starting at
- *               once get one container. down() removes only the profile's own containers and refuses while another
- *               session holds the emulator lease (lock.ts). macOS has no host networking: ports are published one by
- *               one, and a port cannot be added to a running container, so each profile publishes what it needs.
- *   regtest     a regtest bitcoind + blockbook (:19121) in tenv's network namespace.
+ *               one); with none it starts `suite-tenv` under the `tenv-up` lock, so two sessions starting at once get
+ *               one container. Every skill starts the same one, with every port any of them needs (macOS has no host
+ *               networking: ports are published one by one, and a port cannot be added to a running container), from
+ *               the image the repo pins when it is pulled, else the newest local one with a warning: never an
+ *               implicit ~5.5 GB download (`--pull` or TENV_PULL=1 fetch the pin). down() removes only this
+ *               container (and stopped ones of the earlier per-skill names) and refuses while another session holds
+ *               the emulator lease (lock.ts). The skills' former profile names (e2e, rc, perf-ab) are aliases of it.
+ *   regtest     a regtest bitcoind + blockbook (:19121) in tenv's network namespace, or the chain another container
+ *               already serves on the regtest ports (trezor-user-env's own compose runs one), which is used as it is.
  *   prepare()   the known emulator state suite-perf-ab and suite-bundle-ab sessions start from (wiped, seeded, bridge on).
  * Run OUTSIDE the Bash sandbox: the docker socket and local WebSockets are denied inside it.
  *
@@ -19,14 +23,15 @@
  *                                          newest firmware releases (TENV_LIST=all|<model>: the firmware list), send
  *                                          each command and print `<type> ok|FAIL <reply>`; `_out: "/abs/x.png"`
  *                                          saves a base64 reply (screenshot) under /private/tmp/claude… or build/e2e/
- *   node tenv.ts up --profile e2e|rc|perf-ab [--repo DIR] [--regtest] [--pull] [--dry-run]
- *   node tenv.ts down --profile … [--force]
- *   node tenv.ts regtest --profile … [--fresh]
+ *   node tenv.ts up [--profile e2e|rc|perf-ab] [--repo DIR] [--regtest] [--pull] [--dry-run]
+ *   node tenv.ts down [--profile …] [--force]
+ *   node tenv.ts regtest [--profile …] [--fresh]
  *   node tenv.ts enumerate [origin]        the devices the bridge lists for origin (default http://localhost:8000)
  *   node tenv.ts serving                   the container that publishes 9001, if any
  *   node tenv.ts status [--json]
- * Env: TENV_WS_URL, TENV_BRIDGE_PORT, TENV_IMAGE (image override), PERF_TENV_NAME (e2e container name),
- * RC_TENV_NAME / RC_REGTEST_NAME.
+ * Env: TENV_WS_URL, TENV_BRIDGE_PORT, TENV_BLOCKBOOK_URL, TENV_IMAGE (image override), TENV_PULL=1 (as --pull),
+ * TENV_NAME / TENV_REGTEST_NAME (container names; the older PERF_TENV_NAME with --profile e2e, RC_TENV_NAME /
+ * RC_REGTEST_NAME with --profile rc).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -40,6 +45,8 @@ export const PORTS = { controller: 9001, dashboard: 9002, mcp: 9003, bridge: 213
 export const wsUrl = (): string => process.env.TENV_WS_URL ?? `ws://127.0.0.1:${PORTS.controller}/`;
 /** The bridge's port (TENV_BRIDGE_PORT: a test bridge). */
 export const bridgePort = (): number => Number(process.env.TENV_BRIDGE_PORT || PORTS.bridge);
+/** The regtest blockbook's API (TENV_BLOCKBOOK_URL: a test one). */
+const blockbookUrl = (): string => process.env.TENV_BLOCKBOOK_URL ?? `http://localhost:${PORTS.regtestBlockbook}/api/`;
 /** Public test seeds, the ones trezor-user-env ships. Never add a real seed here or pass one in a mnemonic option. */
 export const MNEMONICS: Record<string, string> = {
     mnemonic_all: 'all all all all all all all all all all all all',
@@ -58,56 +65,44 @@ export class TenvError extends Error {
     }
 }
 
-// ------------------------------------------------------------------ profiles
-export type ProfileName = 'e2e' | 'rc' | 'perf-ab';
+// ------------------------------------------------------------------ the container
+/** The skills' former per-skill profiles, now names for the one container (their env overrides still apply). */
+export const PROFILE_ALIASES = ['e2e', 'rc', 'perf-ab'] as const;
+export type ProfileName = (typeof PROFILE_ALIASES)[number];
+/** A regtest chain's ports: blockbook (19121), its backend (19021) and bitcoind's RPC (18021). */
+export const REGTEST_PORTS = [PORTS.regtestBlockbook, 19021, 18021];
+/** Containers the per-skill profiles started before there was one: status shows them, down removes stopped ones. */
+export const LEGACY_NAMES = [
+    'trezor-user-env-perf',
+    'trezor-user-env-perf-regtest',
+    'rc-tenv',
+    'rc-regtest',
+    'perf-ab-tenv',
+    'perf-ab-tenv-regtest',
+];
 export interface Profile {
-    /** the container this profile starts and removes */
+    /** the container up() starts and down() removes */
     name: string;
-    /** host ports published 1:1 */
+    /** host ports published 1:1: bridge, websocket API, dashboard, MCP, the dashboard's noVNC view, regtest */
     ports: number[];
-    /** pinned: the image the repo's e2e compose pins (docker pulls it if missing); local-or-pull: never an implicit pull */
-    image: 'pinned' | 'local-or-pull';
-    /** a stopped container of this profile is started again rather than replaced */
-    restartStopped: boolean;
     /** the regtest sidecar's container name */
     regtest: string;
     /** a reused container missing one of these ports gets a warning */
     warnWithout: Record<number, string>;
 }
-export const profiles = (): Record<ProfileName, Profile> => ({
-    // perf-code-splitting's tenv.sh: bridge, websocket API, dashboard, MCP and the dashboard's noVNC emulator view
-    e2e: {
-        name: process.env.PERF_TENV_NAME || 'trezor-user-env-perf',
-        ports: [21328, 9001, 9002, 9003, 6080],
-        image: 'pinned',
-        restartStopped: false,
-        regtest: 'trezor-user-env-perf-regtest',
-        warnWithout: { 6080: 'so the dashboard shows no emulator; recreate it with down + up' },
-    },
-    // record-changes: the same plus a regtest chain's blockbook (19121) and bitcoind RPC (18021)
-    rc: {
-        name: process.env.RC_TENV_NAME || 'rc-tenv',
-        ports: [21328, 9001, 9002, 9003, 6080, 19121, 18021],
-        image: 'pinned',
-        restartStopped: false,
-        regtest: process.env.RC_REGTEST_NAME || 'rc-regtest',
-        warnWithout: {},
-    },
-    // suite-perf-ab: the regtest ports, no dashboard emulator view, and no 5.5 GB pull unless asked
-    'perf-ab': {
-        name: 'perf-ab-tenv',
-        ports: [9001, 9002, 9003, 21328, 19121, 19021, 18021],
-        image: 'local-or-pull',
-        restartStopped: true,
-        regtest: 'perf-ab-tenv-regtest',
-        warnWithout: {},
-    },
-});
-export const profileOf = (name: string | undefined): Profile => {
-    const all = profiles();
-    if (!name || !(name in all)) throw new TenvError(`--profile is one of ${Object.keys(all).join(', ')}`, 2);
+export const profileOf = (alias?: string): Profile => {
+    if (alias !== undefined && !(PROFILE_ALIASES as readonly string[]).includes(alias)) {
+        throw new TenvError(`--profile is one of ${PROFILE_ALIASES.join(', ')} (all name the same container)`, 2);
+    }
+    const env = process.env;
+    const legacyName = alias === 'e2e' ? env.PERF_TENV_NAME : alias === 'rc' ? env.RC_TENV_NAME : undefined;
 
-    return all[name as ProfileName];
+    return {
+        name: env.TENV_NAME || legacyName || 'suite-tenv',
+        ports: [PORTS.bridge, PORTS.controller, PORTS.dashboard, PORTS.mcp, 6080, ...REGTEST_PORTS],
+        regtest: env.TENV_REGTEST_NAME || (alias === 'rc' ? env.RC_REGTEST_NAME : undefined) || 'suite-tenv-regtest',
+        warnWithout: { 6080: 'so the dashboard shows no emulator' },
+    };
 };
 
 // ------------------------------------------------------------------ docker
@@ -179,6 +174,24 @@ export const servingContainer = (): string | null =>
     docker(['ps', '--filter', `publish=${PORTS.controller}`, '--format', '{{.Names}}'], true).split('\n')[0] || null;
 const publishes = (container: string, port: number): boolean =>
     spawnSync('docker', ['port', container, String(port)], { encoding: 'utf8' }).status === 0;
+/** The running container that publishes a host port, if any. */
+export const publisherOf = (port: number): string | null =>
+    docker(['ps', '--filter', `publish=${port}`, '--format', '{{.Names}}'], true).split('\n')[0] || null;
+/** The host ports a container (running or stopped) was created with. */
+const boundPorts = (container: string): number[] => {
+    try {
+        const b = JSON.parse(
+            docker(['inspect', '-f', '{{json .HostConfig.PortBindings}}', container], true) || '{}',
+        ) as Record<string, { HostPort?: string }[] | null>;
+
+        return Object.values(b)
+            .flatMap(v => (v ?? []).map(x => Number(x.HostPort)))
+            .filter(n => n > 0)
+            .sort((a, z) => a - z);
+    } catch {
+        return [];
+    }
+};
 /** The image the repo's e2e compose pins. */
 export const pinnedImage = (repo: string): string => {
     const compose = path.join(repo, 'docker', 'docker-compose.suite-ci-e2e.yml');
@@ -190,15 +203,13 @@ export const pinnedImage = (repo: string): string => {
     return m[0];
 };
 /**
- * The image to start. TENV_IMAGE wins; `pinned` is the compose pin (docker run pulls it when missing);
- * `local-or-pull` never downloads the ~5.5 GB image implicitly: the pin if it is pulled, with `pull` the pin,
- * else the newest local trezor-user-env image (every side of a run shares the one emulator, so its version is not
- * part of a comparison), and with none it stops and says so.
+ * The image to start. TENV_IMAGE wins; then the compose pin when it is pulled, or with `pull` (~5.5 GB); else the
+ * newest local trezor-user-env image with a warning (every session shares the one emulator, so its version is not
+ * part of a comparison); with none it stops and says so. Never an implicit download.
  */
-export const imageFor = (profile: Profile, repo: string, pull: boolean, log: Log, dryRun = false): string => {
+export const imageFor = (repo: string, pull: boolean, log: Log, dryRun = false): string => {
     if (process.env.TENV_IMAGE) return process.env.TENV_IMAGE;
     const pinned = pinnedImage(repo);
-    if (profile.image === 'pinned') return pinned;
     const local = docker(['images', '--format', '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}'], true)
         .split('\n')
         .map(l => l.split('\t'))
@@ -211,25 +222,46 @@ export const imageFor = (profile: Profile, repo: string, pull: boolean, log: Log
         return pinned;
     }
     if (!local.length) {
-        throw new TenvError(`no trezor-user-env image is pulled — \`up --pull\` downloads ${pinned} (~5.5 GB)`, 2);
+        throw new TenvError(
+            `no trezor-user-env image is pulled — \`up --pull\` (or TENV_PULL=1) downloads ${pinned} (~5.5 GB)`,
+            2,
+        );
     }
     const newest = local.sort((a, b) => String(b[1]).localeCompare(String(a[1])))[0]?.[0] ?? pinned;
-    log(`pinned ${pinned} is not pulled; using local ${newest} (--pull fetches the pinned one, ~5.5 GB)`);
+    log(
+        `WARNING: the repo pins ${pinned}, which is not pulled; using the local ${newest} (\`up --pull\` or TENV_PULL=1 fetch the pinned one, ~5.5 GB)`,
+    );
 
     return newest;
 };
-export const runArgv = (profile: Profile, image: string): string[] => [
+export const runArgv = (name: string, ports: number[], image: string, env: string[] = []): string[] => [
     'run',
     '-d',
     '--name',
-    profile.name,
-    ...profile.ports.flatMap(p => ['-p', `${p}:${p}`]),
+    name,
+    ...ports.flatMap(p => ['-p', `${p}:${p}`]),
     '-e',
     'SDL_VIDEODRIVER=dummy',
     '-e',
     'XDG_RUNTIME_DIR=/var/tmp',
+    ...env.flatMap(e => ['-e', e]),
     image,
 ];
+/**
+ * What a new container publishes: every port, except the regtest ones when another container already serves a chain
+ * there (trezor-user-env's mac compose runs one); tenv's regtest commands then reach that chain's bitcoind through
+ * the host.
+ */
+const plan = (profile: Profile): { ports: number[]; env: string[]; chain: string | null } => {
+    const chain = REGTEST_PORTS.map(publisherOf).find(Boolean) ?? null;
+    if (!chain) return { ports: profile.ports, env: [], chain };
+
+    return {
+        ports: profile.ports.filter(p => !REGTEST_PORTS.includes(p)),
+        env: ['REGTEST_RPC_URL=http://host.docker.internal:18021'],
+        chain,
+    };
+};
 
 export interface UpOptions {
     profile: Profile;
@@ -271,12 +303,18 @@ export const up = async (o: UpOptions): Promise<UpResult> => {
 
                 return { container: serving, reused: true, started: null };
             }
+            const want = plan(o.profile);
+            if (want.chain) log(`the regtest ports are ${want.chain}'s: this container uses that chain`);
             const own = o.dryRun ? 'absent' : stateOf(o.profile.name);
-            if (own !== 'absent' && own !== 'running' && o.profile.restartStopped) {
-                log(`starting the stopped container ${o.profile.name}`);
-                docker(['start', o.profile.name]);
+            if (own !== 'absent' && own !== 'running') {
+                const same = boundPorts(o.profile.name).join() === [...want.ports].sort((a, z) => a - z).join();
+                if (same) {
+                    log(`starting the stopped container ${o.profile.name}`);
+                    docker(['start', o.profile.name]);
 
-                return { container: o.profile.name, reused: true, started: null };
+                    return { container: o.profile.name, reused: true, started: null };
+                }
+                log(`the stopped container ${o.profile.name} publishes other ports: starting a new one`);
             }
             if (!o.dryRun && (await tcpOpen(bridgePort()))) {
                 throw new TenvError(
@@ -284,8 +322,8 @@ export const up = async (o: UpOptions): Promise<UpResult> => {
                     3,
                 );
             }
-            const image = imageFor(o.profile, o.repo, !!o.pull, log, o.dryRun);
-            const argv = runArgv(o.profile, image);
+            const image = imageFor(o.repo, !!o.pull, log, o.dryRun);
+            const argv = runArgv(o.profile.name, want.ports, image, want.env);
             if (o.dryRun) {
                 log(`would run: docker rm -f ${o.profile.name}`);
                 log(`would run: docker ${argv.join(' ')}`);
@@ -315,31 +353,46 @@ export interface RegtestOptions {
     container?: string | null;
     log?: Log;
 }
-/** A regtest bitcoind + blockbook in the tenv container's network namespace; returns once blockbook is in sync. */
+/**
+ * A regtest bitcoind + blockbook in the tenv container's network namespace, or the chain another container already
+ * serves on :19121 (used as it is, never reset: these skills did not start it); returns once blockbook is in sync.
+ */
 export const regtest = async (o: RegtestOptions): Promise<string> => {
     const log = o.log ?? say;
     const container = o.container ?? servingContainer();
     if (!container) throw new TenvError('no tenv container: start it first (up)', 2);
-    if (!publishes(container, PORTS.regtestBlockbook)) {
+    const chain = publisherOf(PORTS.regtestBlockbook);
+    let name = o.profile.regtest;
+    if (chain && chain !== container) {
+        if (o.fresh) {
+            throw new TenvError(
+                `the regtest chain on :${PORTS.regtestBlockbook} is ${chain}'s, which these skills did not start: reset it ` +
+                    `there, or stop it so that a tenv container started afterwards gets a chain of its own`,
+                2,
+            );
+        }
+        log(`using the regtest chain ${chain} serves on :${PORTS.regtestBlockbook}`);
+        name = chain;
+    } else if (!publishes(container, PORTS.regtestBlockbook)) {
         throw new TenvError(
             `the container ${container} serves the emulator but does not publish ${PORTS.regtestBlockbook} (blockbook), and a ` +
-                'port cannot be added to it. When no other session uses it, remove it (down), then start it with a profile that publishes it',
+                'port cannot be added to it. When no other session uses it, remove it (down), then start it again (up)',
             2,
         );
-    }
-    const name = o.profile.regtest;
-    const st = stateOf(name);
-    if (o.fresh || st === 'absent') {
-        docker(['rm', '-f', name], true);
-        docker(['run', '-d', '--name', name, '--network', `container:${container}`, REGTEST_IMAGE]);
-    } else if (st !== 'running') {
-        docker(['start', name]);
+    } else {
+        const st = stateOf(name);
+        if (o.fresh || st === 'absent') {
+            docker(['rm', '-f', name], true);
+            docker(['run', '-d', '--name', name, '--network', `container:${container}`, REGTEST_IMAGE]);
+        } else if (st !== 'running') {
+            docker(['start', name]);
+        }
     }
     const t0 = Date.now();
     const tick = waiting(`regtest blockbook :${PORTS.regtestBlockbook}`, 180000, log, t0);
     while (Date.now() - t0 < 180000) {
         try {
-            const r = await fetch(`http://localhost:${PORTS.regtestBlockbook}/api/`, {
+            const r = await fetch(blockbookUrl(), {
                 signal: AbortSignal.timeout(4000),
             });
             const text = await r.text();
@@ -366,7 +419,10 @@ const emulatorUsedBy = (): string | null => {
 
     return busyWith('emulator');
 };
-/** Remove the profile's own containers; refuses while another session uses the emulator (force overrides). */
+/**
+ * Remove the container and its regtest sidecar, and stopped containers of the earlier per-skill names; refuses while
+ * another session uses the emulator (force overrides). A running container someone else started is left alone.
+ */
 export const down = (o: { profile: Profile; force?: boolean; extra?: string[]; log?: Log }): string[] => {
     const log = o.log ?? say;
     const user = emulatorUsedBy();
@@ -376,9 +432,11 @@ export const down = (o: { profile: Profile; force?: boolean; extra?: string[]; l
             1,
         );
     }
-    const names = [...(o.extra ?? []), o.profile.regtest, o.profile.name];
+    const running = new Set(docker(['ps', '--format', '{{.Names}}'], true).split('\n'));
     const present = new Set(docker(['ps', '-a', '--format', '{{.Names}}'], true).split('\n'));
-    const removed = names.filter(n => present.has(n));
+    const stale = LEGACY_NAMES.filter(n => present.has(n) && !running.has(n));
+    const names = [...(o.extra ?? []), o.profile.regtest, o.profile.name, ...stale];
+    const removed = [...new Set(names)].filter(n => present.has(n));
     if (removed.length) docker(['rm', '-f', ...removed], true);
     const serving = servingContainer();
     log(
@@ -398,6 +456,11 @@ export interface Status {
 export const status = async (profile?: Profile): Promise<Status> => {
     const out: Status = { containers: {}, ports: {}, emulator: ownerText(inspectLease(LEASES.emulator.path())) };
     if (profile) for (const n of [profile.name, profile.regtest]) out.containers[n] = stateOf(n);
+    for (const n of LEGACY_NAMES) {
+        if (n in out.containers) continue;
+        const st = stateOf(n);
+        if (st !== 'absent') out.containers[n] = `${st} (an earlier per-skill container)`;
+    }
     for (const line of docker(
         ['ps', '--filter', `publish=${PORTS.controller}`, '--format', '{{.Names}}\t{{.Status}}'],
         true,
@@ -652,9 +715,9 @@ export const wsCli = async (args: string[], log: Log = say): Promise<number> => 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: node tenv.ts <command> (see the header of shared/tenv.ts)
   ws ['<json command>' …]
-  up --profile e2e|rc|perf-ab [--repo DIR] [--regtest] [--pull] [--dry-run]
-  down --profile … [--force]
-  regtest --profile … [--fresh]
+  up [--profile e2e|rc|perf-ab] [--repo DIR] [--regtest] [--pull] [--dry-run]
+  down [--profile …] [--force]
+  regtest [--profile …] [--fresh]
   enumerate [origin]
   serving
   status [--profile …] [--json]`;
@@ -699,7 +762,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     profile,
                     repo: repoOf(v.repo),
                     regtest: v.regtest,
-                    pull: v.pull,
+                    pull: v.pull || process.env.TENV_PULL === '1',
                     dryRun: v['dry-run'],
                 });
                 if (!v['dry-run'] && !r.reused)
@@ -734,7 +797,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 return s ? 0 : 1;
             }
             case 'status': {
-                const st = await status(v.profile ? profileOf(v.profile) : undefined);
+                const st = await status(profileOf(v.profile));
                 if (v.json) say(JSON.stringify(st, null, 1));
                 else {
                     say(

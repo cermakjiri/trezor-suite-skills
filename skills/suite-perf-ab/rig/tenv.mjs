@@ -1,7 +1,8 @@
 /**
  * trezor-user-env (emulator + bridge + optional regtest backend) for runs with device=emulator, and the controller
  * client run.mjs uses to put the emulator into a known state per session. The implementation is the suite-skills
- * repo's shared/tenv.ts (profile perf-ab: container perf-ab-tenv, the regtest ports, no 5.5 GB pull unless asked).
+ * repo's shared/tenv.ts: the machine's one container, suite-tenv, which every suite skill starts and reuses (no 5.5 GB
+ * pull unless asked).
  *
  *   node tenv.mjs up [--regtest] [--pull]  start (or resume) the container; regtest adds the blockbook sidecar
  *   node tenv.mjs status             containers and which ports answer

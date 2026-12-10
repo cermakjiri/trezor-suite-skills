@@ -12,17 +12,19 @@ T3T1 (firmware 2.12.5), discovery completed in 5-8 s with 20 BTC accounts and re
 
 ```bash
 open -g -a Docker                                # Docker Desktop, if it is not running (-g: in the background)
-node <skill>/rig/tenv.mjs up                     # container perf-ab-tenv, ports published one by one
+node <skill>/rig/tenv.mjs up                     # container suite-tenv (every suite skill's), ports one by one
 node <skill>/rig/tenv.mjs status                 # what answers: controller 9001, dashboard 9002, MCP 9003, bridge 21328
 node <skill>/rig/tenv.mjs up --regtest           # + regtest blockbook on 19121 (network: none + regtest coins)
 node <skill>/rig/tenv.mjs down                   # remove the containers when done
 ```
 
 - The repo's compose files use `network_mode: host`, which Docker Desktop on macOS does not have;
-  `tenv.mjs` publishes 9001, 9002, 9003, 21328, 19121, 19021, 18021.
+  the container publishes 21328, 9001, 9002, 9003, 6080, 19121, 19021, 18021. When another container
+  already serves a regtest chain on those (trezor-user-env's own compose runs `trezor-user-env-regtest`),
+  it leaves them to it, and `--regtest` uses that chain as it is.
 - Image: the tag `docker/docker-compose.suite-ci-e2e.yml` pins. It is ~5.5 GB and never pulled
   implicitly: when it is missing, `up` uses the newest local `trezor-user-env` image and says so, and
-  with no local image it stops (`--pull` fetches the pinned one; `TENV_IMAGE=` overrides). Both
+  with no local image it stops (`--pull` or `TENV_PULL=1` fetch the pinned one; `TENV_IMAGE=` overrides). Both
   sides share one emulator, so its version is not part of the comparison.
 - Docker Desktop answers `docker info` before its engine works (`docker ps` returns HTTP 500 for a
   while); `up` waits for `docker ps`, because an empty image list from a half-started engine would

@@ -18,7 +18,7 @@ shared/
   node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
   lock.ts                the one lock implementation: queue locks, the machine and emulator leases, the CLI
   heavy-lock.sh          bash adapter for lock.ts (heavy_*, emulator_*, lock_hold, tree_hold)
-  tenv.ts                trezor-user-env: container profiles, up/down/regtest, websocket client, status
+  tenv.ts                trezor-user-env: the one container (suite-tenv), up/down/regtest, websocket client, status
   worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
   clonefile.py           APFS clonefile copies (whole tree, --missing, --zips)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
