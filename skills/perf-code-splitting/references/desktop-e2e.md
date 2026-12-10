@@ -68,7 +68,7 @@ cached, so this proves the retry path). `quit` (and Chrome or Electron exiting) 
 
 Files to hand back come from the scripts: `shot <OUT> <name>` and `record <OUT> <name>` … `record-stop <OUT>`
 on `web-e2e.sh` / `desktop-e2e.sh` write `<OUT>/evidence/<name>.png` / `.mp4` over a CDP connection of their
-own beside the MCP (`scripts/evidence.sh`, `cdp-evidence.mjs`). `record` returns at once and records in the
+own beside the MCP (`evidence.sh`, `cdp-evidence.mjs` in the suite-skills repo's `shared/e2e/`). `record` returns at once and records in the
 background until `record-stop` (`quit` stops it too).
 
 - **Web** records with Chrome's own mp4 recorder (`Page.startScreenRecording`, Chrome 157).

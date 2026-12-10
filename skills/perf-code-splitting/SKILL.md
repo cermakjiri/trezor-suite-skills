@@ -61,8 +61,10 @@ to at most 10 sessions per user turn and say which are still pending.
 Cost to mention up front: the pilot (#34540) took ~37 min and ~1M tokens, before the app checks existed; the
 desktop check adds ~15 min and the web check ~10–15 min. Sessions implement and review in parallel, but every
 heavy step — a bundle A/B run (~5 min), a web check or a desktop check (build to quit) — queues on ONE
-machine-wide lock (`scripts/heavy-lock.sh`, `/private/tmp/claude/perf-heavy.lock`), so only one of them runs on
-the machine at a time: parallel production builds, Chrome and Electron instances overload its CPU and memory.
+machine-wide lock (`shared/heavy-lock.sh` of the suite-skills repo, `/private/tmp/claude/perf-heavy.lock`), so only
+one of them runs on the machine at a time: parallel production builds, Chrome and Electron instances overload its CPU
+and memory. suite-perf-ab timing sessions and suite-bundle-ab builds and boots wait on the same lock, and waiters
+go first come, first served; the `[lock] waiting … held by:` lines name the holder.
 With N sessions the last check can wait ~N × 35 min.
 
 ## Issue mode
@@ -295,7 +297,10 @@ free it when that quits. So go straight from `build` to `quit` without pausing f
 second build, Chrome or Electron while you hold it, and if you abandon a check after `build` (a failed build, a
 blocker), free it with `web-e2e.sh release <OUTW>` / `desktop-e2e.sh release <OUT>`. Never break or delete another
 session's lock. Each check starts the emulator after its `build` and stops it at its `quit`, so the next holder
-of the lock always finds a clean slate.
+of the lock always finds a clean slate. `tenv.sh device` also holds the emulator for this worktree until `quit`,
+`release` or `tenv.sh device-off`: another session's `device` waits for it instead of wiping the emulator under
+your check. Take the device after `build`, never before it: a `build` that would have to wait while this
+worktree holds the emulator stops at once (exit 5) instead of risking two sessions waiting for each other.
 
 #### 8a. Web app (fresh Chrome on :9222, production headers)
 
