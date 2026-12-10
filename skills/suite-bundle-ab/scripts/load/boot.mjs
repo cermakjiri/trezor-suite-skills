@@ -34,7 +34,6 @@ import {
     rig,
     locks,
     sideOf,
-    loadDir,
     pageSpec,
     commitProof,
     createServer,

@@ -89,7 +89,6 @@ const entry =
 const INJECT = a.injectMs;
 if (INJECT > 0 && !entry) throw new Error(`${side.name}: no entry chunk to hold for the control`);
 
-const sum = (rows, k) => rows.reduce((x, r) => x + (r[k] || 0), 0);
 const derive = (b, injected) => {
     const r = b.r || {};
     const c = r.collected || {};

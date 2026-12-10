@@ -192,13 +192,13 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
                 await sleep(250);
             }
         };
-        poll();
+        void poll();
     });
 
     setTimeout(() => {
         R.timedOut = `no page within ${cfg.timeoutMs} ms of the launch`;
         R.processes = R.processes || metrics();
-        if (mainWc && !mainWc.isDestroyed()) finish(mainWc, 'timeout');
+        if (mainWc && !mainWc.isDestroyed()) void finish(mainWc, 'timeout');
         else {
             write();
             app.quit();

@@ -189,7 +189,7 @@ webpack(config).run((err, stats) => {
                 path.basename(src) !== 'node_modules',
         });
         externals.push({ name, version: pkg.version, nested: dest !== path.join(keep, 'node_modules', name) });
-        for (const dep of Object.keys({ ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) }))
+        for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies }))
             copyPackage(dep, real, dest);
         return dest;
     };
