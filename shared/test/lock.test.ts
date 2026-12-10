@@ -446,9 +446,18 @@ describe('keepalive', () => {
         const keeper = finished(
             run(process.execPath, [LOCK_TS, 'keepalive', 'k', '--parent', String(process.pid)], b.env),
         );
+        // the thief's lease is taken beside the path and swapped in with two renames: removing the lease and then
+        // taking it with another process would let the keepalive see the path empty in between ("directory removed")
+        const side = `${b.heavy}.thief`;
+        assert.equal(
+            spawnSync(process.execPath, [LOCK_TS, 'acquire', 'thief', 'someone else'], {
+                env: { ...b.env, PERF_HEAVY_LOCK: side },
+            }).status,
+            0,
+        );
         await sleep(300);
-        fs.rmSync(b.heavy, { recursive: true });
-        assert.equal(lockCli(b, 'acquire', 'thief', 'someone else').status, 0);
+        fs.renameSync(b.heavy, `${b.heavy}.gone`);
+        fs.renameSync(side, b.heavy);
         const r = await keeper;
         assert.equal(r.code, 1);
         assert.match(r.out, /LOST the heavy-work lock: now held by thief/);
