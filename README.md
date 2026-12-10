@@ -1,0 +1,127 @@
+# suite-skills
+
+Agent skills for Trezor Suite work, and the scripts they share. Each skill is a directory an agent loads through
+`~/.claude/skills/<name>` or `~/.copilot/skills/<name>`. The lock, trezor-user-env control and worktree/build
+preparation they all need live once, in `shared/`, so several sessions running any mix of the skills share one
+machine without measuring each other's builds, building into the same tree or wiping the emulator under each other.
+
+## Layout
+
+```text
+skills/
+  suite-perf-ab/         runtime perf A/B of two Suite revisions (rig/, references/, assets/)
+  suite-bundle-ab/       bundle size and load-time A/B (scripts/, references/)
+  record-changes/        before/after UI clips of a change (scripts/rc.sh, references/)
+  perf-code-splitting/   lazy-loading PR workflow (scripts/ are thin wrappers around shared/)
+shared/
+  lib.sh                 sourced by every bash script: finds shared/ by its real path, Node preflight, shared_node
+  node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
+  lock.ts                the one lock implementation: queue locks, the machine and emulator leases, the CLI
+  heavy-lock.sh          bash adapter for lock.ts (heavy_*, emulator_*, lock_hold, tree_hold)
+  tenv.ts                trezor-user-env: container profiles, up/down/regtest, websocket client, status
+  worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
+  clonefile.py           APFS clonefile copies (whole tree, --missing, --zips)
+  e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
+  test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
+tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check)
+```
+
+The three git-tracked skills were imported with their history (`git log -- skills/<name>`); perf-code-splitting was
+imported as a plain commit. Old documented script paths (`rig/locks.mjs`, `rig/tenv.mjs`, `rig/clone.py`,
+`record-changes/scripts/e2e/*.sh`, `perf-code-splitting/scripts/{web-e2e,desktop-e2e,tenv}.sh`) are wrappers that
+forward to `shared/`, so commands in SKILL.md files and running sessions keep working.
+
+## How a skill reaches `shared/`
+
+The skills are loaded through symlinks, so a script must find `shared/` from its **real** path:
+
+- bash: `source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"` (adjust the `../` count
+  to the script's depth). `lib.sh` sets `SHARED` to its own real path; call modules with `shared_node <module> args…`,
+  which runs `shared/<module>.ts` with the Node that was first on PATH when `lib.sh` was sourced and fails with exit 3
+  and the reason on a Node older than 22.18.
+- Node ESM: import by relative path with the `.ts` extension, e.g. `import { acquire } from '../../../shared/lock.ts'`.
+  Node resolves the entry script's symlinks, so `import.meta.url` is already the real path.
+
+JavaScript entry points that import `shared/*.ts` need Node >= 22.18 themselves: an older Node stops at load time with
+`ERR_UNKNOWN_FILE_EXTENSION ".ts"` before any preflight can run.
+
+## Several sessions at once
+
+Every heavy or stateful step goes through `shared/lock.ts`. The resources, in the order a holder of several takes
+them (a wait out of this order is refused with exit 5 instead of risking a deadlock):
+
+| Resource                 | Held for                                                            | Mechanism                                                         |
+| ------------------------ | ------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `clone-*`, `tree-<hash>` | one build or revision switch per clone or checkout                  | queue lock                                                        |
+| `machine`                | production builds, installs, timed sessions, load boots, recordings | lease `/private/tmp/claude/perf-heavy.lock` + `machine` queue     |
+| `emulator`               | wipes, seeding, chain resets, sessions relying on the seeded device | lease `/private/tmp/claude/tenv-emulator.lock` + `emulator` queue |
+| `tenv-up`, `cdp-port`, … | short mutexes                                                       | queue lock                                                        |
+
+- **Queue lock**: one ticket file per waiter in `$PERF_AB_HOME/locks/<name>/` (default
+  `~/.local/share/suite-perf-ab/locks`), first come first served, the turn decided under a short mkdir gate. A ticket
+  is live while its process runs and its heartbeat (20 s) is younger than 3 min.
+- **Lease**: a directory taken with `mkdir`, with an `owner` file (key, label, then `pid= start= host= mode= wt=`).
+  `mode=process` is broken as soon as its process is gone, `mode=lease` (a bash hold spanning several commands) after
+  `PERF_HEAVY_STALE_MIN` (45) minutes without a refresh. Refreshing only touches a directory this key holds, so nothing
+  is ever created at the path; a non-directory found there is reported (exit 4), never removed.
+- A child runs inside its parent's hold when `PERF_HEAVY_KEY` / `TENV_EMULATOR_KEY` name the holding key.
+- The lease path and format are those of the pre-monorepo bash lock, and a bash hold also writes a ticket in the
+  queue, so copies of the old scripts still running elsewhere and this code exclude each other.
+
+See who holds what: `node shared/lock.ts status` (`--json` for scripts). Never `touch`, `rm` or `mkdir` a lock path by
+hand: a stray file at `/private/tmp/claude/perf-heavy.lock` blocks every session's heavy work.
+
+## Symlink setup
+
+The agents load the skills from this checkout (not from a separate install), so every skill gets the same `shared/`:
+
+```bash
+repo=/Users/jiri.cermak/dev/satoshilabs/trezor/suite-skills
+for root in ~/.claude/skills ~/.copilot/skills; do
+  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting; do
+    ln -sfn "$repo/skills/$name" "$root/.$name.tmp" && mv -fh "$root/.$name.tmp" "$root/$name"
+  done
+done
+```
+
+`ln -sfn` to a temporary name and `mv -fh` over the old link replaces each link in one rename, so a running agent
+never sees a missing skill. A real directory in the way (perf-code-splitting used to be one) has to be moved aside
+first, since `mv` would move the link into it. The pre-monorepo directories stay where they were as a fallback; to roll back a skill,
+point its links back at its old directory the same way (`~/.claude/skills.pre-monorepo/perf-code-splitting` for
+perf-code-splitting).
+
+Because the links point at this working tree, an edit here reaches every running session at once. Make changes on a
+branch in a separate `git worktree`, run `pnpm check` there, and merge into this checkout while
+`node shared/lock.ts status` shows nobody holding anything.
+
+## Adding a skill
+
+1. Create `skills/<name>/SKILL.md` (front matter `name` and `description`) and its scripts.
+2. Reach shared code as above; take `machine` for heavy work and `emulator` before touching the device, in that order
+   (`heavy_acquire` / `emulator_acquire` in bash, `acquire('machine')` in Node).
+3. Link it: `ln -sfn "$repo/skills/<name>" ~/.claude/skills/<name>` and the same under `~/.copilot/skills`.
+4. Run `pnpm check`.
+
+## Development
+
+Node >= 22.18 runs everything (TypeScript through Node's type stripping, no build step); the skills themselves need
+no install. The dev tooling does:
+
+```bash
+pnpm install
+pnpm check     # tsc, oxlint (type-aware), oxfmt --check, shellcheck + bash -n, node --check, link check, tests
+pnpm format    # oxfmt over md, json, yaml, js and ts
+```
+
+`pnpm test` runs `shared/test/*.test.ts` with `node --test`; the lock tests use temporary lock paths and never touch
+the real ones.
+
+TypeScript in `shared/` and `tools/`:
+
+- erasable syntax only (`erasableSyntaxOnly`): no `enum`, `namespace` or constructor parameter properties;
+- explicit `.ts` extensions on relative imports, `import type` for types (`verbatimModuleSyntax`);
+- runtime imports from `node:` built-ins only, so the skills run without `node_modules`;
+- no `*/` inside a comment, which ends it early.
+
+The skills' JavaScript is not type-checked yet (`checkJs: false`). One commit reformatted everything with oxfmt; set
+`git config blame.ignoreRevsFile .git-blame-ignore-revs` so `git blame` skips it.
