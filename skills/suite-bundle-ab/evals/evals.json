@@ -1,0 +1,66 @@
+{
+  "skill_name": "suite-bundle-ab",
+  "notes": "Runs must be executed SERIALLY. Each eval performs up to 6 production webpack builds and mutates the shared working tree (git checkout; pre-existing build dirs are parked and put back; every checkout reinstalls node_modules, --no-install skips that). Two evals running concurrently in the same clone corrupt each other. Refs must use the per-app webpack layout (suite/web-app/webpack.config.ts, from f7bbb3d9f4 on); older refs are refused by design.",
+  "evals": [
+    {
+      "id": 0,
+      "name": "default-head-vs-parent",
+      "prompt": "did my last commit make the bundle bigger?",
+      "expected_output": "Production builds of HEAD and HEAD~1 for both web and desktop; a report leading with the boot-set delta per platform in raw and gzip with relative percentages, plus total JS so relocation-vs-reduction is distinguishable, plus a per-chunk breakdown. Working tree restored to the starting branch.",
+      "files": [],
+      "assertions": [
+        { "text": "Reports both web and desktop platforms separately", "kind": "content" },
+        { "text": "Distinguishes boot set (initial download) from total JS, and does not present a boot-set saving as a total-bundle saving", "kind": "content" },
+        { "text": "Gives both raw and gzip figures", "kind": "content" },
+        { "text": "Gives relative (%) deltas, not only absolute byte counts", "kind": "content" },
+        { "text": "Includes a per-chunk or per-bundle breakdown, not only totals", "kind": "content" },
+        { "text": "Leaves the repo on the original branch with the working tree as found", "kind": "side-effect" },
+        { "text": "Confirms the builds were production (hashed filenames / no HMR assets), rather than assuming", "kind": "rigor" },
+        { "text": "Removes or accounts for the build directories left holding the old revision", "kind": "side-effect" },
+        { "text": "Establishes that node_modules matches each revision's yarn.lock (or says it could not), rather than assuming the installed tree is current", "kind": "rigor" }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "explicit-refs-web-only",
+      "prompt": "compare the web bundle on desktop/react-compiler against develop — I only care about web, skip desktop",
+      "expected_output": "Two production web builds at the named refs (no desktop build), boot set + total JS + per-chunk deltas in raw and gzip, and an explicit note that the build config (packages/suite/webpack, the app webpack configs) differs between the two refs, so a config change is not silently attributed to code.",
+      "files": [],
+      "assertions": [
+        { "text": "Builds only web; does not spend time on a desktop build", "kind": "scope" },
+        { "text": "Uses the two refs the user named rather than defaulting to HEAD vs HEAD~1", "kind": "scope" },
+        { "text": "Leads with gzip for web, since that is what goes over the wire", "kind": "content" },
+        { "text": "Flags if the build config differs between the two refs", "kind": "rigor" },
+        { "text": "Leaves the repo on the original branch", "kind": "side-effect" }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "uncommitted-worktree",
+      "prompt": "I'm partway through a change and haven't committed yet. Before I do, check whether what I've got in my working tree right now makes the initial load heavier than it is on HEAD.",
+      "expected_output": "Builds the dirty working tree as the new side, sets those changes aside (stash) to build HEAD as the baseline, then restores them. Reports the boot-set delta. Must not build the same tree twice, and must not lose the uncommitted work.",
+      "files": [],
+      "assertions": [
+        { "text": "Builds the uncommitted working tree as one side and a clean HEAD as the other — not the same tree twice", "kind": "correctness" },
+        { "text": "Restores the uncommitted changes afterwards; no work is lost", "kind": "side-effect" },
+        { "text": "Reports the boot-set delta with relative percentage", "kind": "content" },
+        { "text": "Does not commit anything on the user's behalf", "kind": "side-effect" }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "loading-speed-shared-tree",
+      "prompt": "This branch preloads the first page's chunk during boot. Does Suite web actually open faster with it than on its merge base? Another session is working in this checkout, so don't switch branches.",
+      "expected_output": "ab.sh --clones --load --platform web (merge base → branch), never touching the working tree; bytes report first (boot set flat), then prep.mjs profiles and plan.mjs/agg.mjs outside the sandbox: time to page per case with ABBA session medians and a call only on full separation, BundleLoader shown per side, page-chunk request vs InitialLoading end, bytes before the page, a positive control that landed, regressions first.",
+      "files": [],
+      "assertions": [
+        { "text": "Uses --clones (or otherwise never checks out another revision in the shared working tree), and confirms git status is unchanged afterwards", "kind": "side-effect" },
+        { "text": "Reports the bundle bytes (boot set and total) before the loading result", "kind": "content" },
+        { "text": "Measures loading over a real HTTP server with the release-profile builds, not Playwright route.fulfill and not suite-perf-ab", "kind": "rigor" },
+        { "text": "Reports time to page per case with ABBA session medians, and calls a direction only when the sessions separate fully", "kind": "rigor" },
+        { "text": "Includes a positive control (a delay injected into the page chunk) and says how much of it landed on each side", "kind": "rigor" },
+        { "text": "Reports what the user sees (BundleLoader shown or not) and when the page chunk is requested, not only a time", "kind": "content" }
+      ]
+    }
+  ]
+}
