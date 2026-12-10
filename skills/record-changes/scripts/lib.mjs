@@ -70,7 +70,7 @@ export const dispatch = (page, action) => page.evaluate(a => window.store.dispat
 export const state = (page, fn) => page.evaluate(`(${fn})(window.store.getState())`);
 
 /**
- * A fresh profile → an onboarded Suite in English with the emulator connected. Not recorded.
+ * A fresh profile → an onboarded Suite in English, analytics off, with the emulator connected. Not recorded.
  * `networks` (for example ['btc'] or ['regtest']) replaces the enabled coins; leave it out to keep the defaults.
  */
 export const onboard = async ({ page }, { networks, debugMenu = false } = {}) => {
@@ -85,6 +85,9 @@ export const onboard = async ({ page }, { networks, debugMenu = false } = {}) =>
     await dispatch(page, { type: 'suiteSettings/setAutodetect', payload: { language: false } });
     await dispatch(page, { type: 'suiteSettings/setLanguage', payload: 'en-US' });
     if (debugMenu) await dispatch(page, { type: 'debug/setShowDebugMenu', payload: true });
+    // analytics off (the consent screen starts with it on): a recording session must not send Suite's usage events
+    const analytics = page.getByTestId('@analytics/toggle-switch');
+    if (await analytics.count()) await click(analytics.first());
     await click(page.getByTestId('@analytics/continue-button'));
     await click(page.getByTestId('@onboarding/device-check/checkbox/used-before'));
     await click(page.getByTestId('@onboarding/complete-onboarding'));
