@@ -7,12 +7,12 @@ than useless — it competes with the rule.
 
 Read the rule itself before citing it. These are pointers, not copies, and the source can move:
 
-| Skill | Covers | Path |
-| --- | --- | --- |
-| Asymptotic complexity | indexing before iteration, sort comparators, reduce accumulators | `skills/performance-complexity/SKILL.md` |
-| DOM and CSS | forced layout, observer APIs, compositor-only transitions | `skills/performance-dom/SKILL.md` |
-| React hooks | memoization, stable dependencies, wasted memo vs render loop | `skills/performance-react-hooks/SKILL.md` |
-| Scheduling | `requestIdleCallback`, deferring non-essential work | `skills/performance-scheduling/SKILL.md` |
+| Skill                 | Covers                                                           | Path                                      |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------------------- |
+| Asymptotic complexity | indexing before iteration, sort comparators, reduce accumulators | `skills/performance-complexity/SKILL.md`  |
+| DOM and CSS           | forced layout, observer APIs, compositor-only transitions        | `skills/performance-dom/SKILL.md`         |
+| React hooks           | memoization, stable dependencies, wasted memo vs render loop     | `skills/performance-react-hooks/SKILL.md` |
+| Scheduling            | `requestIdleCallback`, deferring non-essential work              | `skills/performance-scheduling/SKILL.md`  |
 
 Also relevant: `skills/redux/SKILL.md` (one `useSelector` per value) and `skills/components/SKILL.md`
 (pass the narrow prop; don't optimise until you can point at the cost).
@@ -21,7 +21,7 @@ Also relevant: `skills/redux/SKILL.md` (one `useSelector` per value) and `skills
 
 **In phase 2, as a source of suspects.** Scan the diff for rule violations before measuring. A
 violation is a hypothesis with a known mechanism, which tells you which scenario will expose it — a
-`.find()` inside a `.map()` over transactions predicts that the *update* scenario degrades with list
+`.find()` inside a `.map()` over transactions predicts that the _update_ scenario degrades with list
 size, not that scrolling gets janky.
 
 **In phase 8, as the remedy.** Every recommendation should name the rule it comes from and link the
@@ -30,18 +30,18 @@ the rest of the codebase already solves that problem.
 
 ## Finding → rule
 
-| What the numbers show | Likely cause | Rule to cite |
-| --- | --- | --- |
-| Scripting time grows faster than the collection | `.find`/`.some`/`.includes` inside `.map`/`.filter`; a scan or allocation inside a sort comparator; `{ ...acc }` in a `reduce` | complexity — index by key first; O(1) comparators; keyed assign or `Map` |
-| Commits per interaction unchanged, but each commit is much bigger (`fibersRendered` up) | work relocated into the render body, or a memo that stopped hitting | react-hooks — relocate render-body work before memoizing; memoize only what pays |
-| One store change re-renders far more of the tree than it should | a selector returning a fresh reference; a wide `useSelector`; a subscription per row | react-hooks + redux — `createWeakMapSelector`, `returnStableArrayIfEmpty`, one `useSelector` per value |
-| Effects or requests firing repeatedly with a stable render count | an unstable dependency on a `useEffect` — the silent, unbounded case | react-hooks — minimal dependencies; depend on `accountKey`, never `account` |
-| High `forcedStyleAndLayoutDuration`, or `Layout`/`UpdateLayoutTree` nested inside `FunctionCall` | geometry read while layout is dirty, usually reads interleaved with writes | dom — one read then the writes; take geometry from an `IntersectionObserver`/`ResizeObserver` where it can come from one |
-| Frames over budget during an animation, `Layout` on every frame | animating `width`/`height`/`top`/`margin`, or `transition: all` / the bare-duration shorthand | dom — transition `transform`/`opacity` only, and always name the property |
-| A long task on the startup path that the user is not waiting for | analytics, telemetry, prefetch or cache warming on the critical path | scheduling — `requestIdleCallback` with a `timeout`, plus a `setTimeout` fallback on web |
-| DOM node count scaling with the data | a list rendering every row | not a rule — but weigh it against render volume, since virtualizing trades DOM size for per-scroll commits |
+| What the numbers show                                                                            | Likely cause                                                                                                                   | Rule to cite                                                                                                             |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Scripting time grows faster than the collection                                                  | `.find`/`.some`/`.includes` inside `.map`/`.filter`; a scan or allocation inside a sort comparator; `{ ...acc }` in a `reduce` | complexity — index by key first; O(1) comparators; keyed assign or `Map`                                                 |
+| Commits per interaction unchanged, but each commit is much bigger (`fibersRendered` up)          | work relocated into the render body, or a memo that stopped hitting                                                            | react-hooks — relocate render-body work before memoizing; memoize only what pays                                         |
+| One store change re-renders far more of the tree than it should                                  | a selector returning a fresh reference; a wide `useSelector`; a subscription per row                                           | react-hooks + redux — `createWeakMapSelector`, `returnStableArrayIfEmpty`, one `useSelector` per value                   |
+| Effects or requests firing repeatedly with a stable render count                                 | an unstable dependency on a `useEffect` — the silent, unbounded case                                                           | react-hooks — minimal dependencies; depend on `accountKey`, never `account`                                              |
+| High `forcedStyleAndLayoutDuration`, or `Layout`/`UpdateLayoutTree` nested inside `FunctionCall` | geometry read while layout is dirty, usually reads interleaved with writes                                                     | dom — one read then the writes; take geometry from an `IntersectionObserver`/`ResizeObserver` where it can come from one |
+| Frames over budget during an animation, `Layout` on every frame                                  | animating `width`/`height`/`top`/`margin`, or `transition: all` / the bare-duration shorthand                                  | dom — transition `transform`/`opacity` only, and always name the property                                                |
+| A long task on the startup path that the user is not waiting for                                 | analytics, telemetry, prefetch or cache warming on the critical path                                                           | scheduling — `requestIdleCallback` with a `timeout`, plus a `setTimeout` fallback on web                                 |
+| DOM node count scaling with the data                                                             | a list rendering every row                                                                                                     | not a rule — but weigh it against render volume, since virtualizing trades DOM size for per-scroll commits               |
 
-## Two rules that change what a *finding* means
+## Two rules that change what a _finding_ means
 
 **Whether a file is compiled decides whether a memo is a fix or a defect — check it per side, never
 assume it.** Where the React Compiler runs, it auto-memoizes: a manual `useMemo`/`useCallback`/`memo`
@@ -76,7 +76,7 @@ property you can rely on. Report it as: the change is mandated by `performance-d
 call site was not where the cost was; here is where the measured win actually came from. That is
 accurate, and it does not read as an argument against following the rule.
 
-## The forced-layout list is about *when*, not *whether*
+## The forced-layout list is about _when_, not _whether_
 
 `performance-dom` lists the properties that force synchronous layout, and it includes `scrollTop`,
 including setting it. That is the correct coding rule. It does not mean every such read costs a
@@ -85,7 +85,7 @@ reflow.
 These properties force layout **only when layout is currently invalidated**. Nothing has dirtied
 layout during a plain scroll gesture, so a `scrollTop` read in a scroll handler hits clean cached
 geometry — measured as `forcedStyleAndLayoutDuration: 0.0ms` across a whole gesture. The expensive
-shape is the one the rule's own example shows: a read *interleaved with writes*, where each read
+shape is the one the rule's own example shows: a read _interleaved with writes_, where each read
 re-computes what the previous write invalidated.
 
 So when the harness reports zero forced layout on a branch that reads geometry, that is a real

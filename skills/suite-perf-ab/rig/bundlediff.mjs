@@ -29,7 +29,13 @@ import { parseArgs, list, loadRun, updateRun, tryJson, exists, log, sideCommit }
 
 export const BD_VERSION = 1;
 // a target's parts, relative to the dir run.json records for it (web: …/web-app/build, desktop: …/desktop-app)
-export const PARTS = { web: [['web', '.']], desktop: [['renderer', 'build'], ['main', 'dist']] };
+export const PARTS = {
+    web: [['web', '.']],
+    desktop: [
+        ['renderer', 'build'],
+        ['main', 'dist'],
+    ],
+};
 const HASHED = /^(.*?)([^/]+)\.([0-9a-f]{8})\.js$/;
 const IDENT = /(?<![\w$.])[A-Za-z_$][\w$]{0,2}(?![\w$])/g;
 
@@ -53,7 +59,10 @@ export const masker = shas => {
 
     return text => {
         let t = sha ? text.replace(sha, '<SHA>') : text;
-        t = t.replace(/"[0-9a-f]{8}"/g, '"<H>"').replace(/\.[0-9a-f]{8}\.js/g, '.<H>.js').replace(/eyJ[\w.-]{40,}/g, '<JWT>');
+        t = t
+            .replace(/"[0-9a-f]{8}"/g, '"<H>"')
+            .replace(/\.[0-9a-f]{8}\.js/g, '.<H>.js')
+            .replace(/eyJ[\w.-]{40,}/g, '<JWT>');
 
         return t.replace(IDENT, 'I');
     };
@@ -74,7 +83,14 @@ export const comparePart = (dirA, dirB, mask) => {
     const issues = [];
     const a = index(dirA, 'A', issues);
     const b = index(dirB, 'B', issues);
-    const differing = issues.map(x => ({ file: x.file, kind: 'duplicate', a: null, b: null, delta: null, side: x.side }));
+    const differing = issues.map(x => ({
+        file: x.file,
+        kind: 'duplicate',
+        a: null,
+        b: null,
+        delta: null,
+        side: x.side,
+    }));
     let byteSame = 0;
     for (const key of [...new Set([...a.keys(), ...b.keys()])].sort()) {
         const fa = a.get(key);
@@ -82,7 +98,13 @@ export const comparePart = (dirA, dirB, mask) => {
         const sizeOf = (root, f) => fs.statSync(path.join(root, f)).size;
         if (!fa || !fb) {
             const size = fa ? sizeOf(dirA, fa) : sizeOf(dirB, fb);
-            differing.push({ file: key, kind: fa ? 'only-A' : 'only-B', a: fa ? size : null, b: fb ? size : null, delta: fa ? -size : size });
+            differing.push({
+                file: key,
+                kind: fa ? 'only-A' : 'only-B',
+                a: fa ? size : null,
+                b: fb ? size : null,
+                delta: fa ? -size : size,
+            });
             continue;
         }
         const ba = fs.readFileSync(path.join(dirA, fa));
@@ -92,7 +114,8 @@ export const comparePart = (dirA, dirB, mask) => {
             continue;
         }
         // latin1: one char per byte, so the masks see what the Python prototype's byte regexes saw
-        if (mask(ba.toString('latin1')) !== mask(bb.toString('latin1'))) differing.push({ file: key, kind: 'code', a: ba.length, b: bb.length, delta: bb.length - ba.length });
+        if (mask(ba.toString('latin1')) !== mask(bb.toString('latin1')))
+            differing.push({ file: key, kind: 'code', a: ba.length, b: bb.length, delta: bb.length - ba.length });
     }
     differing.sort((x, y) => Math.abs(y.delta ?? 0) - Math.abs(x.delta ?? 0));
 
@@ -102,7 +125,8 @@ export const comparePart = (dirA, dirB, mask) => {
 export const compareTarget = (target, dirA, dirB, shas) => {
     const mask = masker(shas);
     const parts = {};
-    for (const [name, rel] of PARTS[target] || [[target, '.']]) parts[name] = comparePart(path.join(dirA, rel), path.join(dirB, rel), mask);
+    for (const [name, rel] of PARTS[target] || [[target, '.']])
+        parts[name] = comparePart(path.join(dirA, rel), path.join(dirB, rel), mask);
 
     return { identical: Object.values(parts).every(p => p.identical), parts };
 };
@@ -113,11 +137,16 @@ export const bundlesText = (target, pair, r, max = 6) => {
     const one = ([name, p]) => {
         const label = Object.keys(r.parts).length > 1 ? `${name} ` : '';
         if (p.identical) return `${label}code-identical (${files(p)}, ${p.files[0] - p.byteSame} differ byte for byte)`;
-        const list_ = p.differing.slice(0, max).map(d => `${d.file} ${d.kind === 'code' ? bytes(d.delta) : d.kind}`).join(', ');
+        const list_ = p.differing
+            .slice(0, max)
+            .map(d => `${d.file} ${d.kind === 'code' ? bytes(d.delta) : d.kind}`)
+            .join(', ');
 
         return `${label}differs in ${p.differing.length} of ${files(p)}: ${list_}${p.differing.length > max ? `, +${p.differing.length - max} more` : ''}`;
     };
-    const head = r.identical ? 'code-identical between sides (apart from mangled names, hashes, commit, signed config)' : 'code differs between sides';
+    const head = r.identical
+        ? 'code-identical between sides (apart from mangled names, hashes, commit, signed config)'
+        : 'code differs between sides';
 
     return `${target} ${pair}: ${head} — ${Object.entries(r.parts).map(one).join('; ')}`;
 };
@@ -143,13 +172,24 @@ export const compareRun = (run, targets) => {
             const B = run.sides[k];
             if (!A[t] || !B[t] || !exists(A[t]) || !exists(B[t])) continue;
             const pair = `${first}-${k}`;
-            const key = [BD_VERSION, sideCommit(A), A.profile, builtAt(A, t), sideCommit(B), B.profile, builtAt(B, t)].join('|');
+            const key = [
+                BD_VERSION,
+                sideCommit(A),
+                A.profile,
+                builtAt(A, t),
+                sideCommit(B),
+                B.profile,
+                builtAt(B, t),
+            ].join('|');
             const old = run.bundles && run.bundles[t] && run.bundles[t][pair];
             let r = old && old.key === key ? old : null;
             if (!r) {
                 const t0 = Date.now();
                 const shas = [A.sha, A.buildSha, B.sha, B.buildSha].filter(Boolean);
-                r = Object.assign({ v: BD_VERSION, key, at: new Date().toISOString(), ms: 0 }, compareTarget(t, A[t], B[t], shas));
+                r = Object.assign(
+                    { v: BD_VERSION, key, at: new Date().toISOString(), ms: 0 },
+                    compareTarget(t, A[t], B[t], shas),
+                );
                 r.ms = Date.now() - t0;
             }
             (results[t] ||= {})[pair] = r;
@@ -159,14 +199,18 @@ export const compareRun = (run, targets) => {
     if (Object.keys(results).length) {
         updateRun(run, fresh => {
             fresh.bundles = fresh.bundles || {};
-            for (const [t, pairs] of Object.entries(results)) fresh.bundles[t] = Object.assign({}, fresh.bundles[t], pairs);
+            for (const [t, pairs] of Object.entries(results))
+                fresh.bundles[t] = Object.assign({}, fresh.bundles[t], pairs);
         });
     }
 
     return lines;
 };
 /** Which targets run.json says are code-identical between every pair, e.g. ['web']. */
-export const identicalTargets = run => Object.entries(run.bundles || {}).filter(([, pairs]) => Object.values(pairs).length && Object.values(pairs).every(r => r.identical)).map(([t]) => t);
+export const identicalTargets = run =>
+    Object.entries(run.bundles || {})
+        .filter(([, pairs]) => Object.values(pairs).length && Object.values(pairs).every(r => r.identical))
+        .map(([t]) => t);
 
 if (import.meta.main) {
     const args = parseArgs();
@@ -174,11 +218,15 @@ if (import.meta.main) {
         const run = loadRun(args.run);
         const targets = list(args.targets).length ? list(args.targets) : Object.keys(PARTS);
         const lines = compareRun(run, targets);
-        if (!lines.length) log(`no target with a build on two sides (${targets.join(', ')}): build them first (build.mjs)`);
+        if (!lines.length)
+            log(`no target with a build on two sides (${targets.join(', ')}): build them first (build.mjs)`);
         for (const l of lines) log(l);
     } else {
         const [a, b] = args._;
-        if (!a || !b) throw new Error('usage: bundlediff.mjs --run=<id> [--targets=web,desktop] | <dirA> <dirB> [--shas=<a>,<b>]');
+        if (!a || !b)
+            throw new Error(
+                'usage: bundlediff.mjs --run=<id> [--targets=web,desktop] | <dirA> <dirB> [--shas=<a>,<b>]',
+            );
         const target = exists(path.join(a, 'dist')) && exists(path.join(a, 'build')) ? 'desktop' : 'web';
         const r = compareTarget(target, path.resolve(a), path.resolve(b), list(args.shas));
         log(bundlesText(target, 'A-B', r, 30));

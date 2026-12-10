@@ -64,8 +64,9 @@ so a `| flow | before | after |` table gives side-by-side players.
 gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body > "$TMPDIR/body.md"
 ```
 
-  then write the new body into a JSON file as `{"body": …}` and send it with `gh api -X PATCH
+then write the new body into a JSON file as `{"body": …}` and send it with `gh api -X PATCH
   repos/<owner>/<repo>/issues/comments/<id> --input <file.json>`.
+
 - Verify the result: `gh api -H "Accept: application/vnd.github.full+json"
   repos/<owner>/<repo>/issues/comments/<id> --jq .body_html` must contain one `<video` per clip.
 - No agent prefix, no "Generated with" footer, no severity labels. Bare `#123` only for real issue

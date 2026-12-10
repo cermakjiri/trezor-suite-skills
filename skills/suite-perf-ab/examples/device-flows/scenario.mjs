@@ -39,7 +39,8 @@ const round = n => Math.round(n * 10) / 10;
 
 export default {
     name: 'device-flows',
-    description: 'With a Trezor emulator connected, on a local regtest wallet: show and confirm a receive address, fill in a payment and confirm it on the device until it is signed (never sent), eject the wallet and sync it again.',
+    description:
+        'With a Trezor emulator connected, on a local regtest wallet: show and confirm a receive address, fill in a payment and confirm it on the device until it is signed (never sent), eject the wallet and sync it again.',
     page: 'page.js',
     cfg: { networks: ['regtest'], symbol: 'regtest', stableMs: 3000 },
     k: 4,
@@ -67,7 +68,9 @@ export default {
             // click "Show full address" (June) / "Verify on Trezor" (26.12) until Suite shows the device prompt
             name: 'reveal',
             node: async ({ page, ev }) => {
-                await page.click(`${T('@wallet/receive/reveal-address-button')}, ${T('@wallet/receive/verify-address-button')}`);
+                await page.click(
+                    `${T('@wallet/receive/reveal-address-button')}, ${T('@wallet/receive/verify-address-button')}`,
+                );
 
                 return ev(() => window.__A.devicePrompt(0));
             },
@@ -143,7 +146,13 @@ export default {
                 for (;;) {
                     const s = await ev(n => window.__A.nextPromptOrSigned(n), handled);
                     // restMs: the phase without the fixed waits and the controller calls (Suite and the device at work)
-                    if (s.signed) return { signed: 1, presses, pressMs: round(pressMs), restMs: round(performance.now() - t0 - pressMs - presses * PRESS_DELAY) };
+                    if (s.signed)
+                        return {
+                            signed: 1,
+                            presses,
+                            pressMs: round(pressMs),
+                            restMs: round(performance.now() - t0 - pressMs - presses * PRESS_DELAY),
+                        };
                     if (presses >= 10) throw new Error(`still not signed after ${presses} presses`);
                     handled = s.requests;
                     pressMs += await pressYes();
@@ -194,7 +203,12 @@ export default {
     idleCorrect: ['confirmAddr', 'sign', 'sync'],
     headline: [
         { key: 'reveal.ms', label: 'Show the address: click until the Trezor asks', unit: 'ms', dir: 'lower' },
-        { key: 'confirmAddr.afterPressMs', label: 'Address confirmed on the Trezor until Suite shows it', unit: 'ms', dir: 'lower' },
+        {
+            key: 'confirmAddr.afterPressMs',
+            label: 'Address confirmed on the Trezor until Suite shows it',
+            unit: 'ms',
+            dir: 'lower',
+        },
         { key: 'fill.taskMs', label: 'Fill in a payment, main-thread CPU', unit: 'ms', dir: 'lower' },
         { key: 'review.ms', label: 'Review & send: click until the Trezor asks', unit: 'ms', dir: 'lower' },
         { key: 'sign.ms', label: 'Confirm on the Trezor until signed', unit: 'ms', dir: 'lower' },
@@ -202,7 +216,8 @@ export default {
         { key: 'sync.ms', label: 'Add the wallet until it is synced', unit: 'ms', dir: 'lower' },
         { key: 'sync.taskMs', label: 'Add the wallet until it is synced, main-thread CPU', unit: 'ms', dir: 'lower' },
     ],
-    check: env => (env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status'),
+    check: env =>
+        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
     valid: rec => {
         const p = rec.phases;
         if (!(p.sign && p.sign.signed)) return 'the transaction was not signed';
@@ -210,5 +225,6 @@ export default {
 
         return true;
     },
-    line: rec => `presses ${rec.phases.sign && rec.phases.sign.presses} sync ${rec.phases.sync && rec.phases.sync.accounts} acc`,
+    line: rec =>
+        `presses ${rec.phases.sign && rec.phases.sign.presses} sync ${rec.phases.sync && rec.phases.sync.accounts} acc`,
 };

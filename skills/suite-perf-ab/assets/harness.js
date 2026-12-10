@@ -14,6 +14,4 @@
  * This placeholder exists only because the sandbox that wrote it could not delete files under
  * ~/.claude/skills. It is safe to remove.
  */
-throw new Error(
-    'harness.js is superseded — inject harness-core.js + adapters/suite-web.js instead',
-);
+throw new Error('harness.js is superseded — inject harness-core.js + adapters/suite-web.js instead');

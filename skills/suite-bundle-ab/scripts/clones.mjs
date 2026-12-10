@@ -81,13 +81,23 @@ const sayOnce = (() => {
         last = m;
     };
 })();
-const git = (args, cwd) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }).trim();
+const git = (args, cwd) =>
+    execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 1 << 28,
+    }).trim();
 const BUNDLE_HOME = process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
 const lockName = clone => `clone-${path.basename(clone)}`;
 const withCloneLock = async (clone, label, fn) => {
-    const h = await acquire(lockName(clone), { kind: 'bundle-ab', label }, {
-        onWait: ({ holder }) => sayOnce(`waiting for ${path.basename(clone)}: ${holderText(holder)}`),
-    });
+    const h = await acquire(
+        lockName(clone),
+        { kind: 'bundle-ab', label },
+        {
+            onWait: ({ holder }) => sayOnce(`waiting for ${path.basename(clone)}: ${holderText(holder)}`),
+        },
+    );
     try {
         return await fn();
     } finally {
@@ -124,7 +134,9 @@ const unpark = (clone, why) => {
         if (fs.existsSync(dir + PARKED)) fs.renameSync(dir + PARKED, dir);
     }
     fs.rmSync(file, { force: true });
-    say(`${why}: put back ${m.dirs.length ? m.dirs.join(', ') : 'nothing (no build dir existed)'} in ${path.basename(clone)}`);
+    say(
+        `${why}: put back ${m.dirs.length ? m.dirs.join(', ') : 'nothing (no build dir existed)'} in ${path.basename(clone)}`,
+    );
     return true;
 };
 const recoverStalePark = clone => {
@@ -144,7 +156,10 @@ const rigCloneOf = sha => {
     const dir = path.join(perfHome(), 'clones');
     if (!fs.existsSync(dir)) return null;
     // the plain build of the commit: a variant clone (<sha12>-<variant>.<profile>) carries other code
-    const names = fs.readdirSync(dir).filter(n => n === `${sha.slice(0, 12)}.release` || n === `${sha.slice(0, 12)}.preview`).sort();
+    const names = fs
+        .readdirSync(dir)
+        .filter(n => n === `${sha.slice(0, 12)}.release` || n === `${sha.slice(0, 12)}.preview`)
+        .sort();
     for (const name of names) {
         const clone = path.join(dir, name);
         try {
@@ -162,7 +177,13 @@ const yarnPathOf = clone => {
     return path.join(clone, m[1].trim());
 };
 const run = (argv, { cwd, env, logFile }) => {
-    const r = spawnSync(argv[0], argv.slice(1), { cwd, env: { ...process.env, ...env }, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] });
+    const r = spawnSync(argv[0], argv.slice(1), {
+        cwd,
+        env: { ...process.env, ...env },
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
     const out = `${r.stdout || ''}${r.stderr || ''}`;
     if (logFile) fs.writeFileSync(logFile, out);
     return { code: r.status, out };
@@ -188,7 +209,11 @@ const keepFetched = (clone, before) => {
     let n = 0;
     for (const f of zipsIn(path.join(clone, '.yarn', 'cache'))) {
         if (before.has(f) || shared.has(f)) continue;
-        fs.copyFileSync(path.join(clone, '.yarn', 'cache', f), path.join(sharedCache(), f), fs.constants.COPYFILE_FICLONE);
+        fs.copyFileSync(
+            path.join(clone, '.yarn', 'cache', f),
+            path.join(sharedCache(), f),
+            fs.constants.COPYFILE_FICLONE,
+        );
         n += 1;
     }
     return n;
@@ -202,13 +227,28 @@ const install = (clone, logDir) => {
     // over explicitly, 8 downloads at a time; the global folder (mirror) under $PERF_AB_HOME because
     // ~/.yarn is not writable from the sandbox.
     const base = { YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfHome(), 'yarn-global') };
-    const proxy = Object.fromEntries([['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy], ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy]].filter(([k, v]) => v && !process.env[k]));
+    const proxy = Object.fromEntries(
+        [
+            ['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy],
+            ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy],
+        ].filter(([k, v]) => v && !process.env[k]),
+    );
     const t0 = Date.now();
-    let r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], { cwd: clone, env: { ...base, YARN_ENABLE_NETWORK: '0' }, logFile: path.join(logDir, 'install.log') });
+    let r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], {
+        cwd: clone,
+        env: { ...base, YARN_ENABLE_NETWORK: '0' },
+        logFile: path.join(logDir, 'install.log'),
+    });
     if (r.code !== 0 && /YN0080/.test(r.out)) {
-        say('the offline cache lacks packages this revision locks: installing with the network (registry.yarnpkg.com must be allowed in the sandbox)');
+        say(
+            'the offline cache lacks packages this revision locks: installing with the network (registry.yarnpkg.com must be allowed in the sandbox)',
+        );
         for (let attempt = 1; attempt <= 5; attempt++) {
-            r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], { cwd: clone, env: { ...base, ...proxy, YARN_NETWORK_CONCURRENCY: '8' }, logFile: path.join(logDir, 'install-network.log') });
+            r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], {
+                cwd: clone,
+                env: { ...base, ...proxy, YARN_NETWORK_CONCURRENCY: '8' },
+                logFile: path.join(logDir, 'install-network.log'),
+            });
             if (r.code === 0 || !/ReadError|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|aborted/.test(r.out)) break;
             say(`the network aborted a download (attempt ${attempt}), retrying`);
         }
@@ -231,12 +271,18 @@ const install = (clone, logDir) => {
         }
     }
     const changes = (r.out.match(/YN0013.*│ (.*)/) || [])[1];
-    say(`yarn install done in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${changes || 'no package changes'}${reformatted.length ? ` · put back ${reformatted.length} manifests yarn only reformatted` : ''}`);
+    say(
+        `yarn install done in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${changes || 'no package changes'}${reformatted.length ? ` · put back ${reformatted.length} manifests yarn only reformatted` : ''}`,
+    );
 };
 const regenMessageSystem = (clone, logDir) => {
     if (!fs.existsSync(path.join(clone, 'suite-common/message-system/scripts/sign-config.ts'))) return;
     // the development key, like CI and the rig: sign-config throws on IS_CODESIGN_BUILD without the production one
-    const r = run([process.execPath, yarnPathOf(clone), 'workspace', '@suite-common/message-system', 'sign-config'], { cwd: clone, env: { IS_CODESIGN_BUILD: '' }, logFile: path.join(logDir, 'msgsys.log') });
+    const r = run([process.execPath, yarnPathOf(clone), 'workspace', '@suite-common/message-system', 'sign-config'], {
+        cwd: clone,
+        env: { IS_CODESIGN_BUILD: '' },
+        logFile: path.join(logDir, 'msgsys.log'),
+    });
     if (r.code !== 0) fail(`message-system sign-config in ${clone} failed — see ${logDir}/msgsys.log`);
     say("regenerated the message-system config from this revision's config.v1.json");
 };
@@ -249,13 +295,15 @@ const prepare = async () => {
     const doInstall = opt.install && !opt['no-install'];
     const platforms = opt.platforms.split(/[\s,]+/).filter(Boolean);
     let clone = source === 'fresh' ? null : rigCloneOf(sha);
-    if (!clone && source === 'rig') fail(`the rig has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`);
+    if (!clone && source === 'rig')
+        fail(`the rig has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`);
     if (clone) {
         // used as the rig left it: installed and prepped for this commit by build.mjs
         await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
             recoverStalePark(clone);
             const state = JSON.parse(fs.readFileSync(path.join(clone, '.perf-ab-build.json'), 'utf8'));
-            if (state.buildSha && state.buildSha !== sha) fail(`${clone} carries ${state.buildSha.slice(0, 12)}, not ${sha.slice(0, 12)}`);
+            if (state.buildSha && state.buildSha !== sha)
+                fail(`${clone} carries ${state.buildSha.slice(0, 12)}, not ${sha.slice(0, 12)}`);
             if (!(state.install && state.prep && state.prep['message-system'] && state.prep['message-system'].ok)) {
                 fail(`${clone} was never installed and prepped by the rig; use --clones fresh`);
             }
@@ -267,9 +315,15 @@ const prepare = async () => {
         fs.mkdirSync(logDir, { recursive: true });
         await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
             // clonefile, install and sign-config load the disk and cores: not beside a timed session
-            const slot = slotOff() ? null : await acquire('machine', { kind: 'build', label: `bundle-ab prepare ${sha.slice(0, 10)}` }, {
-                onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
-            });
+            const slot = slotOff()
+                ? null
+                : await acquire(
+                      'machine',
+                      { kind: 'build', label: `bundle-ab prepare ${sha.slice(0, 10)}` },
+                      {
+                          onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
+                      },
+                  );
             try {
                 await prepareFresh(clone, sha, doInstall, logDir);
             } finally {
@@ -279,7 +333,8 @@ const prepare = async () => {
     }
     if (platforms.includes('desktop')) {
         for (const d of ['packages/connect-data/files/firmware', 'packages/transport-bridge/dist/ui']) {
-            if (!fs.existsSync(path.join(clone, d))) fail(`${clone}/${d} is missing (the desktop build copies it) — run yarn build:essential there`);
+            if (!fs.existsSync(path.join(clone, d)))
+                fail(`${clone}/${d} is missing (the desktop build copies it) — run yarn build:essential there`);
         }
     }
     console.log(`CLONE=${clone}`);
@@ -314,16 +369,26 @@ const prepareFresh = async (clone, sha, doInstall, logDir) => {
 // ------------------------------------------------------------------ build
 const build = async () => {
     const { clone, sha, platform, label, out } = opt;
-    if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out) fail('build needs --clone --sha --platform web|desktop|desktop-main --label --out');
+    if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out)
+        fail('build needs --clone --sha --platform web|desktop|desktop-main --label --out');
     const users = cloneUsers(clone);
-    if (users.length) fail(`a suite-perf-ab session is serving ${clone}'s build (pids ${users.map(u => u.pid).join(', ')}); parking it would pull it from under that session — wait, or use --clones fresh`);
+    if (users.length)
+        fail(
+            `a suite-perf-ab session is serving ${clone}'s build (pids ${users.map(u => u.pid).join(', ')}); parking it would pull it from under that session — wait, or use --clones fresh`,
+        );
     const outDir = path.resolve(out);
     await withCloneLock(clone, `bundle-ab build ${label}/${platform}`, async () => {
         recoverStalePark(clone);
         // the slot before parking: a rig clone's build stays in place while this waits its turn
-        const slot = slotOff() ? null : await acquire('machine', { kind: 'build', label: `bundle-ab ${label}/${platform}` }, {
-            onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
-        });
+        const slot = slotOff()
+            ? null
+            : await acquire(
+                  'machine',
+                  { kind: 'build', label: `bundle-ab ${label}/${platform}` },
+                  {
+                      onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
+                  },
+              );
         let child = null;
         let interrupted = null;
         // On a signal the build is stopped first, then the parked dir comes back (finally below).
@@ -336,13 +401,31 @@ const build = async () => {
         try {
             const dirs = BUILD_DIRS[platform].filter(rel => fs.existsSync(path.join(clone, rel)));
             // The marker first: a kill between it and the renames still knows what to put back.
-            fs.writeFileSync(markerOf(clone), JSON.stringify({ pid: process.pid, label, platform, dirs: BUILD_DIRS[platform], at: new Date().toISOString() }));
+            fs.writeFileSync(
+                markerOf(clone),
+                JSON.stringify({
+                    pid: process.pid,
+                    label,
+                    platform,
+                    dirs: BUILD_DIRS[platform],
+                    at: new Date().toISOString(),
+                }),
+            );
             for (const rel of dirs) fs.renameSync(path.join(clone, rel), path.join(clone, rel) + PARKED);
             say(`parked ${dirs.length ? dirs.join(', ') : 'nothing (no build dir yet)'} in ${path.basename(clone)}`);
             if (!interrupted) {
-                const argv = platform === 'desktop-main'
-                    ? [path.join(SCRIPTS, 'build-main.js'), clone, label, outDir, sha]
-                    : [path.join(SCRIPTS, 'build-one.js'), clone, platform, label, outDir, sha, path.join(outDir, 'babel-cache')];
+                const argv =
+                    platform === 'desktop-main'
+                        ? [path.join(SCRIPTS, 'build-main.js'), clone, label, outDir, sha]
+                        : [
+                              path.join(SCRIPTS, 'build-one.js'),
+                              clone,
+                              platform,
+                              label,
+                              outDir,
+                              sha,
+                              path.join(outDir, 'babel-cache'),
+                          ];
                 const code = await new Promise(resolve => {
                     child = spawn(process.execPath, argv, {
                         stdio: ['ignore', 'inherit', 'inherit'],

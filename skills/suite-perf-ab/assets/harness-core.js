@@ -46,8 +46,8 @@
  */
 (() => {
     const P = {
-        commits: [],          // {t, fibers?, rendered?, mounted?, hostRendered?}
-        commitMode: 'count',  // 'off' | 'count' | 'stats'
+        commits: [], // {t, fibers?, rendered?, mounted?, hostRendered?}
+        commitMode: 'count', // 'off' | 'count' | 'stats'
         loaf: [],
         longtasks: [],
         events: [],
@@ -143,21 +143,35 @@
             onCommitFiberUnmount() {},
             setStrictMode() {},
             checkDCE() {},
-            on() {}, off() {}, emit() {},
-            sub() { return () => {}; },
-            getFiberRoots() { return new Set(); },
-            getInternalModuleRanges() { return []; },
-            registerInternalModuleStart() {}, registerInternalModuleStop() {},
+            on() {},
+            off() {},
+            emit() {},
+            sub() {
+                return () => {};
+            },
+            getFiberRoots() {
+                return new Set();
+            },
+            getInternalModuleRanges() {
+                return [];
+            },
+            registerInternalModuleStart() {},
+            registerInternalModuleStop() {},
         };
         Object.defineProperty(window, '__REACT_DEVTOOLS_GLOBAL_HOOK__', {
-            value: hook, configurable: true, writable: true,
+            value: hook,
+            configurable: true,
+            writable: true,
         });
         P.installed = true;
     }
 
     // ---------------------------------------------------------------- observers
     const support = {
-        loaf: false, longtask: false, event: false, shift: false,
+        loaf: false,
+        longtask: false,
+        event: false,
+        shift: false,
         memory: typeof performance.memory === 'object' && performance.memory !== null,
         exposedGc: typeof globalThis.gc === 'function',
         measureUAMemory: typeof performance.measureUserAgentSpecificMemory === 'function',
@@ -167,8 +181,11 @@
 
     const observe = (type, onEntries, extra) => {
         try {
-            new PerformanceObserver(list => onEntries(list.getEntries()))
-                .observe({ type, buffered: true, ...(extra || {}) });
+            new PerformanceObserver(list => onEntries(list.getEntries())).observe({
+                type,
+                buffered: true,
+                ...(extra || {}),
+            });
 
             return true;
         } catch (e) {
@@ -179,11 +196,13 @@
     support.loaf = observe('long-animation-frame', entries => {
         for (const e of entries) {
             P.loaf.push({
-                s: e.startTime, d: e.duration,
+                s: e.startTime,
+                d: e.duration,
                 // blockingDuration derives from the longest constituent task; it is NOT
                 // duration - 50, so never reconstruct it arithmetically.
                 b: e.blockingDuration,
-                rs: e.renderStart, sls: e.styleAndLayoutStart,
+                rs: e.renderStart,
+                sls: e.styleAndLayoutStart,
                 scripts: (e.scripts || []).map(x => ({
                     d: x.duration,
                     f: x.forcedStyleAndLayoutDuration,
@@ -201,15 +220,22 @@
 
     // durationThreshold 16 is the spec minimum Chrome honours. This reaches below the 50ms floor
     // that blinds longtask and LoAF — but only for trusted input.
-    support.event = observe('event', entries => {
-        for (const e of entries) {
-            P.events.push({
-                name: e.name, s: e.startTime, d: e.duration,
-                ps: e.processingStart, pe: e.processingEnd,
-                id: e.interactionId || 0,
-            });
-        }
-    }, { durationThreshold: 16 });
+    support.event = observe(
+        'event',
+        entries => {
+            for (const e of entries) {
+                P.events.push({
+                    name: e.name,
+                    s: e.startTime,
+                    d: e.duration,
+                    ps: e.processingStart,
+                    pe: e.processingEnd,
+                    id: e.interactionId || 0,
+                });
+            }
+        },
+        { durationThreshold: 16 },
+    );
 
     support.shift = observe('layout-shift', entries => {
         for (const e of entries) {
@@ -220,7 +246,11 @@
     // ---------------------------------------------------------------- helpers
     const nextFrame = () => new Promise(r => requestAnimationFrame(t => r(t)));
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const settle = async ms => { await nextFrame(); await nextFrame(); await sleep(ms == null ? 40 : ms); };
+    const settle = async ms => {
+        await nextFrame();
+        await nextFrame();
+        await sleep(ms == null ? 40 : ms);
+    };
     const pick = (sorted, p) =>
         sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
     const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
@@ -245,7 +275,7 @@
             groups.set(e.id, g);
         }
         const interactions = [...groups.values()].map(g => {
-            const best = g.slice().sort((a, b) => (b.d - a.d) || ((b.pe - b.ps) - (a.pe - a.ps)))[0];
+            const best = g.slice().sort((a, b) => b.d - a.d || b.pe - b.ps - (a.pe - a.ps))[0];
 
             return {
                 name: best.name,
@@ -276,7 +306,14 @@
 
             longTaskCount: lt.length,
             longTaskTotalMs: +sum(lt, e => e.d).toFixed(1),
-            longestTaskMs: +(lt.length ? Math.max.apply(null, lt.map(e => e.d)) : 0).toFixed(1),
+            longestTaskMs: +(
+                lt.length
+                    ? Math.max.apply(
+                          null,
+                          lt.map(e => e.d),
+                      )
+                    : 0
+            ).toFixed(1),
             tbtMs: +sum(lt, e => Math.max(0, e.d - 50)).toFixed(1),
 
             // false means the run produced no trusted input, so any latency number here would be
@@ -290,7 +327,10 @@
 
             // Trusted input arms hadRecentInput for 500ms, so standard CLS reads 0 in every
             // interaction run. The inclusive sum is the one that means anything here.
-            cls: +sum(sh.filter(s => !s.recent), s => s.v).toFixed(5),
+            cls: +sum(
+                sh.filter(s => !s.recent),
+                s => s.v,
+            ).toFixed(5),
             clsIncludingRecentInput: +sum(sh, s => s.v).toFixed(5),
         };
     };
@@ -302,7 +342,11 @@
         // Allocation pressure genuinely provokes a full GC, but leaves its own garbage behind —
         // which is why every consumer samples a MINIMUM over a window rather than one reading.
         async pressure(rounds) {
-            if (support.exposedGc) { globalThis.gc(); await sleep(20); return 'exposedGc'; }
+            if (support.exposedGc) {
+                globalThis.gc();
+                await sleep(20);
+                return 'exposedGc';
+            }
             for (let r = 0; r < (rounds || 4); r++) {
                 let junk = [];
                 for (let i = 0; i < 6; i++) {
@@ -347,11 +391,22 @@
     // turned off again afterwards.
     const PERSISTENT = () => [window, document, document.documentElement, document.body, window.visualViewport];
     const leakCounters = {
-        active: false, added: 0, removed: 0, observers: 0, disconnected: 0, intervals: 0, originals: null,
+        active: false,
+        added: 0,
+        removed: 0,
+        observers: 0,
+        disconnected: 0,
+        intervals: 0,
+        originals: null,
         on() {
             if (leakCounters.active) return;
             const et = EventTarget.prototype;
-            const o = { add: et.addEventListener, rm: et.removeEventListener, si: window.setInterval, ci: window.clearInterval };
+            const o = {
+                add: et.addEventListener,
+                rm: et.removeEventListener,
+                si: window.setInterval,
+                ci: window.clearInterval,
+            };
             leakCounters.originals = o;
             // Only growth on PERSISTENT targets is a leak signal. Listeners bound to throwaway
             // elements are legitimately never removed — the node dies and takes them with it, and
@@ -366,7 +421,10 @@
 
                 return o.rm.apply(this, args);
             };
-            window.setInterval = function (...args) { leakCounters.intervals += 1; return o.si.apply(window, args); };
+            window.setInterval = function (...args) {
+                leakCounters.intervals += 1;
+                return o.si.apply(window, args);
+            };
             for (const name of ['MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'PerformanceObserver']) {
                 const Orig = window[name];
                 if (!Orig) continue;
@@ -375,7 +433,10 @@
                     const inst = new Orig(...args);
                     leakCounters.observers += 1;
                     const disc = inst.disconnect.bind(inst);
-                    inst.disconnect = function () { leakCounters.disconnected += 1; return disc(); };
+                    inst.disconnect = function () {
+                        leakCounters.disconnected += 1;
+                        return disc();
+                    };
 
                     return inst;
                 };
@@ -399,9 +460,15 @@
             let cssRules = 0;
             try {
                 for (const sheet of document.styleSheets) {
-                    try { cssRules += sheet.cssRules.length; } catch (e) { /* cross-origin sheet */ }
+                    try {
+                        cssRules += sheet.cssRules.length;
+                    } catch (e) {
+                        /* cross-origin sheet */
+                    }
                 }
-            } catch (e) { /* ignore */ }
+            } catch (e) {
+                /* ignore */
+            }
 
             return {
                 listenersNet: leakCounters.added - leakCounters.removed,
@@ -418,9 +485,21 @@
     // Each takes {setup, act, reset} plus {k, warmup, mark, settleMs}. `act` is the thing being
     // measured; `reset` returns the app to the pre-act state without being measured.
     const H = {
-        nextFrame, sleep, settle, pick, agg, mem, heap, leakCounters, support, walkFibers,
+        nextFrame,
+        sleep,
+        settle,
+        pick,
+        agg,
+        mem,
+        heap,
+        leakCounters,
+        support,
+        walkFibers,
 
-        setCommitMode(mode) { P.commitMode = mode; return P.commitMode; },
+        setCommitMode(mode) {
+            P.commitMode = mode;
+            return P.commitMode;
+        },
 
         // Size the fiber tree once, so the cost of stats mode is known rather than guessed.
         census() {
@@ -446,7 +525,11 @@
             const t9 = performance.now();
             if (typeof performance.mark === 'function') {
                 performance.mark(`${name}-${i}-end`);
-                try { performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`); } catch (e) { /* ignore */ }
+                try {
+                    performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`);
+                } catch (e) {
+                    /* ignore */
+                }
             }
             const commits = P.commits.slice(c0);
 
@@ -467,7 +550,10 @@
             if (setup) await setup();
             const out = [];
             for (let i = 0; i < k; i++) {
-                if (reset) { await reset(i); await settle(resetSettleMs == null ? 90 : resetSettleMs); }
+                if (reset) {
+                    await reset(i);
+                    await settle(resetSettleMs == null ? 90 : resetSettleMs);
+                }
                 out.push(await H.run(name, i, act, settleMs));
             }
 
@@ -497,7 +583,9 @@
                 for (let f = 0; f < frames; f++) {
                     const frac = oneWay
                         ? (f + 1) / frames
-                        : (f < frames / 2 ? f / (frames / 2 - 1) : (frames - 1 - f) / (frames / 2 - 1));
+                        : f < frames / 2
+                          ? f / (frames / 2 - 1)
+                          : (frames - 1 - f) / (frames / 2 - 1);
                     target.scrollTop = Math.round(max * frac);
                     const t = await nextFrame();
                     stamps.push(+(t - prev).toFixed(2));
@@ -507,19 +595,32 @@
                 const t9 = performance.now();
                 if (typeof performance.mark === 'function') {
                     performance.mark(`${name}-${i}-end`);
-                    try { performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`); } catch (e) { /* ignore */ }
+                    try {
+                        performance.measure(`${name}-${i}`, `${name}-${i}-start`, `${name}-${i}-end`);
+                    } catch (e) {
+                        /* ignore */
+                    }
                 }
                 const sorted = stamps.slice().sort((a, b) => a - b);
-                out.push(Object.assign({
-                    i, frames: stamps.length,
-                    frameP50: pick(sorted, 50), frameP75: pick(sorted, 75), frameP95: pick(sorted, 95),
-                    frameMax: sorted[sorted.length - 1],
-                    framesOver16: stamps.filter(x => x > 16.7).length,
-                    framesOver33: stamps.filter(x => x > 33.4).length,
-                    wallMs: +(t9 - t0).toFixed(1),
-                    scrollMax: max,
-                    domNodes: document.querySelectorAll('*').length,
-                }, agg(t0, t9), { commits: P.commits.length - c0 }));
+                out.push(
+                    Object.assign(
+                        {
+                            i,
+                            frames: stamps.length,
+                            frameP50: pick(sorted, 50),
+                            frameP75: pick(sorted, 75),
+                            frameP95: pick(sorted, 95),
+                            frameMax: sorted[sorted.length - 1],
+                            framesOver16: stamps.filter(x => x > 16.7).length,
+                            framesOver33: stamps.filter(x => x > 33.4).length,
+                            wallMs: +(t9 - t0).toFixed(1),
+                            scrollMax: max,
+                            domNodes: document.querySelectorAll('*').length,
+                        },
+                        agg(t0, t9),
+                        { commits: P.commits.length - c0 },
+                    ),
+                );
                 await settle(120);
             }
 
@@ -569,15 +670,21 @@
             // Thresholds calibrated on one machine — run mem.calibrate() on this one before
             // trusting them, and treat "no" as "no leak this instrument can see".
             const heapLeak = slopePerCycle !== null && slopePerCycle > 64 * 1024 && driftBytes > 8 * 1024 * 1024;
-            const counterLeak = !!(base && last && (
-                last.observersNet - base.observersNet >= cycles * 0.5 ||
-                last.listenersNet - base.listenersNet >= cycles * 0.5 ||
-                last.intervals - base.intervals >= cycles * 0.5
-            ));
+            const counterLeak = !!(
+                base &&
+                last &&
+                (last.observersNet - base.observersNet >= cycles * 0.5 ||
+                    last.listenersNet - base.listenersNet >= cycles * 0.5 ||
+                    last.intervals - base.intervals >= cycles * 0.5)
+            );
 
             return {
-                cycles, samples, slopePerCycle, driftBytes,
-                baseCounters: base, finalCounters: last,
+                cycles,
+                samples,
+                slopePerCycle,
+                driftBytes,
+                baseCounters: base,
+                finalCounters: last,
                 verdict: heapLeak || counterLeak ? 'suspected' : 'none-detected',
                 evidence: { heapLeak, counterLeak },
                 confidence: support.exposedGc ? 'high' : 'medium',
@@ -596,7 +703,12 @@
         if (!A || A.seeded) return;
         if (A.ready && !A.ready()) return;
         clearInterval(poll);
-        try { A.seed(); A.seeded = true; } catch (e) { window.__seedError = String(e && e.message); }
+        try {
+            A.seed();
+            A.seeded = true;
+        } catch (e) {
+            window.__seedError = String(e && e.message);
+        }
     }, 25);
     setTimeout(() => clearInterval(poll), 60000);
 })();

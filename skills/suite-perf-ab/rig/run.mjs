@@ -60,7 +60,30 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RIG, parseArgs, numbers, loadRun, sideOf, resolveIn, repoRoot, readJson, writeJson, writeJsonSafe, log, loadavg, sleep, dur, importScenario, roleResolver, SESSION_FILE, SPARES, passArgv, PROFILES, powerState, powerKey } from './lib.mjs';
+import {
+    RIG,
+    parseArgs,
+    numbers,
+    loadRun,
+    sideOf,
+    resolveIn,
+    repoRoot,
+    readJson,
+    writeJson,
+    writeJsonSafe,
+    log,
+    loadavg,
+    sleep,
+    dur,
+    importScenario,
+    roleResolver,
+    SESSION_FILE,
+    SPARES,
+    passArgv,
+    PROFILES,
+    powerState,
+    powerKey,
+} from './lib.mjs';
 import { launch } from './launch.mjs';
 import { Pcore } from './pcore.mjs';
 import { acquire, holderText, slotOff, cloneOf, useClone } from './locks.mjs';
@@ -92,21 +115,30 @@ const markerNeedles = Object.keys(side.markers || {});
 // the automatic proof: the commit this side's bundle carries (build.mjs), and every other side's
 const commitOf = s => (s && (s.buildSha || s.sha)) || null;
 const OWN = commitOf(side);
-const FOREIGN = [...new Set(Object.entries(run.sides).filter(([k]) => k !== side.key).map(([, s]) => commitOf(s)).filter(c => c && c !== OWN))];
+const FOREIGN = [
+    ...new Set(
+        Object.entries(run.sides)
+            .filter(([k]) => k !== side.key)
+            .map(([, s]) => commitOf(s))
+            .filter(c => c && c !== OWN),
+    ),
+];
 const needles = [...new Set([...markerNeedles, ...(OWN ? [OWN] : []), ...FOREIGN])];
 const short = s => (s ? String(s).slice(0, 10) : '–');
 // the pass's role (plan.mjs passes it; by hand it is read from the run's plan.json and the out file name)
-const ROLE = args.role || (() => {
-    let passes = [];
-    try {
-        passes = readJson(path.join(run.dir, 'plan.json')).passes || [];
-    } catch {
-        // no plan: inferred from the name and the arguments
-    }
-    const m = path.basename(outFile).match(SESSION_FILE);
+const ROLE =
+    args.role ||
+    (() => {
+        let passes = [];
+        try {
+            passes = readJson(path.join(run.dir, 'plan.json')).passes || [];
+        } catch {
+            // no plan: inferred from the name and the arguments
+        }
+        const m = path.basename(outFile).match(SESSION_FILE);
 
-    return roleResolver(passes)(m ? m[1] : path.basename(outFile, '.json'), { cfg, altInject: ALT_INJECT });
-})();
+        return roleResolver(passes)(m ? m[1] : path.basename(outFile, '.json'), { cfg, altInject: ALT_INJECT });
+    })();
 // performance-core gate and watchdog (rig/pcore.mjs). The E limit is on efficiency-core time while
 // busy; quiet runs showed 0-0.8 ms at 4x and up to 12 ms (2 %) at 1x, a real migration 169 ms
 const PCORE = {
@@ -125,11 +157,32 @@ const PCORE = {
 // Written at once on every stage change and iteration boundary, anything else at most once a
 // second, and at least every 30 s as a keepalive (a stale snapshot means a frozen session).
 const SESSION = path.basename(outFile, '.json');
-const progressFile = args.progress === false ? null : path.resolve(typeof args.progress === 'string' ? args.progress : path.join(path.dirname(outFile), 'progress', `${SESSION}.json`));
+const progressFile =
+    args.progress === false
+        ? null
+        : path.resolve(
+              typeof args.progress === 'string'
+                  ? args.progress
+                  : path.join(path.dirname(outFile), 'progress', `${SESSION}.json`),
+          );
 const P = {
-    session: SESSION, side: side.key, pid: process.pid, startedAt: new Date(T0).toISOString(), updatedAt: null,
-    stage: 'start', stageAt: new Date(T0).toISOString(), rate: null, rates: RATES, rateIndex: null, iteration: null, k: K, warmup: WARMUP, phase: null,
-    unitsDone: 0, unitsTotal: K * RATES.length, iterMs: {},
+    session: SESSION,
+    side: side.key,
+    pid: process.pid,
+    startedAt: new Date(T0).toISOString(),
+    updatedAt: null,
+    stage: 'start',
+    stageAt: new Date(T0).toISOString(),
+    rate: null,
+    rates: RATES,
+    rateIndex: null,
+    iteration: null,
+    k: K,
+    warmup: WARMUP,
+    phase: null,
+    unitsDone: 0,
+    unitsTotal: K * RATES.length,
+    iterMs: {},
 };
 let lastWrite = 0;
 let trailing = null;
@@ -159,7 +212,10 @@ if (progressFile) {
         if (Date.now() - lastWrite >= 25000) writeProgress();
     }, 5000).unref();
 }
-for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+for (const [sig, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+]) {
     process.once(sig, () => {
         progress({ stage: 'interrupted', error: sig }, true);
         // Playwright's own handler closes the browser and exits; before the launch nothing else listens
@@ -171,12 +227,30 @@ for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
 let QUEUE_MS = 0;
 const timing = () => {
     const durationMs = Date.now() - T0;
-    const iterTotal = Object.values(P.iterMs).flat().reduce((s, x) => s + x, 0);
+    const iterTotal = Object.values(P.iterMs)
+        .flat()
+        .reduce((s, x) => s + x, 0);
 
-    return { startedAt: P.startedAt, durationMs, queueMs: QUEUE_MS, overheadMs: durationMs - QUEUE_MS - iterTotal, iterMs: P.iterMs };
+    return {
+        startedAt: P.startedAt,
+        durationMs,
+        queueMs: QUEUE_MS,
+        overheadMs: durationMs - QUEUE_MS - iterTotal,
+        iterMs: P.iterMs,
+    };
 };
 // a lock wait as the progress snapshot's `queued` stage
-const queued = (lock, what) => w => progress({ stage: 'queued', queue: { lock, what, holder: holderText(w.holder), ahead: w.ahead, since: new Date(Date.now() - w.waitedMs).toISOString() } });
+const queued = (lock, what) => w =>
+    progress({
+        stage: 'queued',
+        queue: {
+            lock,
+            what,
+            holder: holderText(w.holder),
+            ahead: w.ahead,
+            since: new Date(Date.now() - w.waitedMs).toISOString(),
+        },
+    });
 
 const pageFile = path.resolve(path.dirname(scenarioFile), scenario.page || 'page.js');
 const initScript = [
@@ -203,7 +277,12 @@ const PHASE_TIMEOUT_EXIT = 3;
 const withTimeout = (p, ms, phase) => {
     let t;
 
-    return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new PhaseTimeout(phase, ms)), ms); })]).finally(() => clearTimeout(t));
+    return Promise.race([
+        p,
+        new Promise((_, rej) => {
+            t = setTimeout(() => rej(new PhaseTimeout(phase, ms)), ms);
+        }),
+    ]).finally(() => clearTimeout(t));
 };
 // --alt-inject: ABBA inside the session over the measured iterations (0 I I 0 0 I I 0 …), so cost that
 // climbs from one iteration to the next falls on both halves alike; the warm-up alternates (0 I)
@@ -213,7 +292,15 @@ const injectAt = i => {
 
     return [1, 2].includes((i - WARMUP) % 4) ? ALT_INJECT : 0;
 };
-const PERF = ['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'LayoutCount', 'RecalcStyleCount', 'JSHeapUsedSize'];
+const PERF = [
+    'TaskDuration',
+    'ScriptDuration',
+    'LayoutDuration',
+    'RecalcStyleDuration',
+    'LayoutCount',
+    'RecalcStyleCount',
+    'JSHeapUsedSize',
+];
 const diffMetrics = (a, b) => {
     const ms = k => +((b[k] - a[k]) * 1000).toFixed(1);
     const task = ms('TaskDuration');
@@ -222,9 +309,13 @@ const diffMetrics = (a, b) => {
     const style = ms('RecalcStyleDuration');
 
     return {
-        taskMs: task, scriptMs: script, layoutMs: layout, styleMs: style,
+        taskMs: task,
+        scriptMs: script,
+        layoutMs: layout,
+        styleMs: style,
         otherMs: +(task - script - layout - style).toFixed(1),
-        layouts: b.LayoutCount - a.LayoutCount, styleRecalcs: b.RecalcStyleCount - a.RecalcStyleCount,
+        layouts: b.LayoutCount - a.LayoutCount,
+        styleRecalcs: b.RecalcStyleCount - a.RecalcStyleCount,
         heapEndMiB: +(b.JSHeapUsedSize / 1048576).toFixed(1),
     };
 };
@@ -244,7 +335,8 @@ const main = async () => {
         if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
         if (!slotOff(args.slot)) held.push(await acquire('machine', who, { onWait: queued('machine') }));
         QUEUE_MS = Date.now() - t0;
-        if (QUEUE_MS >= 1000) sideLog(`waited ${dur(QUEUE_MS)} for the ${USES_EMULATOR ? 'emulator and the machine' : 'machine'}`);
+        if (QUEUE_MS >= 1000)
+            sideLog(`waited ${dur(QUEUE_MS)} for the ${USES_EMULATOR ? 'emulator and the machine' : 'machine'}`);
         progress({ queueMs: QUEUE_MS });
         await session();
     } finally {
@@ -260,11 +352,21 @@ const session = async () => {
         sideLog('emulator', JSON.stringify(await tenv.prepare(run.emulator || {})));
     }
     progress({ stage: 'launch' });
-    const L = await launch(target, { repo, side, initScript, headed: !!args.headed, device, network, tag: `${run.id || path.basename(run.dir)}-${side.key}`, webBase: run.webBase });
+    const L = await launch(target, {
+        repo,
+        side,
+        initScript,
+        headed: !!args.headed,
+        device,
+        network,
+        tag: `${run.id || path.basename(run.dir)}-${side.key}`,
+        webBase: run.webBase,
+    });
     const { page, cdp } = L;
     const diag = [];
     page.on('console', m => {
-        if ((m.type() === 'error' || m.type() === 'warning') && diag.length < 200) diag.push(`${m.type()}: ${m.text().slice(0, 240)}`);
+        if ((m.type() === 'error' || m.type() === 'warning') && diag.length < 200)
+            diag.push(`${m.type()}: ${m.text().slice(0, 240)}`);
     });
     page.on('pageerror', e => {
         if (diag.length < 200) diag.push(`pageerror: ${String(e).slice(0, 300)}`);
@@ -272,20 +374,53 @@ const session = async () => {
     const ev = (fn, arg) => page.evaluate(fn, arg);
     const out = {
         meta: {
-            run: RUN_ID, side: side.key, label: side.label, rev: side.rev, sha: side.sha, buildSha: OWN, variant: side.variant || null, profile: side.profile || null,
-            build: target === 'desktop' ? side.desktop : side.web || side.url, target, device, network, slot: slotOff(args.slot) ? 'off' : 'machine',
-            scenario: scenario.name, cfg, k: K, rates: RATES, warmup: WARMUP, idleMs: IDLE_MS, altInject: ALT_INJECT, started,
+            run: RUN_ID,
+            side: side.key,
+            label: side.label,
+            rev: side.rev,
+            sha: side.sha,
+            buildSha: OWN,
+            variant: side.variant || null,
+            profile: side.profile || null,
+            build: target === 'desktop' ? side.desktop : side.web || side.url,
+            target,
+            device,
+            network,
+            slot: slotOff(args.slot) ? 'off' : 'machine',
+            scenario: scenario.name,
+            cfg,
+            k: K,
+            rates: RATES,
+            warmup: WARMUP,
+            idleMs: IDLE_MS,
+            altInject: ALT_INJECT,
+            started,
             // the pass arguments, so plan.mjs can tell a finished session of another configuration from this one
             argv: passArgv(process.argv.slice(2)),
             // the spare targets the scenario seeded: plan.mjs never pools sessions seeded differently
             spares: SPARES,
             // the power source at the start (and powerEnd at the end): aggregate never pools AC and battery sessions
             power: powerState(),
-            host: { cpu: os.cpus()[0] && os.cpus()[0].model, ncpu: os.cpus().length, memGiB: Math.round(os.totalmem() / 1073741824), os: `${os.platform()} ${os.release()}`, node: process.version, load: loadavg() },
+            host: {
+                cpu: os.cpus()[0] && os.cpus()[0].model,
+                ncpu: os.cpus().length,
+                memGiB: Math.round(os.totalmem() / 1073741824),
+                os: `${os.platform()} ${os.release()}`,
+                node: process.version,
+                load: loadavg(),
+            },
             browser: L.version,
         },
         complete: false,
-        env: null, seed: null, post: null, calib: {}, idle: {}, runs: [], end: null, hits: L.hits, diag,
+        env: null,
+        seed: null,
+        post: null,
+        calib: {},
+        idle: {},
+        runs: [],
+        end: null,
+        hits: L.hits,
+        diag,
     };
     const save = () => {
         out.meta.timing = timing();
@@ -300,56 +435,121 @@ const session = async () => {
 
     try {
         sideLog('open', L.base, out.meta.build, JSON.stringify(cfg));
-        sideLog(`power: ${out.meta.power.text}${out.meta.power.ok ? '' : ' — not what users time on: plan.mjs waits for AC power before timing and control sessions'}`);
-        if (ALT_INJECT && (K - WARMUP) % 4) sideLog(`alt-inject: ${K - WARMUP} measured iterations are not whole ABBA blocks (0 I I 0) — the naive landing keeps part of any in-session climb; the landing paired with neighbours, which the verdict reads, does not depend on it (k = warm-up + a multiple of 4 balances both)`);
+        sideLog(
+            `power: ${out.meta.power.text}${out.meta.power.ok ? '' : ' — not what users time on: plan.mjs waits for AC power before timing and control sessions'}`,
+        );
+        if (ALT_INJECT && (K - WARMUP) % 4)
+            sideLog(
+                `alt-inject: ${K - WARMUP} measured iterations are not whole ABBA blocks (0 I I 0) — the naive landing keeps part of any in-session climb; the landing paired with neighbours, which the verdict reads, does not depend on it (k = warm-up + a multiple of 4 balances both)`,
+            );
         await L.open();
-        await page.waitForFunction(() => window.__A && window.__H && (window.__A.ready ? window.__A.ready() : !!window.__H.store()), null, { timeout: 90000 });
+        await page.waitForFunction(
+            () => window.__A && window.__H && (window.__A.ready ? window.__A.ready() : !!window.__H.store()),
+            null,
+            { timeout: 90000 },
+        );
         progress({ stage: 'seed' });
         out.seed = await ev(() => (window.__A.seed ? window.__A.seed() : null));
         sideLog('seed', JSON.stringify(out.seed));
         const t0 = Date.now();
         try {
-            await page.waitForFunction(() => (window.__A.isReady ? window.__A.isReady() : window.__H.suiteReady()), null, { timeout: 180000, polling: 250 });
+            await page.waitForFunction(
+                () => (window.__A.isReady ? window.__A.isReady() : window.__H.suiteReady()),
+                null,
+                { timeout: 180000, polling: 250 },
+            );
         } catch (e) {
-            const s = await ev(() => ({ lifecycle: window.__H.store() && ((window.__H.state().suiteLifecycle || {}).lifecycle || window.__H.state().suite.lifecycle), text: document.body.innerText.slice(0, 300) })).catch(() => null);
+            const s = await ev(() => ({
+                lifecycle:
+                    window.__H.store() &&
+                    ((window.__H.state().suiteLifecycle || {}).lifecycle || window.__H.state().suite.lifecycle),
+                text: document.body.innerText.slice(0, 300),
+            })).catch(() => null);
             fail(`app did not get ready: ${JSON.stringify(s)}\n${diag.slice(0, 15).join('\n')}`);
         }
-        sideLog(`ready ${Date.now() - t0} ms after seeding${L.launches && L.launches() > 1 ? ` (desktop: ${L.launches()} launches until the probes caught the first load)` : ''}`);
+        sideLog(
+            `ready ${Date.now() - t0} ms after seeding${L.launches && L.launches() > 1 ? ` (desktop: ${L.launches()} launches until the probes caught the first load)` : ''}`,
+        );
         out.post = await ev(() => (window.__A.postInit ? window.__A.postInit() : null));
         sideLog('postInit', JSON.stringify(out.post).slice(0, 400));
         // page-provided tools (devtoolstooldiscovery, references/discovery.md): asked once here, lazily by the helpers that prefer them
         out.tools = await ev(() => window.__H.discover());
-        sideLog('tools', out.tools && out.tools.found ? out.tools.groups.map(g => `${g.name}${g.description ? ` (${g.description})` : ''}: ${g.tools.join(', ')}`).join('; ') : 'none (the page answered no devtoolstooldiscovery)');
+        sideLog(
+            'tools',
+            out.tools && out.tools.found
+                ? out.tools.groups
+                      .map(g => `${g.name}${g.description ? ` (${g.description})` : ''}: ${g.tools.join(', ')}`)
+                      .join('; ')
+                : 'none (the page answered no devtoolstooldiscovery)',
+        );
         // app: the Playwright ElectronApplication on desktop (main-process access: app.evaluate), undefined on web
         const ctxBase = { page, cdp, context: L.context, app: L.app, cfg, side, target, ev };
         if (scenario.nodeSetup) await scenario.nodeSetup(ctxBase);
-        if (scenario.route) sideLog('route', await ev(r => window.__H.goto(r.name, r.params), typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route));
+        if (scenario.route)
+            sideLog(
+                'route',
+                await ev(
+                    r => window.__H.goto(r.name, r.params),
+                    typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route,
+                ),
+            );
         await ev(() => window.__H.settle(1000));
 
         progress({ stage: 'checks' });
-        out.env = await ev(n => Object.assign(window.__H.env(n), { verify: window.__A.verify ? window.__A.verify() : null }), needles);
+        out.env = await ev(
+            n => Object.assign(window.__H.env(n), { verify: window.__A.verify ? window.__A.verify() : null }),
+            needles,
+        );
         out.env.desktopLaunches = L.launches ? L.launches() : null;
-        sideLog('env', JSON.stringify(Object.assign({}, out.env, { verify: undefined, support: undefined, build: undefined })));
-        if (out.env.coverageFiles !== 0 && !args.allowCoverage) fail(`build is coverage-instrumented (${out.env.coverageFiles} files) — not comparable; rebuild without INSTRUMENT_CODE`);
+        sideLog(
+            'env',
+            JSON.stringify(Object.assign({}, out.env, { verify: undefined, support: undefined, build: undefined })),
+        );
+        if (out.env.coverageFiles !== 0 && !args.allowCoverage)
+            fail(
+                `build is coverage-instrumented (${out.env.coverageFiles} files) — not comparable; rebuild without INSTRUMENT_CODE`,
+            );
         // React commits: react-dom registered with the init script's hook; else the hook wrapped one that was
         // already there (the page's early hook: every commit passes through from then on); else the page's own
         // count (suite.perf) when Suite ships one
-        const pageHook = !!(out.env.pageHook && out.env.pageHook.installed && (out.env.pageHook.renderers == null || out.env.pageHook.renderers >= 1));
+        const pageHook = !!(
+            out.env.pageHook &&
+            out.env.pageHook.installed &&
+            (out.env.pageHook.renderers == null || out.env.pageHook.renderers >= 1)
+        );
         const ownHook = !!(out.env.hook && out.env.renderers >= 1);
-        if (!ownHook && !out.env.hookWrapped && !pageHook) fail('React hook did not install before react-dom (commit counts would read 0)');
-        if (!ownHook) sideLog(`React commits counted ${out.env.hookWrapped ? "through the page's own early hook, wrapped after a late injection" : "by the page's own early hook (suite.perf)"}: the init script's hook was late`);
+        if (!ownHook && !out.env.hookWrapped && !pageHook)
+            fail('React hook did not install before react-dom (commit counts would read 0)');
+        if (!ownHook)
+            sideLog(
+                `React commits counted ${out.env.hookWrapped ? "through the page's own early hook, wrapped after a late injection" : "by the page's own early hook (suite.perf)"}: the init script's hook was late`,
+            );
         // which build ran: this side's commit in the loaded modules, and no other side's
         const b = out.env.build || {};
         const foreign = FOREIGN.filter(c => out.env.markers[c] > 0 || b.commit === c);
-        if (foreign.length) fail(`side ${side.key}: the running bundle carries the commit of ${foreign.map(c => `side ${Object.keys(run.sides).find(k => commitOf(run.sides[k]) === c)} (${short(c)})`).join(', ')} — wrong build`);
-        if (OWN && b.commit && b.commit !== OWN) fail(`side ${side.key}: the running bundle was built from ${short(b.commit)}, this side is ${short(OWN)} — a stale or wrong build`);
+        if (foreign.length)
+            fail(
+                `side ${side.key}: the running bundle carries the commit of ${foreign.map(c => `side ${Object.keys(run.sides).find(k => commitOf(run.sides[k]) === c)} (${short(c)})`).join(', ')} — wrong build`,
+            );
+        if (OWN && b.commit && b.commit !== OWN)
+            fail(
+                `side ${side.key}: the running bundle was built from ${short(b.commit)}, this side is ${short(OWN)} — a stale or wrong build`,
+            );
         const verified = !OWN ? null : out.env.markers[OWN] > 0 || b.commit === OWN ? true : 'offline';
         out.env.build = Object.assign({}, b, { expected: OWN, verified });
         const codesign = side.profile && PROFILES[side.profile] ? PROFILES[side.profile].codesign : null;
-        if (codesign !== null && b.release && b.release.codesign !== codesign) fail(`side ${side.key}: the running bundle is ${b.release.codesign ? '' : 'not '}a codesign build, its ${side.profile} profile says otherwise — a stale build`);
-        sideLog(`build ${b.commit ? short(b.commit) : 'commit not seen'}${b.release ? ` (${b.release.version}.${b.release.suiteType}${b.release.codesign ? '.codesign' : ''})` : ''} · ${verified === true ? "this side's commit ✓" : verified === 'offline' ? 'not in a loaded module yet: the build fingerprint vouches for it' : 'recorded (no expected commit: a deployed preview)'} · compiler output in ${b.sentinelModules ?? '–'} of ${b.modules ?? '–'} loaded modules`);
+        if (codesign !== null && b.release && b.release.codesign !== codesign)
+            fail(
+                `side ${side.key}: the running bundle is ${b.release.codesign ? '' : 'not '}a codesign build, its ${side.profile} profile says otherwise — a stale build`,
+            );
+        sideLog(
+            `build ${b.commit ? short(b.commit) : 'commit not seen'}${b.release ? ` (${b.release.version}.${b.release.suiteType}${b.release.codesign ? '.codesign' : ''})` : ''} · ${verified === true ? "this side's commit ✓" : verified === 'offline' ? 'not in a loaded module yet: the build fingerprint vouches for it' : 'recorded (no expected commit: a deployed preview)'} · compiler output in ${b.sentinelModules ?? '–'} of ${b.modules ?? '–'} loaded modules`,
+        );
         for (const [needle, want] of Object.entries(side.markers || {})) {
-            if (out.env.markers[needle] !== want) fail(`side ${side.key}: marker ${JSON.stringify(needle)} found in ${out.env.markers[needle]} modules, expected ${want} — wrong build?`);
+            if (out.env.markers[needle] !== want)
+                fail(
+                    `side ${side.key}: marker ${JSON.stringify(needle)} found in ${out.env.markers[needle]} modules, expected ${want} — wrong build?`,
+                );
         }
         if (scenario.check) {
             const problem = scenario.check(out.env, out);
@@ -368,7 +568,9 @@ const session = async () => {
         // performance cores (rig/pcore.mjs): timing, control and trial passes on macOS arm64
         pc = new Pcore(Object.assign({ role: ROLE, target, root: process.pid, log: (...a) => sideLog(...a) }, PCORE));
         if (await pc.init()) {
-            sideLog(`pcore: on (${ROLE} pass) — ${pc.meta.machine.pIndices ? `performance cores are os.cpus() ${pc.meta.machine.pIndices.join(',')}${pc.meta.machine.verified ? '' : ' (assumed)'}, ` : ''}need ${PCORE.need} free, efficiency time under contention or demotion (priority < ${pc.basePri()}) ≤ max(${PCORE.maxEcoreMs} ms, ${PCORE.maxEcorePct} %), ${PCORE.retries} retries`);
+            sideLog(
+                `pcore: on (${ROLE} pass) — ${pc.meta.machine.pIndices ? `performance cores are os.cpus() ${pc.meta.machine.pIndices.join(',')}${pc.meta.machine.verified ? '' : ' (assumed)'}, ` : ''}need ${PCORE.need} free, efficiency time under contention or demotion (priority < ${pc.basePri()}) ≤ max(${PCORE.maxEcoreMs} ms, ${PCORE.maxEcorePct} %), ${PCORE.retries} retries`,
+            );
         } else {
             sideLog(`pcore: off (${pc.meta.reason})`);
         }
@@ -380,13 +582,36 @@ const session = async () => {
             for (let attempt = 0; ; attempt++) {
                 try {
                     const gate = await pc.gate({
-                        ev, rate, budgetMs,
-                        onWait: w => progress(w.stage === 'pcore-wait'
-                            ? { stage: 'pcore-wait', gate: { free: w.free, total: w.total, need: w.need, since: new Date(w.since).toISOString() } }
-                            : { stage: 'ready', gate: { attempts: w.attempts, since: new Date(w.since).toISOString(), share: w.share, ghz: w.ghz, ref: w.ref } }),
+                        ev,
+                        rate,
+                        budgetMs,
+                        onWait: w =>
+                            progress(
+                                w.stage === 'pcore-wait'
+                                    ? {
+                                          stage: 'pcore-wait',
+                                          gate: {
+                                              free: w.free,
+                                              total: w.total,
+                                              need: w.need,
+                                              since: new Date(w.since).toISOString(),
+                                          },
+                                      }
+                                    : {
+                                          stage: 'ready',
+                                          gate: {
+                                              attempts: w.attempts,
+                                              since: new Date(w.since).toISOString(),
+                                              share: w.share,
+                                              ghz: w.ghz,
+                                              ref: w.ref,
+                                          },
+                                      },
+                            ),
                     });
                     // the watched renderer, for status and for anyone who wants to check it by hand
-                    if (pc.meta.renderer && (!P.renderer || P.renderer.pid !== pc.meta.renderer.pid)) progress({ renderer: pc.meta.renderer });
+                    if (pc.meta.renderer && (!P.renderer || P.renderer.pid !== pc.meta.renderer.pid))
+                        progress({ renderer: pc.meta.renderer });
 
                     return gate;
                 } catch (e) {
@@ -407,36 +632,68 @@ const session = async () => {
         // after a discarded attempt: the aborted work finishes, then the app goes back to the scenario's
         // start — its reset(), else after() and the start route — and the runner checks it got there;
         // nothing of the attempt is recorded, and an iteration that would start elsewhere never runs
-        const START = scenario.route ? (typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route) : null;
+        const START = scenario.route
+            ? typeof scenario.route === 'string'
+                ? { name: scenario.route }
+                : scenario.route
+            : null;
         const settleDiscarded = async (it, pending) => {
             if (pending) await Promise.race([pending.catch(() => {}), sleep(15000)]);
             await ev(ms => window.__H.drainAborted(ms), 60000).catch(() => null);
             await ev(() => window.__H.clearAbort()).catch(() => {});
             const from = await ev(() => window.__H.routeName()).catch(() => null);
-            const how = await ev(async ([x, route]) => {
-                const A = window.__A;
-                const H = window.__H;
-                if (A.reset) return { by: 'reset()', ok: (await A.reset(x)) !== false };
-                if (A.after) await A.after(x);
-                if (route && H.routeName() !== route.name) await H.goto(route.name, route.params);
+            const how = await ev(
+                async ([x, route]) => {
+                    const A = window.__A;
+                    const H = window.__H;
+                    if (A.reset) return { by: 'reset()', ok: (await A.reset(x)) !== false };
+                    if (A.after) await A.after(x);
+                    if (route && H.routeName() !== route.name) await H.goto(route.name, route.params);
 
-                return { by: A.after ? 'after() + goto' : 'goto', ok: true };
-            }, [it, START]).catch(e => ({ by: 'reset', ok: false, error: String(e.message || e).split('\n')[0] }));
-            const back = how.ok && (await page.waitForFunction(r => (!r || window.__H.routeName() === r) && window.__H.suiteReady(), START && START.name, { timeout: 30000, polling: 100 }).then(() => true, () => false));
+                    return { by: A.after ? 'after() + goto' : 'goto', ok: true };
+                },
+                [it, START],
+            ).catch(e => ({ by: 'reset', ok: false, error: String(e.message || e).split('\n')[0] }));
+            const back =
+                how.ok &&
+                (await page
+                    .waitForFunction(
+                        r => (!r || window.__H.routeName() === r) && window.__H.suiteReady(),
+                        START && START.name,
+                        { timeout: 30000, polling: 100 },
+                    )
+                    .then(
+                        () => true,
+                        () => false,
+                    ));
             const to = await ev(() => window.__H.routeName()).catch(() => null);
-            sideLog(`reset after the discard by ${how.by}: route ${from} → ${to}${START ? ` (start ${START.name})` : ''}${back ? '' : ' — NOT at the start'}`);
-            if (!back) throw new Error(`after a discarded attempt the app could not be brought back to its start (${how.error || `on ${to}${START ? `, start ${START.name}` : ''}, Suite ${back === false ? 'not ready' : 'unknown'}`}) — the session stops rather than measure an iteration that starts elsewhere`);
+            sideLog(
+                `reset after the discard by ${how.by}: route ${from} → ${to}${START ? ` (start ${START.name})` : ''}${back ? '' : ' — NOT at the start'}`,
+            );
+            if (!back)
+                throw new Error(
+                    `after a discarded attempt the app could not be brought back to its start (${how.error || `on ${to}${START ? `, start ${START.name}` : ''}, Suite ${back === false ? 'not ready' : 'unknown'}`}) — the session stops rather than measure an iteration that starts elsewhere`,
+                );
             await ev(() => window.__H.settle(200)).catch(() => {});
         };
         // what pushed a discarded attempt onto efficiency cores: other programs' load (contention, with
         // the performance capacity free meanwhile, this renderer left out) or a demotion of the thread
         const nP = pc.meta.machine && pc.meta.machine.pIndices ? pc.meta.machine.pIndices.length : null;
-        const freeText = f => (typeof f === 'number' ? `${f} of ${nP} performance cores free` : 'free performance capacity unknown');
+        const freeText = f =>
+            typeof f === 'number' ? `${f} of ${nP} performance cores free` : 'free performance capacity unknown';
         const discardOf = x => {
             if (x.watcher) return { cause: 'watcher', why: `the counter watcher failed (${x.watcher})` };
-            const how = [x.eDemotionMs > 0 && `while demoted (priority ${x.basePri} → ${x.minPri})`, x.eContentionMs > 0 && `under contention (${freeText(x.contentionFreeP)})`].filter(Boolean).join(' and ');
+            const how = [
+                x.eDemotionMs > 0 && `while demoted (priority ${x.basePri} → ${x.minPri})`,
+                x.eContentionMs > 0 && `under contention (${freeText(x.contentionFreeP)})`,
+            ]
+                .filter(Boolean)
+                .join(' and ');
 
-            return { cause: x.eDemotionMs >= x.eContentionMs ? 'demotion' : 'contention', why: `main thread ran ${x.eCountedMs} ms on efficiency cores ${how} (${x.eJudgedMs} ms judged of ${x.cpuMs} ms CPU)` };
+            return {
+                cause: x.eDemotionMs >= x.eContentionMs ? 'demotion' : 'contention',
+                why: `main thread ran ${x.eCountedMs} ms on efficiency cores ${how} (${x.eJudgedMs} ms judged of ${x.cpuMs} ms CPU)`,
+            };
         };
         const eCause = ds => {
             const demoted = ds.filter(d => d.cause === 'demotion');
@@ -444,13 +701,23 @@ const session = async () => {
             const failed = ds.filter(d => d.cause === 'watcher');
             const known = contended.filter(d => typeof d.contentionFreeP === 'number');
             const w = known.reduce((s, d) => s + Math.max(d.eContentionMs || 0, 0.1), 0);
-            const free = known.length ? +(known.reduce((s, d) => s + d.contentionFreeP * Math.max(d.eContentionMs || 0, 0.1), 0) / w).toFixed(1) : null;
+            const free = known.length
+                ? +(known.reduce((s, d) => s + d.contentionFreeP * Math.max(d.eContentionMs || 0, 0.1), 0) / w).toFixed(
+                      1,
+                  )
+                : null;
 
-            return [
-                demoted.length && `${demoted.length} demoted (priority ${Math.max(...demoted.map(d => d.basePri ?? -1))} → ${Math.min(...demoted.map(d => d.minPri ?? 99))}): a hidden or occluded window, App Nap or a background policy`,
-                contended.length && `${contended.length} under contention (${freeText(free)} meanwhile): other programs' load`,
-                failed.length && `${failed.length} with a failed counter watcher`,
-            ].filter(Boolean).join('; ') || 'unknown cause';
+            return (
+                [
+                    demoted.length &&
+                        `${demoted.length} demoted (priority ${Math.max(...demoted.map(d => d.basePri ?? -1))} → ${Math.min(...demoted.map(d => d.minPri ?? 99))}): a hidden or occluded window, App Nap or a background policy`,
+                    contended.length &&
+                        `${contended.length} under contention (${freeText(free)} meanwhile): other programs' load`,
+                    failed.length && `${failed.length} with a failed counter watcher`,
+                ]
+                    .filter(Boolean)
+                    .join('; ') || 'unknown cause'
+            );
         };
 
         let n = 0;
@@ -462,7 +729,9 @@ const session = async () => {
             const mi0 = await metrics();
             const idle = await ev(ms => window.__H.idleWindow(ms), IDLE_MS);
             out.idle[rate] = Object.assign(idle, diffMetrics(mi0, await metrics()));
-            sideLog(`${rate}x calib ${out.calib[rate].join('/')} ms; idle ${IDLE_MS} ms: task ${out.idle[rate].taskMs} ms, commits ${idle.commits}`);
+            sideLog(
+                `${rate}x calib ${out.calib[rate].join('/')} ms; idle ${IDLE_MS} ms: task ${out.idle[rate].taskMs} ms, commits ${idle.commits}`,
+            );
             P.iterMs[rate] ??= [];
             for (let i = 0; i < K; i++) {
                 const ti = Date.now();
@@ -491,10 +760,18 @@ const session = async () => {
                         P.gateWaitMs += gate.waitMs;
                         progress({ stage, gate: null, iterGateMs: waitMs });
                         // no measurement off the performance cores: a gate that cannot be met ends the session
-                        if (gate.timeout) throw new Error(`no performance core for ${SESSION} ${rate}x it ${i + 1}/${K}: ${gate.reason} — the session stops rather than measure there (plan.mjs --retries runs it again)`);
-                        if (gate.waitMs >= 1000) sideLog(`${rate}x it ${i + 1}/${K}: waited ${dur(gate.waitMs)} for a performance core · ${gate.attempts} ready checks, the last ${Math.round(gate.check.share * 100)} % on P at ${gate.check.ghz} GHz`);
+                        if (gate.timeout)
+                            throw new Error(
+                                `no performance core for ${SESSION} ${rate}x it ${i + 1}/${K}: ${gate.reason} — the session stops rather than measure there (plan.mjs --retries runs it again)`,
+                            );
+                        if (gate.waitMs >= 1000)
+                            sideLog(
+                                `${rate}x it ${i + 1}/${K}: waited ${dur(gate.waitMs)} for a performance core · ${gate.attempts} ready checks, the last ${Math.round(gate.check.share * 100)} % on P at ${gate.check.ghz} GHz`,
+                            );
                     }
-                    await ev(v => { window.__H.CFG.inject = v; }, inject);
+                    await ev(v => {
+                        window.__H.CFG.inject = v;
+                    }, inject);
                     it = { i, n: n++, rate };
                     rec = { rate, iter: i, n: it.n, inject, load1m: loadavg()[0], phases: {} };
                     // meant to be gated, but the gate turned off mid-session: aggregate leaves it out of "gated"
@@ -530,10 +807,18 @@ const session = async () => {
                             if (ph.node) {
                                 await ev(() => window.__H.windowStart());
                                 pending = ph.node(Object.assign({ it }, ctxBase));
-                                const own = await withTimeout(Promise.race([pending, stopped.promise]), PHASE_TIMEOUT, ph.name);
+                                const own = await withTimeout(
+                                    Promise.race([pending, stopped.promise]),
+                                    PHASE_TIMEOUT,
+                                    ph.name,
+                                );
                                 r = Object.assign(await ev(() => window.__H.windowEnd()), own || {});
                             } else {
-                                r = await withTimeout(ev(([name, x]) => window.__H.runPhase(name, x), [ph.name, it]), PHASE_TIMEOUT, ph.name);
+                                r = await withTimeout(
+                                    ev(([name, x]) => window.__H.runPhase(name, x), [ph.name, it]),
+                                    PHASE_TIMEOUT,
+                                    ph.name,
+                                );
                             }
                             if (hit) break;
                             // the phase gave up on the runner's budget itself (H.RUN.phaseTimeoutMs): a phase timeout too
@@ -570,23 +855,48 @@ const session = async () => {
                     // the watchdog judged; eTotalMs: all of it, isolated wake-ups too
                     const { cause, why } = discardOf(hit);
                     const d = {
-                        rate, iter: i, n: it.n, cause, eMs: hit.eCountedMs ?? null, eJudgedMs: hit.eJudgedMs ?? null, eTotalMs: hit.eMs ?? null, cpuMs: hit.cpuMs ?? null,
-                        eContentionMs: hit.eContentionMs ?? null, contentionFreeP: hit.contentionFreeP ?? null, eDemotionMs: hit.eDemotionMs ?? null, basePri: hit.basePri ?? null, minPri: hit.minPri ?? null,
-                        freeP: hit.freeP ?? null, eFreeP: hit.eFreeP ?? null, eFreeMinP: hit.eFreeMinP ?? null, watcher: hit.watcher || undefined, why, retry, at: new Date().toISOString(),
+                        rate,
+                        iter: i,
+                        n: it.n,
+                        cause,
+                        eMs: hit.eCountedMs ?? null,
+                        eJudgedMs: hit.eJudgedMs ?? null,
+                        eTotalMs: hit.eMs ?? null,
+                        cpuMs: hit.cpuMs ?? null,
+                        eContentionMs: hit.eContentionMs ?? null,
+                        contentionFreeP: hit.contentionFreeP ?? null,
+                        eDemotionMs: hit.eDemotionMs ?? null,
+                        basePri: hit.basePri ?? null,
+                        minPri: hit.minPri ?? null,
+                        freeP: hit.freeP ?? null,
+                        eFreeP: hit.eFreeP ?? null,
+                        eFreeMinP: hit.eFreeMinP ?? null,
+                        watcher: hit.watcher || undefined,
+                        why,
+                        retry,
+                        at: new Date().toISOString(),
                     };
                     pc.meta.discards.push(d);
                     P.discards += 1;
-                    P.discardLog = P.discardLog.concat(Object.assign({ iteration: i, retries: PCORE.retries }, d)).slice(-20);
-                    sideLog(`${rate}x it ${i + 1}/${K} discarded — ${why} · ${retry > PCORE.retries ? 'no retries left' : `retry ${retry}/${PCORE.retries}`}`);
+                    P.discardLog = P.discardLog
+                        .concat(Object.assign({ iteration: i, retries: PCORE.retries }, d))
+                        .slice(-20);
+                    sideLog(
+                        `${rate}x it ${i + 1}/${K} discarded — ${why} · ${retry > PCORE.retries ? 'no retries left' : `retry ${retry}/${PCORE.retries}`}`,
+                    );
                     progress({ phase: 'settle' }, true);
                     await settleDiscarded(it, pending);
                     if (retry > PCORE.retries) {
                         const mine = pc.meta.discards.filter(x => x.rate === rate && x.iter === i);
-                        throw new Error(`renderer main thread keeps landing on efficiency cores (${SESSION} ${rate}x it ${i + 1}/${K}: ${retry} discards, the last: ${why}) — ${eCause(mine)}`);
+                        throw new Error(
+                            `renderer main thread keeps landing on efficiency cores (${SESSION} ${rate}x it ${i + 1}/${K}: ${retry} discards, the last: ${why}) — ${eCause(mine)}`,
+                        );
                     }
                     // every retry takes a spare target (the next it.n): past the spares, the session stops
                     if (P.discards > SPARES) {
-                        throw new Error(`too many discarded iterations: ${P.discards} in this session, more than its ${SPARES} spare targets — ${eCause(pc.meta.discards)} (plan.mjs --retries runs the session again)`);
+                        throw new Error(
+                            `too many discarded iterations: ${P.discards} in this session, more than its ${SPARES} spare targets — ${eCause(pc.meta.discards)} (plan.mjs --retries runs the session again)`,
+                        );
                     }
                     kept = null;
                 }
@@ -594,31 +904,64 @@ const session = async () => {
                     // the shares are the main thread's only in thread scope; process scope counts the whole renderer
                     const thread = pc.meta.scope === 'thread';
                     pc.meta.kept.push({
-                        rate, iter: i, scope: pc.meta.scope, pMs: kept.pMs, eMs: kept.eMs, eJudgedMs: kept.eJudgedMs, eCountedMs: kept.eCountedMs, eHeadMs: kept.eHeadMs, cpuMs: kept.cpuMs,
-                        eSharePct: thread ? kept.eSharePct : null, eJudgedSharePct: thread ? kept.eJudgedSharePct : null, eContentionMs: kept.eContentionMs, eDemotionMs: kept.eDemotionMs, basePri: kept.basePri, minPri: kept.minPri,
-                        pGHz: kept.pGHz, freeP: kept.freeP, eFreeP: kept.eFreeP, eFreeMinP: kept.eFreeMinP, eSamples: kept.eSamples, waitMs, ready, retries: retry,
+                        rate,
+                        iter: i,
+                        scope: pc.meta.scope,
+                        pMs: kept.pMs,
+                        eMs: kept.eMs,
+                        eJudgedMs: kept.eJudgedMs,
+                        eCountedMs: kept.eCountedMs,
+                        eHeadMs: kept.eHeadMs,
+                        cpuMs: kept.cpuMs,
+                        eSharePct: thread ? kept.eSharePct : null,
+                        eJudgedSharePct: thread ? kept.eJudgedSharePct : null,
+                        eContentionMs: kept.eContentionMs,
+                        eDemotionMs: kept.eDemotionMs,
+                        basePri: kept.basePri,
+                        minPri: kept.minPri,
+                        pGHz: kept.pGHz,
+                        freeP: kept.freeP,
+                        eFreeP: kept.eFreeP,
+                        eFreeMinP: kept.eFreeMinP,
+                        eSamples: kept.eSamples,
+                        waitMs,
+                        ready,
+                        retries: retry,
                     });
                     // macOS's own placement, kept: aggregate reports it per side like any metric (pcore.eSharePct)
                     if (thread) rec.pcore = { eSharePct: kept.eSharePct, eJudgedSharePct: kept.eJudgedSharePct };
                 }
                 progress({ phase: 'after' });
                 rec.after = await ev(x => (window.__A.after ? window.__A.after(x) : null), it);
-                const errors = Object.entries(rec.phases).filter(([, p]) => p.error).map(([n, p]) => `${n}: ${p.error.split('\n')[0]}`);
+                const errors = Object.entries(rec.phases)
+                    .filter(([, p]) => p.error)
+                    .map(([n, p]) => `${n}: ${p.error.split('\n')[0]}`);
                 const verdict = scenario.valid ? scenario.valid(rec, cfg) : true;
-                rec.problem = errors.length ? errors.join('; ') : verdict === true || verdict === undefined ? null : String(verdict || 'invalid');
+                rec.problem = errors.length
+                    ? errors.join('; ')
+                    : verdict === true || verdict === undefined
+                      ? null
+                      : String(verdict || 'invalid');
                 out.runs.push(rec);
                 P.iterMs[rate].push(Date.now() - ti);
                 P.unitsDone += 1;
                 save();
                 progress({ phase: null }, true);
-                const phaseLine = Object.entries(rec.phases).map(([n, p]) => `${n} ${p.ms} ms task ${p.taskMs}`).join(' | ');
-                sideLog(`${rate}x #${i}${inject ? ` +${inject}ms` : ''}: ${phaseLine}${scenario.line ? ' ' + scenario.line(rec) : ''}${kept ? ` · E ${kept.eSharePct} % of ${kept.cpuMs} ms CPU (${kept.eMs} ms; judged ${kept.eJudgedMs}, counted ${kept.eCountedMs}${kept.eJudgedMs > kept.eCountedMs ? ' — the rest macOS placement' : ''}${kept.eSamples ? `, ${kept.eFreeP} P free next to it` : ''}), P ${kept.pGHz} GHz` : ''}${rec.gate ? ` · gate: ${rec.gate}` : ''}${rec.problem ? ' PROBLEM ' + rec.problem : ''}`);
+                const phaseLine = Object.entries(rec.phases)
+                    .map(([n, p]) => `${n} ${p.ms} ms task ${p.taskMs}`)
+                    .join(' | ');
+                sideLog(
+                    `${rate}x #${i}${inject ? ` +${inject}ms` : ''}: ${phaseLine}${scenario.line ? ' ' + scenario.line(rec) : ''}${kept ? ` · E ${kept.eSharePct} % of ${kept.cpuMs} ms CPU (${kept.eMs} ms; judged ${kept.eJudgedMs}, counted ${kept.eCountedMs}${kept.eJudgedMs > kept.eCountedMs ? ' — the rest macOS placement' : ''}${kept.eSamples ? `, ${kept.eFreeP} P free next to it` : ''}), P ${kept.pGHz} GHz` : ''}${rec.gate ? ` · gate: ${rec.gate}` : ''}${rec.problem ? ' PROBLEM ' + rec.problem : ''}`,
+                );
             }
         }
         await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
         out.end = await ev(() => (window.__A.verify ? window.__A.verify() : null));
         out.meta.powerEnd = powerState();
-        if (powerKey(out.meta.powerEnd) !== powerKey(out.meta.power)) sideLog(`power changed during the session: ${out.meta.power.text} → ${out.meta.powerEnd.text} — aggregate will not pool it with sessions on one source`);
+        if (powerKey(out.meta.powerEnd) !== powerKey(out.meta.power))
+            sideLog(
+                `power changed during the session: ${out.meta.power.text} → ${out.meta.powerEnd.text} — aggregate will not pool it with sessions on one source`,
+            );
         out.complete = true;
         out.meta.finished = new Date().toISOString();
         save();
@@ -626,7 +969,8 @@ const session = async () => {
         sideLog('written', outFile);
     } catch (e) {
         // the record keeps why the session failed (e.g. a renderer that keeps landing on efficiency cores)
-        if (e instanceof PhaseTimeout) out.failure = { kind: 'phase-timeout', phase: e.phase, ms: e.ms, detail: e.detail };
+        if (e instanceof PhaseTimeout)
+            out.failure = { kind: 'phase-timeout', phase: e.phase, ms: e.ms, detail: e.detail };
         if (!out.error) {
             out.error = String(e.message || e).split('\n')[0];
             save();
@@ -643,7 +987,17 @@ const session = async () => {
 await main().catch(e => {
     const timeout = e instanceof PhaseTimeout;
     // an interrupted session fails on the closed browser next: keep the cause
-    if (P.stage !== 'interrupted') progress({ stage: 'failed', error: String(e?.message ?? e).split('\n')[0].slice(0, 300), failure: timeout ? { kind: 'phase-timeout', phase: e.phase, ms: e.ms, detail: e.detail } : null }, true);
+    if (P.stage !== 'interrupted')
+        progress(
+            {
+                stage: 'failed',
+                error: String(e?.message ?? e)
+                    .split('\n')[0]
+                    .slice(0, 300),
+                failure: timeout ? { kind: 'phase-timeout', phase: e.phase, ms: e.ms, detail: e.detail } : null,
+            },
+            true,
+        );
     console.error(e?.stack ?? e);
     process.exit(timeout ? PHASE_TIMEOUT_EXIT : 1);
 });

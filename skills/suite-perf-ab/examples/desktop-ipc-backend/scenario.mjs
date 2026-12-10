@@ -33,7 +33,8 @@
  */
 export default {
     name: 'desktop-ipc-backend',
-    description: 'Spawn a desktop backend over IPC and time one call into it: CoinjoinBackend.getAccountInfo for a synthetic coinjoin account, as fetchAndUpdateAccountThunk calls it after a scan.',
+    description:
+        'Spawn a desktop backend over IPC and time one call into it: CoinjoinBackend.getAccountInfo for a synthetic coinjoin account, as fetchAndUpdateAccountThunk calls it after a scan.',
     page: 'page.js',
     cfg: { size: 'S', warm: 0 },
     phases: ['spawn', 'call'],
@@ -46,7 +47,12 @@ export default {
     idleCorrect: ['call'],
     headline: [
         { key: 'call.ms', label: 'Backend call round trip, wall', unit: 'ms', dir: 'lower' },
-        { key: 'call.taskCorrMs', label: 'Renderer CPU during the call (IPC copies, idle-corrected)', unit: 'ms', dir: 'lower' },
+        {
+            key: 'call.taskCorrMs',
+            label: 'Renderer CPU during the call (IPC copies, idle-corrected)',
+            unit: 'ms',
+            dir: 'lower',
+        },
         { key: 'spawn.ms', label: 'Backend process spawn, wall', unit: 'ms', dir: 'lower' },
     ],
     valid: rec => {

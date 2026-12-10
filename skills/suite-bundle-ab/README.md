@@ -59,15 +59,15 @@ bundles or dev builds, time builds or CI, or write the optimization.
 
 ## Requirements
 
-| | |
-| --- | --- |
-| A `trezor-suite` checkout with `node_modules` (`yarn`) | builds run in it, or in clones of it |
-| Node.js, bash, git | `ab.sh` and the zero-dependency scripts |
+|                                                                                                                    |                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| A `trezor-suite` checkout with `node_modules` (`yarn`)                                                             | builds run in it, or in clones of it                                                                                             |
+| Node.js, bash, git                                                                                                 | `ab.sh` and the zero-dependency scripts                                                                                          |
 | [`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill) installed at `~/.claude/skills/suite-perf-ab` | only for `--clones` and the loading part: they use its clones, its machine and emulator locks, its power gate and its statistics |
-| macOS on APFS | clones and browser profiles are `clonefile()` copies |
-| Playwright Chromium (`yarn playwright install chromium`) | the loading part |
-| Docker Desktop | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`) |
-| Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`) | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it |
+| macOS on APFS                                                                                                      | clones and browser profiles are `clonefile()` copies                                                                             |
+| Playwright Chromium (`yarn playwright install chromium`)                                                           | the loading part                                                                                                                 |
+| Docker Desktop                                                                                                     | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`)                              |
+| Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`)                    | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it                                         |
 
 Clones live in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`). Keep loading runs
 there too (`runs/<name>`), not in a temporary folder.

@@ -48,8 +48,34 @@ import { pathToFileURL } from 'node:url';
 import { isBuiltin } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
-import { parseArgs, list, runDir, repoRoot, importFromRepo, git, readJson, writeJson, writeJsonSafe, tryJson, exists } from './lib.mjs';
-import { log, dur, clock, sleep, loadavg, powerState, powerKey, median, permutationP, separated, called, minP, CALL_P } from './lib.mjs';
+import {
+    parseArgs,
+    list,
+    runDir,
+    repoRoot,
+    importFromRepo,
+    git,
+    readJson,
+    writeJson,
+    writeJsonSafe,
+    tryJson,
+    exists,
+} from './lib.mjs';
+import {
+    log,
+    dur,
+    clock,
+    sleep,
+    loadavg,
+    powerState,
+    powerKey,
+    median,
+    permutationP,
+    separated,
+    called,
+    minP,
+    CALL_P,
+} from './lib.mjs';
 
 const SELF = import.meta.filename;
 const TASKPOLICY = '/usr/sbin/taskpolicy';
@@ -57,7 +83,20 @@ const TASKPOLICY = '/usr/sbin/taskpolicy';
 const PROTOCOL = 4;
 
 // what a config leaves out (references/fnbench.md has the whole schema)
-const DEFAULTS = { sessions: 6, rounds: 8, budgetMin: 10, minBlockMs: 1, warmupMs: 200, warmupCalls: 100, gc: false, metric: 'cpu', inputs: 'settled', external: [], esbuild: {}, nodeArgs: [] };
+const DEFAULTS = {
+    sessions: 6,
+    rounds: 8,
+    budgetMin: 10,
+    minBlockMs: 1,
+    warmupMs: 200,
+    warmupCalls: 100,
+    gc: false,
+    metric: 'cpu',
+    inputs: 'settled',
+    external: [],
+    esbuild: {},
+    nodeArgs: [],
+};
 // the smallest plan the budget may cut to: 4 v 4 separated is p 0.029; one forward and one reversed round
 const MIN_SESSIONS = 4;
 const MIN_ROUNDS = 2;
@@ -86,7 +125,17 @@ const HEARTBEAT_MS = 30000;
 // sessions measure on AC power without Low Power Mode, as plan.mjs's: they wait, and past 10 min say to ask the user
 const POWER_POLL_MS = 5000;
 const POWER_ASK_MS = 600000;
-const LOADERS = { '.ts': 'ts', '.mts': 'ts', '.cts': 'ts', '.tsx': 'tsx', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx', '.json': 'json' };
+const LOADERS = {
+    '.ts': 'ts',
+    '.mts': 'ts',
+    '.cts': 'ts',
+    '.tsx': 'tsx',
+    '.js': 'js',
+    '.mjs': 'js',
+    '.cjs': 'js',
+    '.jsx': 'jsx',
+    '.json': 'json',
+};
 // esbuild's resolve order, for imports resolved against a variant's tree
 const RESOLVE_EXTS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.json'];
 
@@ -109,7 +158,14 @@ const fmtMed = (med, r) => {
 
     return `${(med / k).toPrecision(4)} ${u}${r ? ` [${(r[0] / k).toPrecision(4)}–${(r[1] / k).toPrecision(4)}]` : ''}`;
 };
-const fmtX = r => (typeof r !== 'number' || !Number.isFinite(r) ? '–' : r >= 100 ? r.toFixed(0) : r >= 10 ? r.toFixed(1) : r.toFixed(3));
+const fmtX = r =>
+    typeof r !== 'number' || !Number.isFinite(r)
+        ? '–'
+        : r >= 100
+          ? r.toFixed(0)
+          : r >= 10
+            ? r.toFixed(1)
+            : r.toFixed(3);
 const even = x => Math.max(2, 2 * Math.floor(x / 2));
 const blocks = n => `${n} block${n === 1 ? '' : 's'}`;
 
@@ -139,7 +195,8 @@ const importsHash = file => {
 
     return h.digest('hex').slice(0, 16);
 };
-const buildKeyOf = cfg => keyOf({ revs: cfg.revs, variants: cfg.variants, entry: cfg.entry, external: cfg.external, esbuild: cfg.esbuild });
+const buildKeyOf = cfg =>
+    keyOf({ revs: cfg.revs, variants: cfg.variants, entry: cfg.entry, external: cfg.external, esbuild: cfg.esbuild });
 // what a session measures: the bundles' recipe, the config's functions (by source) and settings, the
 // modules it imports (by content); a size's shape, items, reps and rounds are in that size's plan key,
 // and the budget, session count, model and describe() change no session's numbers
@@ -147,10 +204,24 @@ const measureKeyOf = cfg =>
     keyOf({
         build: buildKeyOf(cfg),
         imports: importsHash(cfg.file),
-        ...Object.fromEntries(['ref', 'controls', 'makeInput', 'call', 'normalize', 'inputs', 'gc', 'minBlockMs', 'warmupMs', 'warmupCalls', 'nodeArgs'].map(k => [k, cfg[k] ?? null])),
+        ...Object.fromEntries(
+            [
+                'ref',
+                'controls',
+                'makeInput',
+                'call',
+                'normalize',
+                'inputs',
+                'gc',
+                'minBlockMs',
+                'warmupMs',
+                'warmupCalls',
+                'nodeArgs',
+            ].map(k => [k, cfg[k] ?? null]),
+        ),
     });
 // 'A' or 'B' for a plain revision, 'H' for a hybrid (per-file overrides, or another base)
-const sideOf = v => (v.files && Object.keys(v.files).length) || !['A', 'B'].includes(v.base) ? 'H' : v.base;
+const sideOf = v => ((v.files && Object.keys(v.files).length) || !['A', 'B'].includes(v.base) ? 'H' : v.base);
 
 const loadConfig = async file => {
     if (!file) throw new Error('--config=<file> is required (references/fnbench.md)');
@@ -164,9 +235,11 @@ const loadConfig = async file => {
     for (const k of ['call', 'makeInput']) if (typeof c[k] !== 'function') fail(`${k} must be a function`);
     if (!c.entry) fail('entry: { <export>: <repo path or package> } is required');
     if (!c.sizes || !Object.keys(c.sizes).length) fail('sizes: { <name>: { shape: {…} } } needs a size');
-    for (const [s, z] of Object.entries(c.sizes)) if (!z || !z.shape || typeof z.shape !== 'object') fail(`sizes.${s}.shape is required`);
+    for (const [s, z] of Object.entries(c.sizes))
+        if (!z || !z.shape || typeof z.shape !== 'object') fail(`sizes.${s}.shape is required`);
     // what the sizes stand for in real use: text for the table and the report, never part of a session's key
-    for (const [s, z] of Object.entries(c.sizes)) if (z.inUse !== undefined && typeof z.inUse !== 'string') fail(`sizes.${s}.inUse must be a string`);
+    for (const [s, z] of Object.entries(c.sizes))
+        if (z.inUse !== undefined && typeof z.inUse !== 'string') fail(`sizes.${s}.inUse must be a string`);
     if (c.inUse !== undefined && typeof c.inUse !== 'string') fail('inUse must be a string');
     const variants = c.variants ?? { A: { base: 'A' }, B: { base: 'B' } };
     for (const [name, v] of Object.entries(variants)) {
@@ -178,19 +251,48 @@ const loadConfig = async file => {
     const ref = c.ref ?? pure('B');
     if (!variants[ref]) fail(`ref '${ref}' is not a variant`);
     const controls = { aa: pure('A'), twice: ref, ...c.controls };
-    for (const [k, v] of Object.entries(controls)) if (v && !variants[v]) fail(`controls.${k}: '${v}' is not a variant`);
+    for (const [k, v] of Object.entries(controls))
+        if (v && !variants[v]) fail(`controls.${k}: '${v}' is not a variant`);
     if (c.metric && !['cpu', 'wall'].includes(c.metric)) fail("metric: 'cpu' or 'wall'");
     if (c.inputs && !['settled', 'fresh'].includes(c.inputs)) fail("inputs: 'settled' or 'fresh'");
     if (c.model && typeof c.model.cost !== 'function') fail('model.cost must be a function of the shape');
 
-    return { ...DEFAULTS, ...c, variants, ref, controls, pureA: pure('A'), pureB: pure('B'), file: abs, dir: path.dirname(abs), name: c.name ?? path.basename(path.dirname(abs)) };
+    return {
+        ...DEFAULTS,
+        ...c,
+        variants,
+        ref,
+        controls,
+        pureA: pure('A'),
+        pureB: pure('B'),
+        file: abs,
+        dir: path.dirname(abs),
+        name: c.name ?? path.basename(path.dirname(abs)),
+    };
 };
 
 /** The timed items: every variant, the A/A copy (a second instance of controls.aa's bundle) and the 2x block of controls.twice. */
 const itemsOf = cfg => {
-    const items = Object.entries(cfg.variants).map(([name, v]) => ({ name, variant: name, role: 'variant', side: sideOf(v) }));
-    if (cfg.controls.aa) items.push({ name: `${cfg.controls.aa}2`, variant: cfg.controls.aa, role: 'aa', side: sideOf(cfg.variants[cfg.controls.aa]) });
-    if (cfg.controls.twice) items.push({ name: `${cfg.controls.twice}2x`, variant: cfg.controls.twice, role: 'twice', side: sideOf(cfg.variants[cfg.controls.twice]) });
+    const items = Object.entries(cfg.variants).map(([name, v]) => ({
+        name,
+        variant: name,
+        role: 'variant',
+        side: sideOf(v),
+    }));
+    if (cfg.controls.aa)
+        items.push({
+            name: `${cfg.controls.aa}2`,
+            variant: cfg.controls.aa,
+            role: 'aa',
+            side: sideOf(cfg.variants[cfg.controls.aa]),
+        });
+    if (cfg.controls.twice)
+        items.push({
+            name: `${cfg.controls.twice}2x`,
+            variant: cfg.controls.twice,
+            role: 'twice',
+            side: sideOf(cfg.variants[cfg.controls.twice]),
+        });
     const names = items.map(i => i.name);
     const dup = names.find((n, i) => names.indexOf(n) !== i);
     if (dup) throw new Error(`item name ${dup} is taken twice: rename the variant (controls add <aa>2 and <twice>2x)`);
@@ -202,11 +304,14 @@ const forwardOrder = (items, first) => {
     const rank = { variant: 0, aa: 1, twice: 2 };
     const sides = first === 'A' ? ['A', 'H', 'B'] : ['B', 'H', 'A'];
 
-    return sides.flatMap(s => items.filter(i => i.side === s).toSorted((a, b) => rank[a.role] - rank[b.role])).map(i => i.name);
+    return sides
+        .flatMap(s => items.filter(i => i.side === s).toSorted((a, b) => rank[a.role] - rank[b.role]))
+        .map(i => i.name);
 };
 
 // ------------------------------------------------------------------ build
-const gitBuf = (repo, args) => execFileSync('git', ['-C', repo, ...args], { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
+const gitBuf = (repo, args) =>
+    execFileSync('git', ['-C', repo, ...args], { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'pipe'] });
 const resolveRev = (repo, rev) => {
     try {
         return git(['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], repo);
@@ -234,20 +339,33 @@ const nativeAddons = repo => {
     const nm = path.join(repo, 'node_modules');
     const found = [];
     const check = (name, e, dir) => {
-        if (!e.isSymbolicLink() && (exists(path.join(dir, 'binding.gyp')) || exists(path.join(dir, 'prebuilds')))) found.push(name);
+        if (!e.isSymbolicLink() && (exists(path.join(dir, 'binding.gyp')) || exists(path.join(dir, 'prebuilds'))))
+            found.push(name);
     };
     for (const e of fs.readdirSync(nm, { withFileTypes: true })) {
         if (e.name.startsWith('.')) continue;
         if (!e.name.startsWith('@')) check(e.name, e, path.join(nm, e.name));
-        else if (e.isDirectory()) for (const s of fs.readdirSync(path.join(nm, e.name), { withFileTypes: true })) check(`${e.name}/${s.name}`, s, path.join(nm, e.name, s.name));
+        else if (e.isDirectory())
+            for (const s of fs.readdirSync(path.join(nm, e.name), { withFileTypes: true }))
+                check(`${e.name}/${s.name}`, s, path.join(nm, e.name, s.name));
     }
 
     return found;
 };
 /** A specifier's package name: 'bcrypto/lib/x' → 'bcrypto', '@scope/pkg/x' → '@scope/pkg'. */
-const packageOf = spec => spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+const packageOf = spec =>
+    spec
+        .split('/')
+        .slice(0, spec.startsWith('@') ? 2 : 1)
+        .join('/');
 /** The installed versions of the packages a bundle loads at run time from the checkout's node_modules. */
-const externalVersions = (repo, names) => Object.fromEntries([...names].filter(n => !isBuiltin(n)).sort().map(n => [n, tryJson(path.join(repo, 'node_modules', n, 'package.json'))?.version ?? null]));
+const externalVersions = (repo, names) =>
+    Object.fromEntries(
+        [...names]
+            .filter(n => !isBuiltin(n))
+            .sort()
+            .map(n => [n, tryJson(path.join(repo, 'node_modules', n, 'package.json'))?.version ?? null]),
+    );
 /** The bundles import externals from their own folder: a node_modules link to the checkout's. */
 const linkNodeModules = (repo, out) => {
     const link = path.join(out, 'node_modules');
@@ -291,18 +409,30 @@ const build = async (cfg, repo, dir, { rebuild, slot }) => {
         const sha = resolveRev(repo, rev);
         revs[n] = { rev, sha, subject: git(['log', '-1', '--format=%s', sha], repo) };
     }
-    const key = keyOf({ cfg: cfg.buildKey, revs: Object.values(revs).map(r => r.sha), esbuild: esbuild.version, node: process.versions.node.split('.')[0] });
+    const key = keyOf({
+        cfg: cfg.buildKey,
+        revs: Object.values(revs).map(r => r.sha),
+        esbuild: esbuild.version,
+        node: process.versions.node.split('.')[0],
+    });
     const prev = tryJson(path.join(dir, 'build.json'));
     if (!rebuild && prev?.key === key) {
         // the cache holds only when the files on disk are the ones recorded and the externals did not move
-        const changedFile = Object.entries(prev.variants).find(([, v]) => !exists(path.join(dir, v.bundle)) || sha256(fs.readFileSync(path.join(dir, v.bundle))) !== v.sha256)?.[0];
-        const moved = JSON.stringify(externalVersions(repo, Object.keys(prev.externals ?? {}))) !== JSON.stringify(prev.externals ?? {});
+        const changedFile = Object.entries(prev.variants).find(
+            ([, v]) =>
+                !exists(path.join(dir, v.bundle)) || sha256(fs.readFileSync(path.join(dir, v.bundle))) !== v.sha256,
+        )?.[0];
+        const moved =
+            JSON.stringify(externalVersions(repo, Object.keys(prev.externals ?? {}))) !==
+            JSON.stringify(prev.externals ?? {});
         if (!changedFile && !moved) {
             log(`build: cached (${Object.keys(prev.variants).join(', ')}; --rebuild to redo)`);
 
             return prev;
         }
-        log(`build: ${changedFile ? `${changedFile}.mjs is not the bundle build.json recorded` : 'an external package changed its version'}, rebuilding`);
+        log(
+            `build: ${changedFile ? `${changedFile}.mjs is not the bundle build.json recorded` : 'an external package changed its version'}, rebuilding`,
+        );
     }
     const h = await slot('build', 'build');
     try {
@@ -326,13 +456,32 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
     const external = [...new Set([...nativeAddons(repo), ...cfg.external])];
     fs.mkdirSync(out, { recursive: true });
     linkNodeModules(repo, out);
-    const contents = entrySource(cfg, repo, rel => Object.values(trees).some(t => t.has(rel)) || exists(path.join(repo, rel)));
+    const contents = entrySource(
+        cfg,
+        repo,
+        rel => Object.values(trees).some(t => t.has(rel)) || exists(path.join(repo, rel)),
+    );
     const repoRel = p => {
         const rel = path.relative(repo, p);
 
-        return rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.split(path.sep).includes('node_modules') ? rel : null;
+        return rel && !rel.startsWith('..') && !path.isAbsolute(rel) && !rel.split(path.sep).includes('node_modules')
+            ? rel
+            : null;
     };
-    const result = { key, at: new Date().toISOString(), repo, head: git(['rev-parse', 'HEAD'], repo), esbuild: esbuild.version, node: process.version, revs, external, entry: contents, changed: [], variants: {}, warnings: [] };
+    const result = {
+        key,
+        at: new Date().toISOString(),
+        repo,
+        head: git(['rev-parse', 'HEAD'], repo),
+        esbuild: esbuild.version,
+        node: process.version,
+        revs,
+        external,
+        entry: contents,
+        changed: [],
+        variants: {},
+        warnings: [],
+    };
     const inputsOf = {};
     const usedExternals = new Set();
     for (const f of fs.readdirSync(out)) if (f.endsWith('.tmp')) fs.rmSync(path.join(out, f), { force: true });
@@ -353,7 +502,12 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
         // from, so a disk file that agrees with the tree is returned too (and a disk-only one as well)
         const fromTree = (rel, force) => {
             const stem = rel.replace(/\.(m|c)?jsx?$/, '');
-            const candidates = [rel, ...RESOLVE_EXTS.map(e => rel + e), ...(stem !== rel ? RESOLVE_EXTS.map(e => stem + e) : []), ...RESOLVE_EXTS.map(e => `${rel}/index${e}`)];
+            const candidates = [
+                rel,
+                ...RESOLVE_EXTS.map(e => rel + e),
+                ...(stem !== rel ? RESOLVE_EXTS.map(e => stem + e) : []),
+                ...RESOLVE_EXTS.map(e => `${rel}/index${e}`),
+            ];
             const at = candidates.findIndex(c => trees[v.files?.[c] ?? v.base].has(c));
             if (at < 0) {
                 const disk = force && candidates.find(isFile);
@@ -384,11 +538,28 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
                 // a package import from a file whose folder exists only in the tree: esbuild's own
                 // resolution from the nearest folder that exists
                 b.onResolve({ filter: /^[^./]/ }, async args => {
-                    if (args.pluginData?.fnbench || !args.resolveDir || exists(args.resolveDir) || !repoRel(args.importer)) return undefined;
-                    const r = await b.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: nearestFolder(args.resolveDir), pluginData: { fnbench: true } });
+                    if (
+                        args.pluginData?.fnbench ||
+                        !args.resolveDir ||
+                        exists(args.resolveDir) ||
+                        !repoRel(args.importer)
+                    )
+                        return undefined;
+                    const r = await b.resolve(args.path, {
+                        kind: args.kind,
+                        importer: args.importer,
+                        resolveDir: nearestFolder(args.resolveDir),
+                        pluginData: { fnbench: true },
+                    });
                     if (r.errors.length) return { errors: r.errors };
 
-                    return { path: r.path, external: r.external, namespace: r.namespace, sideEffects: r.sideEffects, suffix: r.suffix };
+                    return {
+                        path: r.path,
+                        external: r.external,
+                        namespace: r.namespace,
+                        sideEffects: r.sideEffects,
+                        suffix: r.suffix,
+                    };
                 });
                 b.onLoad({ filter: /.*/ }, args => {
                     if (args.namespace !== 'file') return undefined;
@@ -398,7 +569,10 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
                     const id = trees[at].get(rel);
                     if (!id) {
                         const elsewhere = Object.keys(trees).filter(n => trees[n].has(rel));
-                        if (elsewhere.length) throw new Error(`${name}: ${rel} is imported, but it does not exist at ${at} (it does at ${elsewhere.join(', ')}): add it to variants.${name}.files`);
+                        if (elsewhere.length)
+                            throw new Error(
+                                `${name}: ${rel} is imported, but it does not exist at ${at} (it does at ${elsewhere.join(', ')}): add it to variants.${name}.files`,
+                            );
                         disk.add(rel);
 
                         return undefined;
@@ -406,7 +580,10 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
                     const loader = LOADERS[path.extname(rel)];
                     const text = loader && blob(id);
                     if (!loader || text.subarray(0, 40).toString().startsWith('version https://git-lfs')) {
-                        if (changed.has(rel)) result.warnings.push(`${name}: ${rel} changed between A and B but is read from disk (no loader, or an LFS pointer)`);
+                        if (changed.has(rel))
+                            result.warnings.push(
+                                `${name}: ${rel} changed between A and B but is read from disk (no loader, or an LFS pointer)`,
+                            );
                         disk.add(rel);
 
                         return undefined;
@@ -433,18 +610,24 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
             logLevel: 'error',
             legalComments: 'none',
             // a bundled CommonJS module's require(), and the externals', from the bundle's own folder
-            banner: { js: "import { createRequire as __fnbenchRequire } from 'node:module'; const require = __fnbenchRequire(import.meta.url);" },
+            banner: {
+                js: "import { createRequire as __fnbenchRequire } from 'node:module'; const require = __fnbenchRequire(import.meta.url);",
+            },
             ...extra,
             external: [...external, ...(extra.external ?? [])],
             define: { 'process.env.NODE_ENV': '"production"', ...extra.define },
             plugins: [plugin, ...(extra.plugins ?? [])],
         });
         for (const rel of Object.keys(v.files ?? {})) {
-            if (!served.has(rel)) throw new Error(`variants.${name}.files: ${rel} is not in the bundle (a wrong path, or the entry does not reach it)`);
+            if (!served.has(rel))
+                throw new Error(
+                    `variants.${name}.files: ${rel} is not in the bundle (a wrong path, or the entry does not reach it)`,
+                );
         }
         const inputs = Object.keys(r.metafile.inputs).filter(p => p !== 'fnbench-entry.ts');
         inputsOf[name] = new Set(inputs);
-        for (const o of Object.values(r.metafile.outputs)) for (const i of o.imports ?? []) if (i.external) usedExternals.add(packageOf(i.path));
+        for (const o of Object.values(r.metafile.outputs))
+            for (const i of o.imports ?? []) if (i.external) usedExternals.add(packageOf(i.path));
         const buf = fs.readFileSync(tmpfile);
         const byRev = {};
         for (const at of served.values()) byRev[at] = (byRev[at] ?? 0) + 1;
@@ -464,32 +647,55 @@ const bundle = async (cfg, repo, dir, esbuild, revs, key) => {
     }
     const A = result.variants[cfg.pureA];
     const B = result.variants[cfg.pureB];
-    if (A.sha256 === B.sha256) throw new Error(`${cfg.pureA} and ${cfg.pureB} bundle byte-identical code: nothing the entry reaches changed between ${revs.A.rev} and ${revs.B.rev}`);
+    if (A.sha256 === B.sha256)
+        throw new Error(
+            `${cfg.pureA} and ${cfg.pureB} bundle byte-identical code: nothing the entry reaches changed between ${revs.A.rev} and ${revs.B.rev}`,
+        );
     result.changed = [...new Set(Object.values(result.variants).flatMap(v => Object.keys(v.changed)))].sort();
     result.changedNotBundled = [...changed].filter(p => !result.changed.includes(p)).sort();
     // what the sessions run: the bundles' bytes and the externals they load from node_modules; a
     // rebuild or a reinstall that changes either makes the finished sessions stale
-    result.externals = externalVersions(repo, [...usedExternals].filter(n => exists(path.join(repo, 'node_modules', n, 'package.json'))));
-    result.bundlesKey = keyOf({ bundles: Object.fromEntries(Object.entries(result.variants).map(([n, v]) => [n, v.sha256])), externals: result.externals });
+    result.externals = externalVersions(
+        repo,
+        [...usedExternals].filter(n => exists(path.join(repo, 'node_modules', n, 'package.json'))),
+    );
+    result.bundlesKey = keyOf({
+        bundles: Object.fromEntries(Object.entries(result.variants).map(([n, v]) => [n, v.sha256])),
+        externals: result.externals,
+    });
     for (const [name, v] of Object.entries(result.variants)) {
-        if (v.side === 'H' && (v.sha256 === A.sha256 || v.sha256 === B.sha256)) result.warnings.push(`hybrid ${name} is byte-identical to ${v.sha256 === A.sha256 ? cfg.pureA : cfg.pureB}`);
+        if (v.side === 'H' && (v.sha256 === A.sha256 || v.sha256 === B.sha256))
+            result.warnings.push(
+                `hybrid ${name} is byte-identical to ${v.sha256 === A.sha256 ? cfg.pureA : cfg.pureB}`,
+            );
         if (name === cfg.ref) continue;
         v.onlyHere = [...inputsOf[name]].filter(p => !inputsOf[cfg.ref].has(p)).sort();
         v.missingHere = [...inputsOf[cfg.ref]].filter(p => !inputsOf[name].has(p)).sort();
     }
     const untracked = [...new Set(Object.values(result.variants).flatMap(v => v.untracked))];
-    if (untracked.length) result.warnings.push(`${untracked.length} untracked repo files come from disk, the same for every variant: ${untracked.slice(0, 3).join(', ')}${untracked.length > 3 ? ', …' : ''}`);
-    for (const v of Object.values(result.variants)) fs.renameSync(`${path.join(dir, v.bundle)}.tmp`, path.join(dir, v.bundle));
+    if (untracked.length)
+        result.warnings.push(
+            `${untracked.length} untracked repo files come from disk, the same for every variant: ${untracked.slice(0, 3).join(', ')}${untracked.length > 3 ? ', …' : ''}`,
+        );
+    for (const v of Object.values(result.variants))
+        fs.renameSync(`${path.join(dir, v.bundle)}.tmp`, path.join(dir, v.bundle));
     writeJson(path.join(dir, 'build.json'), result);
     const text = n => {
         const v = result.variants[n];
 
-        return `${n} ${v.modules} modules (${Object.entries(v.fromGit).map(([at, k]) => `${k} at ${at}`).join(', ')}, ${v.nodeModules} node_modules) ${Math.round(v.bytes / 1024)} KB`;
+        return `${n} ${v.modules} modules (${Object.entries(v.fromGit)
+            .map(([at, k]) => `${k} at ${at}`)
+            .join(', ')}, ${v.nodeModules} node_modules) ${Math.round(v.bytes / 1024)} KB`;
     };
     log(`build in ${dur(Date.now() - t0)}: ${Object.keys(result.variants).map(text).join(' · ')}`);
-    log(`build: changed and bundled: ${result.changed.join(', ')}${result.changedNotBundled.length ? ` · changed, not bundled: ${result.changedNotBundled.length}` : ''}`);
+    log(
+        `build: changed and bundled: ${result.changed.join(', ')}${result.changedNotBundled.length ? ` · changed, not bundled: ${result.changedNotBundled.length}` : ''}`,
+    );
     for (const [n, v] of Object.entries(result.variants)) {
-        if (v.onlyHere?.length || v.missingHere?.length) log(`build: ${n} vs ${cfg.ref}: ${v.onlyHere.length} module${v.onlyHere.length === 1 ? '' : 's'} only in ${n}${v.onlyHere.length ? ` (${v.onlyHere.slice(0, 2).join(', ')}${v.onlyHere.length > 2 ? ', …' : ''})` : ''}, ${v.missingHere.length} only in ${cfg.ref}`);
+        if (v.onlyHere?.length || v.missingHere?.length)
+            log(
+                `build: ${n} vs ${cfg.ref}: ${v.onlyHere.length} module${v.onlyHere.length === 1 ? '' : 's'} only in ${n}${v.onlyHere.length ? ` (${v.onlyHere.slice(0, 2).join(', ')}${v.onlyHere.length > 2 ? ', …' : ''})` : ''}, ${v.missingHere.length} only in ${cfg.ref}`,
+            );
     }
     for (const w of result.warnings) log(`build: warning: ${w}`);
 
@@ -558,9 +764,12 @@ const preview = v => {
 /** Where two values first differ, as a path. */
 const firstDiff = (a, b, at = '$', depth = 0) => {
     if (isDeepStrictEqual(a, b)) return null;
-    if (depth > 40 || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return `${at}: ${preview(a)} vs ${preview(b)}`;
-    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return `${at}: a ${a.constructor?.name} vs a ${b.constructor?.name}`;
-    if (a instanceof Map || a instanceof Set) return `${at}: ${a.constructor.name} contents differ (${a.size} vs ${b.size} entries)`;
+    if (depth > 40 || a === null || b === null || typeof a !== 'object' || typeof b !== 'object')
+        return `${at}: ${preview(a)} vs ${preview(b)}`;
+    if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b))
+        return `${at}: a ${a.constructor?.name} vs a ${b.constructor?.name}`;
+    if (a instanceof Map || a instanceof Set)
+        return `${at}: ${a.constructor.name} contents differ (${a.size} vs ${b.size} entries)`;
     for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
         if (!isDeepStrictEqual(a[k], b[k])) return firstDiff(a[k], b[k], `${at}.${k}`, depth + 1);
     }
@@ -570,7 +779,9 @@ const firstDiff = (a, b, at = '$', depth = 0) => {
 /** pcore.c's watcher on this process (process scope): read() returns its cumulative P/E milliseconds now. */
 const startWatch = bin => {
     const argv = ['watch', '--pid', String(process.pid), '--tid', '0', '--scope', 'process', '--interval-ms', '10000'];
-    const proc = exists(TASKPOLICY) ? spawn(TASKPOLICY, ['-c', 'utility', bin, ...argv], { stdio: ['pipe', 'pipe', 'ignore'] }) : spawn(bin, argv, { stdio: ['pipe', 'pipe', 'ignore'] });
+    const proc = exists(TASKPOLICY)
+        ? spawn(TASKPOLICY, ['-c', 'utility', bin, ...argv], { stdio: ['pipe', 'pipe', 'ignore'] })
+        : spawn(bin, argv, { stdio: ['pipe', 'pipe', 'ignore'] });
     const waiters = [];
     let error = null;
     let buf = '';
@@ -629,7 +840,10 @@ const child = async specFile => {
     const cfg = await loadConfig(spec.config);
     cfg.inputs = spec.inputs ?? cfg.inputs;
     // an edit to the config or its modules during a run would otherwise land under the old plan key
-    if (spec.measureKey && measureKeyOf(cfg) !== spec.measureKey) throw new Error(`the config or a module it imports changed since ${spec.id} was planned: run the plan phase again`);
+    if (spec.measureKey && measureKeyOf(cfg) !== spec.measureKey)
+        throw new Error(
+            `the config or a module it imports changed since ${spec.id} was planned: run the plan phase again`,
+        );
     const emit = o => process.stdout.write(`${JSON.stringify(o)}\n`);
     const url = variant => pathToFileURL(spec.bundles[variant]).href;
     // the sacrificial instance: imported first (the first instance in a process runs slower), it builds the inputs
@@ -637,7 +851,10 @@ const child = async specFile => {
     const sac = await import(`${url(spec.sac)}?fnbench-sac`);
     const ctx = { mod: sac, size: spec.size, cacheDir: spec.cacheDir };
     const makeInput = async () => cfg.makeInput(spec.shape, ctx);
-    const result = spec.mode === 'calibrate' ? await calibrateOne(spec, cfg, makeInput, url, emit) : await session(spec, cfg, sac, makeInput, url, emit);
+    const result =
+        spec.mode === 'calibrate'
+            ? await calibrateOne(spec, cfg, makeInput, url, emit)
+            : await session(spec, cfg, sac, makeInput, url, emit);
     writeJson(spec.out, result);
     // the code under test may leave timers or handles behind
     process.exit(0);
@@ -689,7 +906,7 @@ const calibrateOne = async (spec, cfg, makeInput, url, emit) => {
     const warm = [];
     let spent = coldMs;
     let calls = 1;
-    for (let k = 1; spent < spec.warmupMs && k <= 1e6; ) {
+    for (let k = 1; spent < spec.warmupMs && k <= 1e6;) {
         const ms = await batch(k);
         spent += ms;
         calls += k;
@@ -703,7 +920,15 @@ const calibrateOne = async (spec, cfg, makeInput, url, emit) => {
         gcMs = performance.now() - t;
     }
 
-    return { variant: spec.variant, inputMs: sig(inputMs), importMs: sig(importMs), coldMs: sig(coldMs), warmMs: warm.length ? sig(median(warm.slice(warm.length >> 1))) : null, calls, gcMs: sig(gcMs) };
+    return {
+        variant: spec.variant,
+        inputMs: sig(inputMs),
+        importMs: sig(importMs),
+        coldMs: sig(coldMs),
+        warmMs: warm.length ? sig(median(warm.slice(warm.length >> 1))) : null,
+        calls,
+        gcMs: sig(gcMs),
+    };
 };
 
 const session = async (spec, cfg, sac, makeInput, url, emit) => {
@@ -711,7 +936,14 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
     const t0 = Date.now();
     const loadBefore = loadavg();
     const stage = (name, extra = {}) => emit({ ev: 'stage', stage: name, ...extra });
-    const items = spec.items.map(i => ({ ...i, reps: spec.reps[i.name], n: spec.reps[i.name] * (i.role === 'twice' ? 2 : 1), call: isolate(cfg.call, i.name), isolated: true, keep: [null, null, null, null] }));
+    const items = spec.items.map(i => ({
+        ...i,
+        reps: spec.reps[i.name],
+        n: spec.reps[i.name] * (i.role === 'twice' ? 2 : 1),
+        call: isolate(cfg.call, i.name),
+        isolated: true,
+        keep: [null, null, null, null],
+    }));
     const byName = Object.fromEntries(items.map(i => [i.name, i]));
     // one module instance per item, in this session's order, the 2x block's too: an instance it
     // shared would get extra calls and warm code that its variant's rival never gets
@@ -731,8 +963,11 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
     const pristine = fresh ? null : await makeInput();
     const sacInput = await makeInput();
     // objects only: equal primitives (a string or a number input) are fine
-    const built = [...Object.values(own), pristine ?? (await makeInput()), sacInput].filter(x => x !== null && (typeof x === 'object' || typeof x === 'function'));
-    if (new Set(built).size !== built.length) throw new Error('makeInput returned the same object twice: it must build a new input on every call');
+    const built = [...Object.values(own), pristine ?? (await makeInput()), sacInput].filter(
+        x => x !== null && (typeof x === 'object' || typeof x === 'function'),
+    );
+    if (new Set(built).size !== built.length)
+        throw new Error('makeInput returned the same object twice: it must build a new input on every call');
     const frozenBefore = Object.fromEntries(Object.entries(own).map(([n, x]) => [n, countFrozen(x)]));
     globalThis.gc();
     globalThis.gc();
@@ -742,9 +977,15 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
     const inputFor = async it => (fresh ? makeInput() : own[it.name]);
     const unchanged = () => {
         for (const [name, input] of Object.entries(own)) {
-            if (!isDeepStrictEqual(input, pristine)) throw new Error(`${name}'s call changed its input (${firstDiff(input, pristine)}): a reused input differs between calls — set inputs: 'fresh'`);
+            if (!isDeepStrictEqual(input, pristine))
+                throw new Error(
+                    `${name}'s call changed its input (${firstDiff(input, pristine)}): a reused input differs between calls — set inputs: 'fresh'`,
+                );
             const frozen = countFrozen(input) - frozenBefore[name];
-            if (frozen > 0) throw new Error(`${name}'s call froze ${frozen} objects of its input (Immer auto-freeze?): calls on a frozen input get cheaper — set inputs: 'fresh'`);
+            if (frozen > 0)
+                throw new Error(
+                    `${name}'s call froze ${frozen} objects of its input (Immer auto-freeze?): calls on a frozen input get cheaper — set inputs: 'fresh'`,
+                );
         }
     };
     let isAsync = null;
@@ -786,10 +1027,16 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
     for (const name of instances) {
         if (name === refName) continue;
         const out = norm(outputs[name]);
-        if (!isDeepStrictEqual(out, ref)) throw new Error(`${name} returns something else than ${refName} on size ${spec.size}: ${firstDiff(out, ref)}`);
+        if (!isDeepStrictEqual(out, ref))
+            throw new Error(
+                `${name} returns something else than ${refName} on size ${spec.size}: ${firstDiff(out, ref)}`,
+            );
     }
     const again = norm(await callOnce(byName[refName], await inputFor(byName[refName])));
-    if (!isDeepStrictEqual(again, ref)) throw new Error(`${refName} is not deterministic on size ${spec.size} (${firstDiff(again, ref)}): normalize() its output in the config`);
+    if (!isDeepStrictEqual(again, ref))
+        throw new Error(
+            `${refName} is not deterministic on size ${spec.size} (${firstDiff(again, ref)}): normalize() its output in the config`,
+        );
     unchanged();
     const describe = cfg.describe ? cfg.describe(pristine ?? (await makeInput()), outputs[refName]) : null;
     for (const k of Object.keys(outputs)) outputs[k] = null;
@@ -826,7 +1073,14 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
 
     // rounds
     const watch = spec.pcore ? startWatch(spec.pcore.bin) : null;
-    const placement = { scope: watch ? 'process' : null, eMs: 0, cpuMs: 0, retried: 0, offP: 0, error: watch ? null : 'off' };
+    const placement = {
+        scope: watch ? 'process' : null,
+        eMs: 0,
+        cpuMs: 0,
+        retried: 0,
+        offP: 0,
+        error: watch ? null : 'off',
+    };
     const read = async () => {
         if (!watch || placement.error) return null;
         try {
@@ -915,7 +1169,12 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
             delete s.w1;
         }
     }
-    const medians = Object.fromEntries(Object.entries(samples).map(([n, l]) => [n, { cpu: median(l.map(s => s.cpu)), wall: median(l.map(s => s.wall)), gc: median(l.map(s => s.gc)) }]));
+    const medians = Object.fromEntries(
+        Object.entries(samples).map(([n, l]) => [
+            n,
+            { cpu: median(l.map(s => s.cpu)), wall: median(l.map(s => s.wall)), gc: median(l.map(s => s.gc)) },
+        ]),
+    );
 
     return {
         id: spec.id,
@@ -937,12 +1196,23 @@ const session = async (spec, cfg, sac, makeInput, url, emit) => {
         sac: spec.sac,
         async: isAsync,
         isolated: Object.fromEntries(items.map(i => [i.name, i.isolated])),
-        check: { equalTo: refName, instances, deterministic: true, input: fresh ? 'fresh per call' : 'settled, one per item, unchanged and unfrozen', describe },
+        check: {
+            equalTo: refName,
+            instances,
+            deterministic: true,
+            input: fresh ? 'fresh per call' : 'settled, one per item, unchanged and unfrozen',
+            describe,
+        },
         firstMs,
         warm: Object.fromEntries(items.map(i => [i.name, i.warm])),
         primed: Object.fromEntries(items.map(i => [i.name, i.primed])),
         medians,
-        placement: { ...placement, eMs: sig(placement.eMs, 4), cpuMs: sig(placement.cpuMs), eSharePct: placement.cpuMs ? +((100 * placement.eMs) / placement.cpuMs).toFixed(2) : null },
+        placement: {
+            ...placement,
+            eMs: sig(placement.eMs, 4),
+            cpuMs: sig(placement.cpuMs),
+            eSharePct: placement.cpuMs ? +((100 * placement.eMs) / placement.cpuMs).toFixed(2) : null,
+        },
         samples,
     };
 };
@@ -955,7 +1225,10 @@ const runChild = (cfg, spec, { timeoutMs, capMs = null, onEvent = null } = {}) =
         writeJson(spec.specFile, spec);
         const env = { ...process.env, NODE_ENV: 'production' };
         delete env.NODE_OPTIONS;
-        const proc = spawn(process.execPath, ['--expose-gc', ...cfg.nodeArgs, SELF, `--child=${spec.specFile}`], { stdio: ['ignore', 'pipe', 'pipe'], env });
+        const proc = spawn(process.execPath, ['--expose-gc', ...cfg.nodeArgs, SELF, `--child=${spec.specFile}`], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env,
+        });
         running = proc;
         let killed = null;
         let cap = null;
@@ -992,15 +1265,24 @@ const runChild = (cfg, spec, { timeoutMs, capMs = null, onEvent = null } = {}) =
             if (killed === 'timeout') return reject(new Error(`${spec.id}: no result after ${dur(timeoutMs)}, killed`));
             if (code === 0 && exists(spec.out)) return resolve(readJson(spec.out));
             const lines = err.trim().split('\n');
-            const tail = lines.filter((l, i) => !/^\s+at /.test(l) || (i > 0 && !/^\s+at /.test(lines[i - 1]))).slice(-8).join('\n');
+            const tail = lines
+                .filter((l, i) => !/^\s+at /.test(l) || (i > 0 && !/^\s+at /.test(lines[i - 1])))
+                .slice(-8)
+                .join('\n');
             reject(new Error(`${spec.id}: exit ${code ?? signal}${tail ? `\n${tail}` : ''}`));
         });
     });
 
-const bundlePaths = (b, dir) => Object.fromEntries(Object.entries(b.variants).map(([n, v]) => [n, path.join(dir, v.bundle)]));
+const bundlePaths = (b, dir) =>
+    Object.fromEntries(Object.entries(b.variants).map(([n, v]) => [n, path.join(dir, v.bundle)]));
 const budgetMsOf = (cfg, size, o) => 60000 * (o.budget ?? cfg.sizes[size].budgetMin ?? cfg.budgetMin);
 const estOf = c => (c && !c.cap && !c.skipped && Number.isFinite(c.warmMs ?? c.coldMs) ? (c.warmMs ?? c.coldMs) : null);
-const calText = c => (c.cap ? 'over the cap' : c.skipped ? `skipped (${c.skipped})` : `${fmtMs(estOf(c))}${c.warmMs === null ? ' (cold)' : ''}`);
+const calText = c =>
+    c.cap
+        ? 'over the cap'
+        : c.skipped
+          ? `skipped (${c.skipped})`
+          : `${fmtMs(estOf(c))}${c.warmMs === null ? ' (cold)' : ''}`;
 
 /** Per-call estimates per size and variant, cached in calibration.json. */
 const calibrate = async (cfg, b, dir, sizes, o, slot) => {
@@ -1008,11 +1290,15 @@ const calibrate = async (cfg, b, dir, sizes, o, slot) => {
     const order = Object.keys(cfg.sizes);
     // per size: the bundles, what a call measures, the size's shape and cap, the model (its skips);
     // a size calibrated again takes the larger ones after it along (their skips build on it)
-    const keyFor = size => keyOf({ b: b.bundlesKey, cfg: cfg.measureKey, size, shape: cfg.sizes[size].shape, model: cfg.model ?? null });
+    const keyFor = size =>
+        keyOf({ b: b.bundlesKey, cfg: cfg.measureKey, size, shape: cfg.sizes[size].shape, model: cfg.model ?? null });
     const capFor = size => budgetMsOf(cfg, size, o) / CAP_CALLS;
     // another budget keeps a size's estimates unless its new cap could change who runs (fresh
     // estimates would shift reps and the sacrificial pick, and with them the finished sessions' key)
-    const usable = (s, e) => e && e.key === keyFor(s) && (e.capMs === capFor(s) || Object.values(e.variants).every(c => estOf(c) !== null && 2 * estOf(c) < capFor(s)));
+    const usable = (s, e) =>
+        e &&
+        e.key === keyFor(s) &&
+        (e.capMs === capFor(s) || Object.values(e.variants).every(c => estOf(c) !== null && 2 * estOf(c) < capFor(s)));
     const prev = tryJson(file)?.sizes ?? {};
     const cal = {};
     for (const s of order) if (usable(s, prev[s])) cal[s] = prev[s];
@@ -1040,25 +1326,52 @@ const calibrate = async (cfg, b, dir, sizes, o, slot) => {
                     continue;
                 }
                 if (cfg.model && (cfg.model.variant ?? cfg.pureA) === v) {
-                    const pts = earlier.filter(s => estOf(cal[s].variants[v]) !== null).map(s => [cfg.model.cost(cfg.sizes[s].shape), estOf(cal[s].variants[v])]);
+                    const pts = earlier
+                        .filter(s => estOf(cal[s].variants[v]) !== null)
+                        .map(s => [cfg.model.cost(cfg.sizes[s].shape), estOf(cal[s].variants[v])]);
                     if (pts.length) {
                         const k = pts.reduce((a, [c, t]) => a + c * t, 0) / pts.reduce((a, [c]) => a + c * c, 0);
                         const predicted = k * cfg.model.cost(z.shape);
                         if (predicted > 2 * capMs) {
-                            entry.variants[v] = { skipped: `the model predicts ${fmtMs(predicted)} a call`, predictedMs: sig(predicted) };
+                            entry.variants[v] = {
+                                skipped: `the model predicts ${fmtMs(predicted)} a call`,
+                                predictedMs: sig(predicted),
+                            };
                             continue;
                         }
                     }
                 }
                 const id = `calibrate-${size}-${v}`;
-                const spec = { mode: 'calibrate', id, config: cfg.file, measureKey: cfg.measureKey, inputs: cfg.inputs, size, shape: z.shape, variant: v, sac: cfg.ref, bundles: bundlePaths(b, dir), fresh: cfg.inputs === 'fresh', warmupMs: cfg.warmupMs, warmupCalls: cfg.warmupCalls, cacheDir: path.join(dir, 'cache'), out: path.join(dir, 'specs', `${id}.out.json`), specFile: path.join(dir, 'specs', `${id}.json`) };
-                entry.variants[v] = await runChild(cfg, spec, { timeoutMs: Math.max(600000, 3 * capMs), capMs: 1.25 * capMs });
+                const spec = {
+                    mode: 'calibrate',
+                    id,
+                    config: cfg.file,
+                    measureKey: cfg.measureKey,
+                    inputs: cfg.inputs,
+                    size,
+                    shape: z.shape,
+                    variant: v,
+                    sac: cfg.ref,
+                    bundles: bundlePaths(b, dir),
+                    fresh: cfg.inputs === 'fresh',
+                    warmupMs: cfg.warmupMs,
+                    warmupCalls: cfg.warmupCalls,
+                    cacheDir: path.join(dir, 'cache'),
+                    out: path.join(dir, 'specs', `${id}.out.json`),
+                    specFile: path.join(dir, 'specs', `${id}.json`),
+                };
+                entry.variants[v] = await runChild(cfg, spec, {
+                    timeoutMs: Math.max(600000, 3 * capMs),
+                    capMs: 1.25 * capMs,
+                });
             }
             entry.inputMs = Math.max(0, ...Object.values(entry.variants).map(c => c.inputMs ?? 0));
             cal[size] = entry;
             // sizes outside this --sizes keep their entries
             writeJson(file, { sizes: { ...prev, ...cal } });
-            log(`calibrate ${size}: ${variants.map(v => `${v} ${calText(entry.variants[v])}`).join(' · ')} · input ${fmtMs(entry.inputMs)} · cap ${fmtMs(capMs)} a call`);
+            log(
+                `calibrate ${size}: ${variants.map(v => `${v} ${calText(entry.variants[v])}`).join(' · ')} · input ${fmtMs(entry.inputMs)} · cap ${fmtMs(capMs)} a call`,
+            );
         }
     } finally {
         h.release();
@@ -1075,24 +1388,39 @@ const planSize = (cfg, b, cal, size, o) => {
     const est = v => estOf(cal.variants[v]);
     const dropped = [];
     // a control runs next to its variant, after every cut too
-    const withControls = items => items.filter(i => i.role === 'variant' || items.some(x => x.role === 'variant' && x.name === i.variant));
+    const withControls = items =>
+        items.filter(i => i.role === 'variant' || items.some(x => x.role === 'variant' && x.name === i.variant));
     let pool = all.filter(i => !z.items || z.items.includes(i.name));
     for (const i of all) if (!pool.includes(i)) dropped.push({ item: i.name, reason: `not in sizes.${size}.items` });
     for (const i of pool) {
         const c = cal.variants[i.variant];
-        if (est(i.variant) === null) dropped.push({ item: i.name, reason: !c ? 'not calibrated' : c.cap ? `a call takes over the ${fmtMs(cal.capMs)} cap` : c.skipped });
+        if (est(i.variant) === null)
+            dropped.push({
+                item: i.name,
+                reason: !c ? 'not calibrated' : c.cap ? `a call takes over the ${fmtMs(cal.capMs)} cap` : c.skipped,
+            });
     }
     pool = pool.filter(i => est(i.variant) !== null);
-    for (const i of pool) if (!withControls(pool).includes(i)) dropped.push({ item: i.name, reason: `${i.variant} does not run` });
+    for (const i of pool)
+        if (!withControls(pool).includes(i)) dropped.push({ item: i.name, reason: `${i.variant} does not run` });
     pool = withControls(pool);
-    if (!pool.length) throw new Error(`size ${size}: nothing left to run (${dropped.map(d => `${d.item}: ${d.reason}`).join('; ')})`);
-    const reps = Object.fromEntries(pool.map(i => [i.name, Number.isInteger(z.reps) ? z.reps : Math.min(1e6, Math.max(1, Math.ceil(cfg.minBlockMs / Math.max(est(i.variant), 1e-6))))]));
+    if (!pool.length)
+        throw new Error(`size ${size}: nothing left to run (${dropped.map(d => `${d.item}: ${d.reason}`).join('; ')})`);
+    const reps = Object.fromEntries(
+        pool.map(i => [
+            i.name,
+            Number.isInteger(z.reps)
+                ? z.reps
+                : Math.min(1e6, Math.max(1, Math.ceil(cfg.minBlockMs / Math.max(est(i.variant), 1e-6)))),
+        ]),
+    );
     const inputMs = cal.inputMs ?? 0;
     const importMs = Math.max(0, ...Object.values(cal.variants).map(c => c.importMs ?? 0));
     const gcMs = cfg.gc ? Math.max(0, ...Object.values(cal.variants).map(c => c.gcMs ?? 0)) : 0;
     const cold = v => cal.variants[v].coldMs ?? est(v);
     const blockMs = i => {
-        const one = reps[i.name] * (i.role === 'twice' ? 2 : 1) * (est(i.variant) + (cfg.inputs === 'fresh' ? inputMs : 0));
+        const one =
+            reps[i.name] * (i.role === 'twice' ? 2 : 1) * (est(i.variant) + (cfg.inputs === 'fresh' ? inputMs : 0));
 
         return (one < PRIME_MS ? 2 * one : one) + gcMs;
     };
@@ -1101,11 +1429,21 @@ const planSize = (cfg, b, cal, size, o) => {
         // the sacrificial call, every instance's first call and the reference's second one
         const ref = items.some(i => i.name === cfg.ref) ? cfg.ref : items.find(i => i.role === 'variant').variant;
         const check = est(sacOf(items)) + items.reduce((a, i) => a + cold(i.variant), 0) + est(ref);
-        const warm = items.reduce((a, i) => a + Math.min(Math.max(0, cfg.warmupMs - cold(i.variant)), cfg.warmupCalls * blockMs(i)), 0);
+        const warm = items.reduce(
+            (a, i) => a + Math.min(Math.max(0, cfg.warmupMs - cold(i.variant)), cfg.warmupCalls * blockMs(i)),
+            0,
+        );
         // one input per item, a pristine (or a probe) and the sacrificial one
         const inputs = items.length + 2;
 
-        return START_MS + inputMs * inputs + importMs * items.length + check + warm + rounds * items.reduce((a, i) => a + blockMs(i), 0);
+        return (
+            START_MS +
+            inputMs * inputs +
+            importMs * items.length +
+            check +
+            warm +
+            rounds * items.reduce((a, i) => a + blockMs(i), 0)
+        );
     };
     const want = { sessions: o.sessions ?? z.sessions ?? cfg.sessions, rounds: o.rounds ?? z.rounds ?? cfg.rounds };
     const shapes = [];
@@ -1113,13 +1451,16 @@ const planSize = (cfg, b, cal, size, o) => {
         shapes.push({ sessions: want.sessions, rounds: r });
         if (r <= MIN_ROUNDS) break;
     }
-    for (let s = even(want.sessions - 1); s >= MIN_SESSIONS && s < want.sessions; s -= 2) shapes.push({ sessions: s, rounds: Math.min(MIN_ROUNDS, want.rounds) });
+    for (let s = even(want.sessions - 1); s >= MIN_SESSIONS && s < want.sessions; s -= 2)
+        shapes.push({ sessions: s, rounds: Math.min(MIN_ROUNDS, want.rounds) });
     // item sets, cheapest cut first: the optional items (hybrids, the A/A copy; the most expensive
     // first), then the 2x block; last, only the fast side (with its own controls)
     const optional = pool.filter(i => i.side === 'H' || i.role === 'aa').toSorted((x, y) => blockMs(y) - blockMs(x));
     const sets = [{ items: pool }];
-    for (const i of [...optional, ...pool.filter(x => x.role === 'twice')]) if (sets.at(-1).items.includes(i)) sets.push({ items: withControls(sets.at(-1).items.filter(x => x !== i)) });
-    const slow = est(cfg.pureA) !== null && est(cfg.pureB) !== null ? (est(cfg.pureA) >= est(cfg.pureB) ? 'A' : 'B') : null;
+    for (const i of [...optional, ...pool.filter(x => x.role === 'twice')])
+        if (sets.at(-1).items.includes(i)) sets.push({ items: withControls(sets.at(-1).items.filter(x => x !== i)) });
+    const slow =
+        est(cfg.pureA) !== null && est(cfg.pureB) !== null ? (est(cfg.pureA) >= est(cfg.pureB) ? 'A' : 'B') : null;
     const fastOnly = slow && withControls(pool.filter(i => i.side !== slow && i.side !== 'H'));
     if (fastOnly?.length) sets.push({ items: fastOnly, slowCut: true });
     let chosen = null;
@@ -1134,34 +1475,98 @@ const planSize = (cfg, b, cal, size, o) => {
         if (chosen) break;
     }
     const over = !chosen;
-    if (!chosen) chosen = { ...sets.at(-1), ...shapes.at(-1), ms: shapes.at(-1).sessions * sessionMs(sets.at(-1).items, shapes.at(-1).rounds) };
-    for (const i of pool) if (!chosen.items.includes(i)) dropped.push({ item: i.name, reason: chosen.slowCut && i.side === slow ? 'the time budget (the slow side)' : 'the time budget' });
+    if (!chosen)
+        chosen = {
+            ...sets.at(-1),
+            ...shapes.at(-1),
+            ms: shapes.at(-1).sessions * sessionMs(sets.at(-1).items, shapes.at(-1).rounds),
+        };
+    for (const i of pool)
+        if (!chosen.items.includes(i))
+            dropped.push({
+                item: i.name,
+                reason: chosen.slowCut && i.side === slow ? 'the time budget (the slow side)' : 'the time budget',
+            });
     const items = all.filter(i => chosen.items.includes(i));
     const sac = sacOf(items);
     const keep = Object.fromEntries(items.map(i => [i.name, reps[i.name]]));
     // everything a session's numbers depend on: the protocol, the bundles' bytes, the config, the placement watch
     const pcore = o.pcoreMode ?? 'off';
-    const key = keyOf({ protocol: PROTOCOL, bundles: b.bundlesKey, cfg: cfg.measureKey, pcore, size, shape: z.shape, items: items.map(i => i.name), reps: keep, rounds: chosen.rounds, sac });
+    const key = keyOf({
+        protocol: PROTOCOL,
+        bundles: b.bundlesKey,
+        cfg: cfg.measureKey,
+        pcore,
+        size,
+        shape: z.shape,
+        items: items.map(i => i.name),
+        reps: keep,
+        rounds: chosen.rounds,
+        sac,
+    });
     const sessionEst = sessionMs(items, chosen.rounds);
 
-    return { key, bundlesKey: b.bundlesKey, measureKey: cfg.measureKey, pcore, shape: z.shape, sessions: chosen.sessions, rounds: chosen.rounds, items: items.map(i => i.name), reps: keep, sac, dropped, estSessionMs: Math.round(sessionEst), estMs: Math.round(chosen.ms), budgetMs, over, wanted: want };
+    return {
+        key,
+        bundlesKey: b.bundlesKey,
+        measureKey: cfg.measureKey,
+        pcore,
+        shape: z.shape,
+        sessions: chosen.sessions,
+        rounds: chosen.rounds,
+        items: items.map(i => i.name),
+        reps: keep,
+        sac,
+        dropped,
+        estSessionMs: Math.round(sessionEst),
+        estMs: Math.round(chosen.ms),
+        budgetMs,
+        over,
+        wanted: want,
+    };
 };
 
 const planText = (size, p) =>
-    `plan ${size}: ${p.sessions} sessions × ${p.rounds} rounds · ${p.items.join(' ')}${Object.values(p.reps).some(r => r > 1) ? ` · reps ${Object.entries(p.reps).map(([n, r]) => `${n} ${r}`).join(', ')}` : ''} · est ${dur(p.estMs, true)} of ${dur(p.budgetMs, true)}${p.over ? ' (OVER the budget even at the smallest plan)' : ''}${p.dropped.length ? ` · without ${p.dropped.map(d => `${d.item} (${d.reason})`).join(', ')}` : ''}`;
+    `plan ${size}: ${p.sessions} sessions × ${p.rounds} rounds · ${p.items.join(' ')}${
+        Object.values(p.reps).some(r => r > 1)
+            ? ` · reps ${Object.entries(p.reps)
+                  .map(([n, r]) => `${n} ${r}`)
+                  .join(', ')}`
+            : ''
+    } · est ${dur(p.estMs, true)} of ${dur(p.budgetMs, true)}${p.over ? ' (OVER the budget even at the smallest plan)' : ''}${p.dropped.length ? ` · without ${p.dropped.map(d => `${d.item} (${d.reason})`).join(', ')}` : ''}`;
 
 const sessionFile = (dir, id) => path.join(dir, 'sessions', `${id}.json`);
 const sessionsOf = plan =>
-    Object.entries(plan.sizes).flatMap(([size, p]) => Array.from({ length: p.sessions }, (_, k) => ({ id: `${size}-${k + 1}`, size, n: k + 1, first: k % 2 ? 'B' : 'A', estMs: p.estSessionMs })));
+    Object.entries(plan.sizes).flatMap(([size, p]) =>
+        Array.from({ length: p.sessions }, (_, k) => ({
+            id: `${size}-${k + 1}`,
+            size,
+            n: k + 1,
+            first: k % 2 ? 'B' : 'A',
+            estMs: p.estSessionMs,
+        })),
+    );
 const isDone = (dir, s, plan) => tryJson(sessionFile(dir, s.id))?.planKey === plan.sizes[s.size].key;
 
 /** Wait for PCORE_NEED performance cores >= 90 % idle (pcore.mjs's machine gate). */
 const pcoreGate = async o => {
     if (o.pcore === 'off') return { reason: '--pcore=off' };
-    if (process.platform !== 'darwin' || process.arch !== 'arm64') return { reason: `${process.platform}/${process.arch}: core types are told apart on macOS arm64 only` };
+    if (process.platform !== 'darwin' || process.arch !== 'arm64')
+        return { reason: `${process.platform}/${process.arch}: core types are told apart on macOS arm64 only` };
     try {
         const { Pcore, helper } = await import('./pcore.mjs');
-        const pcore = new Pcore({ mode: 'auto', role: 'timing', target: 'fnbench', need: PCORE_NEED, maxWaitMs: PCORE_WAIT_MS, maxEcoreMs: 15, maxEcorePct: 2, retries: 5, root: process.pid, log });
+        const pcore = new Pcore({
+            mode: 'auto',
+            role: 'timing',
+            target: 'fnbench',
+            need: PCORE_NEED,
+            maxWaitMs: PCORE_WAIT_MS,
+            maxEcoreMs: 15,
+            maxEcorePct: 2,
+            retries: 5,
+            root: process.pid,
+            log,
+        });
         if (!(await pcore.init())) return { reason: pcore.meta.reason };
 
         return { pcore, bin: helper(), total: pcore.machine.pIndices?.length ?? null };
@@ -1176,10 +1581,15 @@ const waitForCores = async gate => {
     for (;;) {
         const free = gate.pcore.freeCores();
         if (free !== null && free >= PCORE_NEED) return { free, waitMs: Date.now() - t0 };
-        if (Date.now() - t0 > PCORE_WAIT_MS) throw new Error(`performance cores busy for ${dur(PCORE_WAIT_MS)} (${free} of ${gate.total} free, ${PCORE_NEED} needed): run again later, or --pcore=off (the numbers are then not comparable)`);
+        if (Date.now() - t0 > PCORE_WAIT_MS)
+            throw new Error(
+                `performance cores busy for ${dur(PCORE_WAIT_MS)} (${free} of ${gate.total} free, ${PCORE_NEED} needed): run again later, or --pcore=off (the numbers are then not comparable)`,
+            );
         if (Date.now() - said >= HEARTBEAT_MS) {
             said = Date.now();
-            log(`   waiting for performance cores: ${free ?? '?'} of ${gate.total} free, ${PCORE_NEED} needed, for ${dur(Date.now() - t0)}`);
+            log(
+                `   waiting for performance cores: ${free ?? '?'} of ${gate.total} free, ${PCORE_NEED} needed, for ${dur(Date.now() - t0)}`,
+            );
         }
         await sleep(250);
     }
@@ -1194,7 +1604,9 @@ const waitForPower = async (id, status) => {
         status.update({ current: { id, stage: 'power-wait', power: p.text, since: new Date(t0).toISOString() } });
         if (Date.now() >= next) {
             const waited = Date.now() - t0;
-            log(`   power-wait before ${id}: ${p.text} — sessions need AC power without Low Power Mode · ${dur(waited)}${waited >= POWER_ASK_MS ? ' — over 10 min: ask the user to plug in' : ''}`);
+            log(
+                `   power-wait before ${id}: ${p.text} — sessions need AC power without Low Power Mode · ${dur(waited)}${waited >= POWER_ASK_MS ? ' — over 10 min: ask the user to plug in' : ''}`,
+            );
             next = Date.now() + HEARTBEAT_MS;
         }
         await sleep(POWER_POLL_MS);
@@ -1213,8 +1625,14 @@ const ratioText = (num, den, res) => {
 };
 const sessionText = (cfg, res) => {
     const m = res.medians;
-    const parts = Object.entries(m).filter(([n]) => cfg.variants[n]).map(([n, v]) => `${n} ${fmtMs(v.cpu)}`);
-    const ratios = [ratioText(cfg.pureA, cfg.pureB, res), cfg.controls.aa && ratioText(`${cfg.controls.aa}2`, cfg.controls.aa, res), cfg.controls.twice && ratioText(`${cfg.controls.twice}2x`, cfg.controls.twice, res)].filter(Boolean);
+    const parts = Object.entries(m)
+        .filter(([n]) => cfg.variants[n])
+        .map(([n, v]) => `${n} ${fmtMs(v.cpu)}`);
+    const ratios = [
+        ratioText(cfg.pureA, cfg.pureB, res),
+        cfg.controls.aa && ratioText(`${cfg.controls.aa}2`, cfg.controls.aa, res),
+        cfg.controls.twice && ratioText(`${cfg.controls.twice}2x`, cfg.controls.twice, res),
+    ].filter(Boolean);
 
     return `cpu ${parts.join(' · ')} · ${ratios.join(' · ')}${res.placement.eSharePct !== null ? ` · E ${res.placement.eSharePct} %${res.placement.retried ? ` (${blocks(res.placement.retried)} again)` : ''}` : ''}`;
 };
@@ -1229,13 +1647,18 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
     }
     let estDone = 0;
     let msDone = 0;
-    const left = from => ({ ms: (msDone && estDone ? msDone / estDone : 1) * todo.slice(from).reduce((a, s) => a + s.estMs, 0), rough: !msDone });
+    const left = from => ({
+        ms: (msDone && estDone ? msDone / estDone : 1) * todo.slice(from).reduce((a, s) => a + s.estMs, 0),
+        rough: !msDone,
+    });
     const eta = from => {
         const l = left(from);
 
         return `ETA ${l.rough ? '~' : ''}${dur(l.ms, true)} ≈ ${clock(Date.now() + l.ms)}`;
     };
-    log(`run: ${todo.length} of ${all.length} sessions to go${all.length > todo.length ? ` (${all.length - todo.length} done)` : ''} · ${eta(0)}`);
+    log(
+        `run: ${todo.length} of ${all.length} sessions to go${all.length > todo.length ? ` (${all.length - todo.length} done)` : ''} · ${eta(0)}`,
+    );
     status.update({ phase: 'run', total: all.length, done: all.length - todo.length });
     try {
         for (const [k, s] of todo.entries()) {
@@ -1245,7 +1668,9 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
             const h = await slot(s.id, 'timing');
             try {
                 const w = await waitForCores(gate);
-                log(`== [${all.indexOf(s) + 1}/${all.length}] ${s.id} · first ${s.first} · est ${dur(s.estMs)} · load ${loadavg()[0]}${w ? ` · ${w.free} of ${gate.total} P free${w.waitMs >= 1000 ? ` after ${dur(w.waitMs)}` : ''}` : ''}`);
+                log(
+                    `== [${all.indexOf(s) + 1}/${all.length}] ${s.id} · first ${s.first} · est ${dur(s.estMs)} · load ${loadavg()[0]}${w ? ` · ${w.free} of ${gate.total} P free${w.waitMs >= 1000 ? ` after ${dur(w.waitMs)}` : ''}` : ''}`,
+                );
                 const id = s.id;
                 const spec = {
                     mode: 'session',
@@ -1260,7 +1685,10 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
                     sac: p.sac,
                     ref: cfg.ref,
                     items: itemsOf(cfg).filter(i => p.items.includes(i.name)),
-                    order: forwardOrder(itemsOf(cfg).filter(i => p.items.includes(i.name)), s.first),
+                    order: forwardOrder(
+                        itemsOf(cfg).filter(i => p.items.includes(i.name)),
+                        s.first,
+                    ),
                     reps: p.reps,
                     rounds: p.rounds,
                     fresh: cfg.inputs === 'fresh',
@@ -1277,9 +1705,18 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
                 };
                 const started = Date.now();
                 let stageText = 'starting';
-                const current = { id, size: s.size, startedAt: new Date(started).toISOString(), estMs: s.estMs, stage: stageText };
+                const current = {
+                    id,
+                    size: s.size,
+                    startedAt: new Date(started).toISOString(),
+                    estMs: s.estMs,
+                    stage: stageText,
+                };
                 status.update({ current });
-                const beat = setInterval(() => log(`   ${id} ${stageText} · ${dur(Date.now() - started)} of ~${dur(s.estMs)} · ${eta(k)}`), HEARTBEAT_MS);
+                const beat = setInterval(
+                    () => log(`   ${id} ${stageText} · ${dur(Date.now() - started)} of ~${dur(s.estMs)} · ${eta(k)}`),
+                    HEARTBEAT_MS,
+                );
                 let res;
                 try {
                     res = await runChild(cfg, spec, {
@@ -1295,8 +1732,14 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
                 }
                 msDone += Date.now() - started;
                 estDone += s.estMs;
-                status.update({ done: all.length - todo.length + k + 1, current: null, etaMs: Math.round(left(k + 1).ms) });
-                log(`   ${id} done in ${dur(Date.now() - started)} · ${sessionText(cfg, res)} · ${k + 1}/${todo.length} · ${eta(k + 1)}`);
+                status.update({
+                    done: all.length - todo.length + k + 1,
+                    current: null,
+                    etaMs: Math.round(left(k + 1).ms),
+                });
+                log(
+                    `   ${id} done in ${dur(Date.now() - started)} · ${sessionText(cfg, res)} · ${k + 1}/${todo.length} · ${eta(k + 1)}`,
+                );
             } finally {
                 h.release();
             }
@@ -1307,8 +1750,16 @@ const runSessions = async (cfg, b, dir, plan, o, slot, status, gate) => {
 };
 
 // ------------------------------------------------------------------ aggregate
-const band = (r, ok, look) => (!Number.isFinite(r) ? null : r >= ok[0] && r <= ok[1] ? 'ok' : r >= look[0] && r <= look[1] ? 'look' : 'off');
-const verdictOf = (d, nA, nB) => (called(d) ? 'called' : minP(nA, nB) > CALL_P ? 'underpowered' : d.p !== null && d.p <= BORDER_P ? 'borderline' : 'settled');
+const band = (r, ok, look) =>
+    !Number.isFinite(r) ? null : r >= ok[0] && r <= ok[1] ? 'ok' : r >= look[0] && r <= look[1] ? 'look' : 'off';
+const verdictOf = (d, nA, nB) =>
+    called(d)
+        ? 'called'
+        : minP(nA, nB) > CALL_P
+          ? 'underpowered'
+          : d.p !== null && d.p <= BORDER_P
+            ? 'borderline'
+            : 'settled';
 
 /**
  * Exact sign-flip test on per-session log ratios, two-sided on |mean| — the paired view of a
@@ -1369,7 +1820,9 @@ const fitModel = (cfg, sizes) => {
     const v = m.variant ?? cfg.pureA;
     const metric = cfg.metric;
     const fit = m.fit ?? [Object.keys(cfg.sizes)[0]];
-    const pts = fit.filter(s => sizes[s]?.items[v]).map(s => [m.cost(cfg.sizes[s].shape), sizes[s].items[v][metric].median]);
+    const pts = fit
+        .filter(s => sizes[s]?.items[v])
+        .map(s => [m.cost(cfg.sizes[s].shape), sizes[s].items[v][metric].median]);
     const model = { variant: v, metric, fit, cost: m.cost.toString(), k: null, sizes: {} };
     if (!pts.length) return { ...model, error: `${v} was not measured on ${fit.join(', ')}` };
     model.k = pts.reduce((a, [c, t]) => a + c * t, 0) / pts.reduce((a, [c]) => a + c * c, 0);
@@ -1377,7 +1830,13 @@ const fitModel = (cfg, sizes) => {
         const predicted = model.k * m.cost(cfg.sizes[s].shape);
         const measured = sizes[s]?.items[v]?.[metric].median ?? null;
         const ref = sizes[s]?.items[cfg.ref]?.[metric].median ?? null;
-        model.sizes[s] = { predicted: sig(predicted, 4), measured, errorPct: measured ? pct(measured, predicted) : null, fit: fit.includes(s), ratio: measured === null && ref ? sig(predicted / ref, 4) : null };
+        model.sizes[s] = {
+            predicted: sig(predicted, 4),
+            measured,
+            errorPct: measured ? pct(measured, predicted) : null,
+            fit: fit.includes(s),
+            ratio: measured === null && ref ? sig(predicted / ref, 4) : null,
+        };
     }
 
     return model;
@@ -1399,7 +1858,9 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
         if (new Set(keys).size > 1) {
             const count = k => keys.filter(x => x === k).length;
             const keep = keys.includes('ac') ? 'ac' : [...new Set(keys)].toSorted((x, y) => count(y) - count(x))[0];
-            warnings.push(`${size}: sessions on ${[...new Set(keys)].join(' and ')} power are not pooled: ${count(keep)} on ${keep} kept, ${keys.length - count(keep)} left out`);
+            warnings.push(
+                `${size}: sessions on ${[...new Set(keys)].join(' and ')} power are not pooled: ${count(keep)} on ${keep} kept, ${keys.length - count(keep)} left out`,
+            );
             ss = ss.filter((_, i) => keys[i] === keep);
         }
         for (const s of ss) powers.set(s.power?.text ?? 'power source unknown', s.power?.ok ?? null);
@@ -1410,7 +1871,11 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
             items[name] = {};
             for (const m of ['cpu', 'wall']) {
                 const v = ss.map(s => s.medians[name][m]);
-                items[name][m] = { median: sig(median(v)), range: rangeOf(v).map(x => sig(x)), sessions: v.map(x => sig(x)) };
+                items[name][m] = {
+                    median: sig(median(v)),
+                    range: rangeOf(v).map(x => sig(x)),
+                    sessions: v.map(x => sig(x)),
+                };
             }
             items[name].gcMs = sig(median(ss.map(s => s.medians[name].gc)), 4);
             // the GC an item's allocations cause, averaged over all its blocks: a median of short blocks skips
@@ -1420,19 +1885,30 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
             items[name].gcBlockPct = Math.round((100 * blocksOf.filter(x => x.gc > 0).length) / blocksOf.length);
             items[name].wallPerCpu = sig(median(ss.map(s => s.medians[name].wall / s.medians[name].cpu)), 4);
             // pauses in some blocks only: the median counts them when they land in over half, else skips them
-            if (items[name].gcBlockPct > 0 && items[name].gcBlockPct < 90 && items[name].gcMeanMs > 0.02 * items[name].cpu.median) warnings.push(`${size} ${name}: GC pauses worth ${pct(items[name].cpu.median, items[name].cpu.median + items[name].gcMeanMs)} % of a call land in ${items[name].gcBlockPct} % of its blocks, which its median ${items[name].gcBlockPct > 50 ? 'counts' : 'skips'}: raise minBlockMs so a block holds several GC cycles`);
+            if (
+                items[name].gcBlockPct > 0 &&
+                items[name].gcBlockPct < 90 &&
+                items[name].gcMeanMs > 0.02 * items[name].cpu.median
+            )
+                warnings.push(
+                    `${size} ${name}: GC pauses worth ${pct(items[name].cpu.median, items[name].cpu.median + items[name].gcMeanMs)} % of a call land in ${items[name].gcBlockPct} % of its blocks, which its median ${items[name].gcBlockPct > 50 ? 'counts' : 'skips'}: raise minBlockMs so a block holds several GC cycles`,
+                );
         }
         const has = n => p.items.includes(n);
         const comparisons = [];
-        if (has(cfg.pureA) && has(cfg.pureB)) comparisons.push(compare(ss, cfg.pureA, cfg.pureB, 'main', cfg.pureA, cfg.pureB));
+        if (has(cfg.pureA) && has(cfg.pureB))
+            comparisons.push(compare(ss, cfg.pureA, cfg.pureB, 'main', cfg.pureA, cfg.pureB));
         for (const [n, v] of Object.entries(cfg.variants)) {
             const base = v.base === 'A' ? cfg.pureA : v.base === 'B' ? cfg.pureB : null;
-            if (sideOf(v) === 'H' && has(n) && base && has(base)) comparisons.push(compare(ss, n, base, 'hybrid', base, n));
+            if (sideOf(v) === 'H' && has(n) && base && has(base))
+                comparisons.push(compare(ss, n, base, 'hybrid', base, n));
         }
         const aa = cfg.controls.aa && `${cfg.controls.aa}2`;
         const twice = cfg.controls.twice && `${cfg.controls.twice}2x`;
-        if (aa && has(aa) && has(cfg.controls.aa)) comparisons.push(compare(ss, aa, cfg.controls.aa, 'aa', cfg.controls.aa, aa));
-        if (twice && has(twice) && has(cfg.controls.twice)) comparisons.push(compare(ss, twice, cfg.controls.twice, 'twice', cfg.controls.twice, twice));
+        if (aa && has(aa) && has(cfg.controls.aa))
+            comparisons.push(compare(ss, aa, cfg.controls.aa, 'aa', cfg.controls.aa, aa));
+        if (twice && has(twice) && has(cfg.controls.twice))
+            comparisons.push(compare(ss, twice, cfg.controls.twice, 'twice', cfg.controls.twice, twice));
         const e = ss.map(s => s.placement.eSharePct).filter(x => x !== null);
         sizes[size] = {
             shape: p.shape,
@@ -1448,10 +1924,19 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
             async: ss[0].async,
             isolated: Object.values(ss[0].isolated).every(Boolean),
             comparisons,
-            placement: { eSharePct: e, max: e.length ? Math.max(...e) : null, retried: ss.reduce((a, s) => a + s.placement.retried, 0), offP: ss.reduce((a, s) => a + s.placement.offP, 0), errors: [...new Set(ss.map(s => s.placement.error).filter(x => x && x !== 'off'))] },
+            placement: {
+                eSharePct: e,
+                max: e.length ? Math.max(...e) : null,
+                retried: ss.reduce((a, s) => a + s.placement.retried, 0),
+                offP: ss.reduce((a, s) => a + s.placement.offP, 0),
+                errors: [...new Set(ss.map(s => s.placement.error).filter(x => x && x !== 'off'))],
+            },
         };
         if (ss.length < p.sessions) warnings.push(`${size}: ${ss.length} of ${p.sessions} sessions done`);
-        if (!sizes[size].isolated) warnings.push(`${size}: the config's call needs its module scope, so the items share its call-site feedback (references/fnbench.md)`);
+        if (!sizes[size].isolated)
+            warnings.push(
+                `${size}: the config's call needs its module scope, so the items share its call-site feedback (references/fnbench.md)`,
+            );
     }
     const model = fitModel(cfg, sizes);
     // the controls over all sizes
@@ -1461,21 +1946,35 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
             if (c.kind === 'aa' || c.kind === 'twice') {
                 const d = c[cfg.metric];
                 controls[c.kind].push({ size, ratio: d.ratio, range: d.range, control: d.control, verdict: d.verdict });
-                if (d.control !== 'ok') warnings.push(`${size}: the ${c.kind === 'aa' ? 'A/A' : '2x'} control reads ${fmtX(d.ratio)} [${d.range.map(fmtX).join('–')}] (${d.control}): see "Reading the controls" in references/fnbench.md`);
-                if (c.kind === 'aa' && d.verdict === 'called') warnings.push(`${size}: the A/A copy separates from ${c.den} (p ${d.p}): differences that small are not real`);
+                if (d.control !== 'ok')
+                    warnings.push(
+                        `${size}: the ${c.kind === 'aa' ? 'A/A' : '2x'} control reads ${fmtX(d.ratio)} [${d.range.map(fmtX).join('–')}] (${d.control}): see "Reading the controls" in references/fnbench.md`,
+                    );
+                if (c.kind === 'aa' && d.verdict === 'called')
+                    warnings.push(
+                        `${size}: the A/A copy separates from ${c.den} (p ${d.p}): differences that small are not real`,
+                    );
             }
         }
         for (const [n, it] of Object.entries(z.items)) {
             controls.wallPerCpu.push({ size, item: n, ratio: it.wallPerCpu });
-            if (it.wallPerCpu > WALL_CPU_LOOK) warnings.push(`${size} ${n}: wall is ${fmtX(it.wallPerCpu)}x the thread CPU — the process was descheduled (a loaded machine) or waits for other threads; trust the CPU numbers`);
+            if (it.wallPerCpu > WALL_CPU_LOOK)
+                warnings.push(
+                    `${size} ${n}: wall is ${fmtX(it.wallPerCpu)}x the thread CPU — the process was descheduled (a loaded machine) or waits for other threads; trust the CPU numbers`,
+                );
         }
         controls.placement.push({ size, max: z.placement.max, retried: z.placement.retried, offP: z.placement.offP });
-        if (z.placement.offP) warnings.push(`${size}: ${blocks(z.placement.offP)} stayed on efficiency cores after ${E_RETRIES} tries`);
+        if (z.placement.offP)
+            warnings.push(`${size}: ${blocks(z.placement.offP)} stayed on efficiency cores after ${E_RETRIES} tries`);
         for (const err of z.placement.errors) warnings.push(`${size}: placement watch failed: ${err}`);
     }
     const power = [...powers.keys()];
-    for (const [text, ok] of powers) if (ok === false) warnings.push(`sessions ran on ${text}: not comparable with AC-power runs`);
-    if (!Object.values(sizes).some(z => z.inUse)) warnings.push('no size says which real situation it stands for (sizes.<name>.inUse and inUse, references/fnbench.md "Sizes come from real use"): the table cannot tell which rows users hit');
+    for (const [text, ok] of powers)
+        if (ok === false) warnings.push(`sessions ran on ${text}: not comparable with AC-power runs`);
+    if (!Object.values(sizes).some(z => z.inUse))
+        warnings.push(
+            'no size says which real situation it stands for (sizes.<name>.inUse and inUse, references/fnbench.md "Sizes come from real use"): the table cannot tell which rows users hit',
+        );
     const summary = {
         tool: 'fnbench',
         name: cfg.name,
@@ -1489,7 +1988,12 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
         inUse: cfg.inUse ?? null,
         power,
         load: loads.length ? [Math.min(...loads), Math.max(...loads)] : null,
-        variants: Object.fromEntries(Object.entries(b.variants).map(([n, v]) => [n, { base: v.base, files: v.files, side: v.side, sha256: v.sha256, modules: v.modules }])),
+        variants: Object.fromEntries(
+            Object.entries(b.variants).map(([n, v]) => [
+                n,
+                { base: v.base, files: v.files, side: v.side, sha256: v.sha256, modules: v.modules },
+            ]),
+        ),
         changed: b.changed,
         controls: { ...cfg.controls, ...controls },
         sizes,
@@ -1509,7 +2013,12 @@ const aggregate = (cfg, b, dir, plan, notes = []) => {
 const pad = rows => {
     const w = rows[0].map((_, i) => Math.max(...rows.map(r => String(r[i] ?? '').length)));
 
-    return rows.map(r => r.map((c, i) => String(c ?? '').padEnd(w[i])).join('  ').trimEnd());
+    return rows.map(r =>
+        r
+            .map((c, i) => String(c ?? '').padEnd(w[i]))
+            .join('  ')
+            .trimEnd(),
+    );
 };
 
 /** The compact text table: one row per size, then shapes, the other metric, the model, controls and warnings. */
@@ -1521,7 +2030,9 @@ const table = (cfg, s) => {
     const name = { cpu: 'thread CPU', wall: 'wall time' };
     const L = [];
     L.push(`fnbench ${s.name} · ${A} ${s.revs.A.rev} → ${B} ${s.revs.B.rev} (${s.revs.B.subject})`);
-    L.push(`per call, median of session medians [session range] · ${name[m]} (${name[other]} below) · node ${s.node} · ${s.power.join(', ')} · load ${s.load ? s.load.join('–') : '–'}`);
+    L.push(
+        `per call, median of session medians [session range] · ${name[m]} (${name[other]} below) · node ${s.node} · ${s.power.join(', ')} · load ${s.load ? s.load.join('–') : '–'}`,
+    );
     if (s.inUse) L.push(`in real use: ${s.inUse.replace(/\s+/g, ' ').trim()}`);
     L.push('');
     const cmp = (z, kind, label) => z.comparisons.find(c => c.kind === kind && (!label || c.label === label));
@@ -1529,17 +2040,44 @@ const table = (cfg, s) => {
     const aa = cfg.controls.aa && `${cfg.controls.aa}2/${cfg.controls.aa}`;
     const twice = cfg.controls.twice && `${cfg.controls.twice}2x/${cfg.controls.twice}`;
     const hyLabel = h => `${h}/${cfg.variants[h].base === 'A' ? A : B}`;
-    const rows = [['size', 'n×r', A, B, `${A}/${B}`, 'Δ', 'sep', 'p', 'verdict', ...(aa ? [aa] : []), ...(twice ? [twice] : []), ...hybrids.map(hyLabel), 'E%']];
+    const rows = [
+        [
+            'size',
+            'n×r',
+            A,
+            B,
+            `${A}/${B}`,
+            'Δ',
+            'sep',
+            'p',
+            'verdict',
+            ...(aa ? [aa] : []),
+            ...(twice ? [twice] : []),
+            ...hybrids.map(hyLabel),
+            'E%',
+        ],
+    ];
     for (const [size, z] of Object.entries(s.sizes)) {
         const main = cmp(z, 'main')?.[m];
         const model = s.model?.sizes[size];
-        const ctl = (c, digits) => (c ? `${fmtX(c[m].ratio)}${digits && c[m].control && c[m].control !== 'ok' ? ` (${c[m].control})` : ''}` : '–');
+        const ctl = (c, digits) =>
+            c
+                ? `${fmtX(c[m].ratio)}${digits && c[m].control && c[m].control !== 'ok' ? ` (${c[m].control})` : ''}`
+                : '–';
         rows.push([
             size,
             `${z.sessions}×${z.rounds}`,
-            z.items[A] ? fmtMed(z.items[A][m].median, z.items[A][m].range) : model && s.model.variant === A ? `~${fmtMs(model.predicted)} (model)` : '–',
+            z.items[A]
+                ? fmtMed(z.items[A][m].median, z.items[A][m].range)
+                : model && s.model.variant === A
+                  ? `~${fmtMs(model.predicted)} (model)`
+                  : '–',
             z.items[B] ? fmtMed(z.items[B][m].median, z.items[B][m].range) : '–',
-            main ? `${fmtX(main.ratio)} [${main.range.map(fmtX).join('–')}]` : model?.ratio ? `~${fmtX(model.ratio)} (model)` : '–',
+            main
+                ? `${fmtX(main.ratio)} [${main.range.map(fmtX).join('–')}]`
+                : model?.ratio
+                  ? `~${fmtX(model.ratio)} (model)`
+                  : '–',
             main ? `${main.deltaPct > 0 ? '+' : ''}${main.deltaPct}%` : '–',
             main ? main.separated : '–',
             main?.p ?? '–',
@@ -1553,15 +2091,36 @@ const table = (cfg, s) => {
     L.push(...pad(rows));
     L.push('');
     for (const [size, z] of Object.entries(s.sizes)) {
-        const shape = Object.entries(z.shape).map(([k, v]) => `${k}=${v}`).join(' ');
-        const desc = z.describe ? ` · ${Object.entries(z.describe).map(([k, v]) => `${k} ${v}`).join(', ')}` : '';
-        const reps = Object.values(z.reps).some(r => r > 1) ? ` · reps ${Object.entries(z.reps).map(([n, r]) => `${n} ${r}`).join(', ')}` : '';
-        const dropped = z.dropped.length ? ` · not run: ${z.dropped.map(d => `${d.item} (${d.reason})`).join(', ')}` : '';
-        L.push(`${size}: ${[shape, ...[desc, reps].map(x => x.slice(3)), `input ${z.input}`, dropped.slice(3)].filter(Boolean).join(' · ')}`);
+        const shape = Object.entries(z.shape)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(' ');
+        const desc = z.describe
+            ? ` · ${Object.entries(z.describe)
+                  .map(([k, v]) => `${k} ${v}`)
+                  .join(', ')}`
+            : '';
+        const reps = Object.values(z.reps).some(r => r > 1)
+            ? ` · reps ${Object.entries(z.reps)
+                  .map(([n, r]) => `${n} ${r}`)
+                  .join(', ')}`
+            : '';
+        const dropped = z.dropped.length
+            ? ` · not run: ${z.dropped.map(d => `${d.item} (${d.reason})`).join(', ')}`
+            : '';
+        L.push(
+            `${size}: ${[shape, ...[desc, reps].map(x => x.slice(3)), `input ${z.input}`, dropped.slice(3)].filter(Boolean).join(' · ')}`,
+        );
         if (z.inUse) L.push(`    in use: ${z.inUse.replace(/\s+/g, ' ').trim()}`);
-        const parts = z.comparisons.map(c => `${c.label} ${fmtX(c[other].ratio)} [${c[other].range.map(fmtX).join('–')}]${c.kind === 'main' || c.kind === 'hybrid' ? ` p ${c[other].p ?? '–'} ${c[other].verdict}` : ''}`);
-        const gc = Object.entries(z.items).filter(([, it]) => it.gcMeanMs > 0).map(([n, it]) => `${n} ${fmtMs(it.gcMeanMs)} (${it.gcBlockPct} %)`);
-        L.push(`    ${other}: ${parts.join(' · ')} · ${other === 'wall' ? 'wall/cpu' : 'cpu/wall'} ≤ ${fmtX(Math.max(...Object.values(z.items).map(it => it.wallPerCpu)))}${gc.length ? ` · GC pauses per call, mean (share of blocks with one): ${gc.join(', ')}` : ''}`);
+        const parts = z.comparisons.map(
+            c =>
+                `${c.label} ${fmtX(c[other].ratio)} [${c[other].range.map(fmtX).join('–')}]${c.kind === 'main' || c.kind === 'hybrid' ? ` p ${c[other].p ?? '–'} ${c[other].verdict}` : ''}`,
+        );
+        const gc = Object.entries(z.items)
+            .filter(([, it]) => it.gcMeanMs > 0)
+            .map(([n, it]) => `${n} ${fmtMs(it.gcMeanMs)} (${it.gcBlockPct} %)`);
+        L.push(
+            `    ${other}: ${parts.join(' · ')} · ${other === 'wall' ? 'wall/cpu' : 'cpu/wall'} ≤ ${fmtX(Math.max(...Object.values(z.items).map(it => it.wallPerCpu)))}${gc.length ? ` · GC pauses per call, mean (share of blocks with one): ${gc.join(', ')}` : ''}`,
+        );
         const paired = z.comparisons.filter(c => c.kind !== 'twice').map(c => `${c.label} ${c[m].pairedP ?? '–'}`);
         if (paired.length) L.push(`    paired p (sign-flip on per-session ratios, ${m}): ${paired.join(' · ')}`);
     }
@@ -1569,15 +2128,26 @@ const table = (cfg, s) => {
         L.push('');
         if (s.model.error) L.push(`model: ${s.model.error}`);
         else {
-            const per = Object.entries(s.model.sizes).filter(([, x]) => !x.fit).map(([size, x]) => (x.measured !== null ? `${size} predicted ${fmtMs(x.predicted)}, measured ${fmtMs(x.measured)} (${x.errorPct > 0 ? '+' : ''}${x.errorPct}%)` : `${size} predicted ${fmtMs(x.predicted)}${x.ratio ? ` → ${A}/${B} ~${fmtX(x.ratio)}` : ''} (not run)`));
-            L.push(`model: ${s.model.variant} ≈ k · cost(shape), cost = ${s.model.cost.replace(/\s+/g, ' ')}, fitted on ${s.model.fit.join(', ')}`);
+            const per = Object.entries(s.model.sizes)
+                .filter(([, x]) => !x.fit)
+                .map(([size, x]) =>
+                    x.measured !== null
+                        ? `${size} predicted ${fmtMs(x.predicted)}, measured ${fmtMs(x.measured)} (${x.errorPct > 0 ? '+' : ''}${x.errorPct}%)`
+                        : `${size} predicted ${fmtMs(x.predicted)}${x.ratio ? ` → ${A}/${B} ~${fmtX(x.ratio)}` : ''} (not run)`,
+                );
+            L.push(
+                `model: ${s.model.variant} ≈ k · cost(shape), cost = ${s.model.cost.replace(/\s+/g, ' ')}, fitted on ${s.model.fit.join(', ')}`,
+            );
             L.push(`    ${per.join(' · ')}`);
         }
     }
     L.push('');
-    const ctl = list => list.map(c => `${c.size} ${fmtX(c.ratio)}${c.control !== 'ok' ? ` (${c.control})` : ''}`).join(', ');
+    const ctl = list =>
+        list.map(c => `${c.size} ${fmtX(c.ratio)}${c.control !== 'ok' ? ` (${c.control})` : ''}`).join(', ');
     const e = s.controls.placement.filter(p => p.max !== null);
-    L.push(`controls: A/A ${s.controls.aa.length ? ctl(s.controls.aa) : '–'} · 2x ${s.controls.twice.length ? ctl(s.controls.twice) : '–'} · wall/cpu ≤ ${fmtX(Math.max(...s.controls.wallPerCpu.map(c => c.ratio)))} · E share ${e.length ? `≤ ${Math.max(...e.map(p => p.max))} % (main thread, lower bound), ${blocks(e.reduce((a, p) => a + p.retried, 0))} run again` : 'not watched'}`);
+    L.push(
+        `controls: A/A ${s.controls.aa.length ? ctl(s.controls.aa) : '–'} · 2x ${s.controls.twice.length ? ctl(s.controls.twice) : '–'} · wall/cpu ≤ ${fmtX(Math.max(...s.controls.wallPerCpu.map(c => c.ratio)))} · E share ${e.length ? `≤ ${Math.max(...e.map(p => p.max))} % (main thread, lower bound), ${blocks(e.reduce((a, p) => a + p.retried, 0))} run again` : 'not watched'}`,
+    );
     for (const w of s.warnings) L.push(`warning: ${w}`);
 
     return L;
@@ -1589,7 +2159,7 @@ const main = async () => {
     if (args.child) return child(String(args.child));
     const cfg = await loadConfig(args.config);
     if (args.inputs !== undefined) {
-        if (!['settled', 'fresh'].includes(args.inputs)) throw new Error("--inputs=settled|fresh");
+        if (!['settled', 'fresh'].includes(args.inputs)) throw new Error('--inputs=settled|fresh');
         cfg.inputs = args.inputs;
     }
     cfg.buildKey = buildKeyOf(cfg);
@@ -1601,13 +2171,19 @@ const main = async () => {
     const only = args.dry ? ['build', 'plan'] : list(args.only);
     const phase = p => !only.length || only.includes(p);
     const sizes = list(args.sizes).length ? list(args.sizes) : Object.keys(cfg.sizes);
-    for (const s of sizes) if (!cfg.sizes[s]) throw new Error(`--sizes: the config has no size ${s} (${Object.keys(cfg.sizes).join(', ')})`);
+    for (const s of sizes)
+        if (!cfg.sizes[s])
+            throw new Error(`--sizes: the config has no size ${s} (${Object.keys(cfg.sizes).join(', ')})`);
     const o = { budget: args.budget, sessions: args.sessions, rounds: args.rounds, pcore: args.pcore };
-    if (args.fresh) for (const f of ['sessions', 'specs', 'calibration.json', 'plan.json', 'summary.json', 'table.txt']) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+    if (args.fresh)
+        for (const f of ['sessions', 'specs', 'calibration.json', 'plan.json', 'summary.json', 'table.txt'])
+            fs.rmSync(path.join(dir, f), { recursive: true, force: true });
     fs.mkdirSync(path.join(dir, 'cache'), { recursive: true });
     const statusFile = path.join(dir, 'status.json');
     const state = { state: 'running', pid: process.pid, startedAt: new Date().toISOString() };
-    const status = { update: o2 => writeJsonSafe(statusFile, Object.assign(state, o2, { updatedAt: new Date().toISOString() })) };
+    const status = {
+        update: o2 => writeJsonSafe(statusFile, Object.assign(state, o2, { updatedAt: new Date().toISOString() })),
+    };
     const stop = (signal, code) => {
         if (running) running.kill('SIGKILL');
         status.update({ state: 'interrupted', signal });
@@ -1622,15 +2198,23 @@ const main = async () => {
         if (slotIsOff) return { release() {} };
         let said = 0;
 
-        return locks.acquire('machine', { kind: 'session', run: path.basename(run), label: `fnbench ${label}`, role }, {
-            onWait: w => {
-                if (Date.now() - said < HEARTBEAT_MS) return;
-                said = Date.now();
-                log(`   ${label}: waiting for the machine slot, held by ${locks.holderText(w.holder)} (${w.ahead} ahead)`);
+        return locks.acquire(
+            'machine',
+            { kind: 'session', run: path.basename(run), label: `fnbench ${label}`, role },
+            {
+                onWait: w => {
+                    if (Date.now() - said < HEARTBEAT_MS) return;
+                    said = Date.now();
+                    log(
+                        `   ${label}: waiting for the machine slot, held by ${locks.holderText(w.holder)} (${w.ahead} ahead)`,
+                    );
+                },
             },
-        });
+        );
     };
-    log(`fnbench ${cfg.name} · ${cfg.pureA} ${cfg.revs.A} → ${cfg.pureB} ${cfg.revs.B} · ${dir}${slotIsOff ? ' · machine slot OFF: not comparable' : ''}`);
+    log(
+        `fnbench ${cfg.name} · ${cfg.pureA} ${cfg.revs.A} → ${cfg.pureB} ${cfg.revs.B} · ${dir}${slotIsOff ? ' · machine slot OFF: not comparable' : ''}`,
+    );
     const power = powerState();
     if (!power.ok) log(`warning: ${power.text} — timings on battery or in Low Power Mode are not comparable`);
 
@@ -1652,11 +2236,20 @@ const main = async () => {
         const planned = Object.fromEntries(sizes.map(size => [size, planSize(cfg, b, cal[size], size, o)]));
         // sizes planned before (another --sizes) stay, in config order
         const keep = plan?.sizes ?? {};
-        plan = { at: new Date().toISOString(), sizes: Object.fromEntries(Object.keys(cfg.sizes).filter(s => planned[s] || keep[s]).map(s => [s, planned[s] ?? keep[s]])) };
+        plan = {
+            at: new Date().toISOString(),
+            sizes: Object.fromEntries(
+                Object.keys(cfg.sizes)
+                    .filter(s => planned[s] || keep[s])
+                    .map(s => [s, planned[s] ?? keep[s]]),
+            ),
+        };
         writeJson(path.join(dir, 'plan.json'), plan);
         for (const size of sizes) log(planText(size, plan.sizes[size]));
         const est = sizes.reduce((a, size) => a + plan.sizes[size].estMs, 0);
-        log(`plan: ${sizes.reduce((a, size) => a + plan.sizes[size].sessions, 0)} sessions, est ${dur(est, true)} ≈ ${clock(Date.now() + est)}`);
+        log(
+            `plan: ${sizes.reduce((a, size) => a + plan.sizes[size].sessions, 0)} sessions, est ${dur(est, true)} ≈ ${clock(Date.now() + est)}`,
+        );
     }
     if (args.dry) {
         gate?.pcore?.close();
@@ -1667,10 +2260,17 @@ const main = async () => {
     if (phase('run')) {
         if (!plan) throw new Error(`no plan.json in ${dir}: run with --only=build,plan first (or without --only)`);
         const missing = sizes.filter(s => !plan.sizes[s]);
-        if (missing.length) throw new Error(`plan.json has no plan for ${missing.join(', ')}: run the plan phase for them`);
+        if (missing.length)
+            throw new Error(`plan.json has no plan for ${missing.join(', ')}: run the plan phase for them`);
         const stale = sizes.filter(s => !isCurrent(plan.sizes[s]) || plan.sizes[s].pcore !== pcoreMode);
-        if (stale.length) throw new Error(`plan.json is stale for ${stale.join(', ')} (other bundles, config or --pcore): run the plan phase again (drop --only)`);
-        const runPlan = { ...plan, sizes: Object.fromEntries(Object.entries(plan.sizes).filter(([s]) => sizes.includes(s))) };
+        if (stale.length)
+            throw new Error(
+                `plan.json is stale for ${stale.join(', ')} (other bundles, config or --pcore): run the plan phase again (drop --only)`,
+            );
+        const runPlan = {
+            ...plan,
+            sizes: Object.fromEntries(Object.entries(plan.sizes).filter(([s]) => sizes.includes(s))),
+        };
         await runSessions(cfg, b, dir, runPlan, o, slot, status, gate);
     }
     gate?.pcore?.close();
@@ -1678,8 +2278,16 @@ const main = async () => {
         if (!plan) throw new Error(`no plan.json in ${dir}`);
         status.update({ phase: 'aggregate' });
         const stale = Object.keys(plan.sizes).filter(s => !isCurrent(plan.sizes[s]));
-        const notes = stale.map(s => `${s} is left out: planned for other bundles or another config (run --sizes=${s} again)`);
-        aggregate(cfg, b, dir, { ...plan, sizes: Object.fromEntries(Object.entries(plan.sizes).filter(([s]) => !stale.includes(s))) }, notes);
+        const notes = stale.map(
+            s => `${s} is left out: planned for other bundles or another config (run --sizes=${s} again)`,
+        );
+        aggregate(
+            cfg,
+            b,
+            dir,
+            { ...plan, sizes: Object.fromEntries(Object.entries(plan.sizes).filter(([s]) => !stale.includes(s))) },
+            notes,
+        );
     }
     status.update({ state: 'finished', current: null });
 };

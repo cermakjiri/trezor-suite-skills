@@ -16,7 +16,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-const { values: args } = parseArgs({ options: { run: { type: 'string' }, pass: { type: 'string' }, all: { type: 'boolean', default: false } } });
+const { values: args } = parseArgs({
+    options: { run: { type: 'string' }, pass: { type: 'string' }, all: { type: 'boolean', default: false } },
+});
 if (!args.run) {
     console.error('usage: node hashes.mjs --run=<id|dir> [--pass=pilot,main] [--all]');
     process.exit(2);
@@ -27,7 +29,16 @@ const outDir = path.join(dir, 'out');
 const passes = args.pass ? new Set(args.pass.split(',')) : null;
 const SESSION = /^(.+)-(\d+)-([^-.]+)\.json$/; // <pass>-<n>-<side>.json
 const hex = h => (typeof h === 'number' ? (h >>> 0).toString(16).padStart(8, '0') : String(h));
-const sortedJson = v => JSON.stringify(v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : {});
+const sortedJson = v =>
+    JSON.stringify(
+        v && typeof v === 'object'
+            ? Object.fromEntries(
+                  Object.keys(v)
+                      .sort()
+                      .map(k => [k, v[k]]),
+              )
+            : {},
+    );
 
 // cfg + n → side → hash → sessions
 const points = new Map();
@@ -73,7 +84,10 @@ const label = key => {
 const fmt = bySide =>
     [...bySide]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([side, byHash]) => `${side} ${[...byHash].map(([h, ss]) => `${h} (${ss.length === 1 ? ss[0] : `${ss[0]} +${ss.length - 1}`})`).join(' / ')}`)
+        .map(
+            ([side, byHash]) =>
+                `${side} ${[...byHash].map(([h, ss]) => `${h} (${ss.length === 1 ? ss[0] : `${ss[0]} +${ss.length - 1}`})`).join(' / ')}`,
+        )
         .join(' · ');
 const keys = [...points.keys()].sort((a, b) => {
     const [ca, na] = a.split('\u0000');

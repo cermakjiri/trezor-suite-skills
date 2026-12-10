@@ -17,7 +17,18 @@
  */
 (() => {
     const H = window.__H;
-    const CFG = Object.assign({ networks: ['btc'], maxTxs: 1000, remember: true, countIdb: false, stableMs: 3000, persistTimeoutMs: 120000, ratesTimeoutMs: 20000 }, H.CFG);
+    const CFG = Object.assign(
+        {
+            networks: ['btc'],
+            maxTxs: 1000,
+            remember: true,
+            countIdb: false,
+            stableMs: 3000,
+            persistTimeoutMs: 120000,
+            ratesTimeoutMs: 20000,
+        },
+        H.CFG,
+    );
     const st = () => H.state();
     const dispatch = a => H.dispatch(a);
     const { sleep } = H;
@@ -28,20 +39,56 @@
         suiteSettings: {
             settings: { language: 'en-US', theme: { variant: 'light' }, autodetect: { language: false, theme: false } },
             flags: { initialRun: false, discreetModeCompleted: true, securityStepsHidden: true },
-            evmSettings: undefined, seenDisconnectNotificationForDeviceIds: [],
+            evmSettings: undefined,
+            seenDisconnectNotificationForDeviceIds: [],
         },
-        devices: [], thp: undefined, bluetooth: undefined, accounts: [], walletSettings: { enabledNetworks: CFG.networks },
-        tradingTrades: [], historicRates: [], graph: [], analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
-        metadata: undefined, txs: [], phishing: [], phishingMetadata: undefined, messageSystem: undefined, backendSettings: [], sendFormDrafts: [], receive: [],
-        formDrafts: [], coinjoinAccounts: [], coinjoinDebugSettings: undefined, tokenManagement: [], stellarContractTokens: [], persistentDeviceData: [], connect: undefined, explorer: [],
-        bioAuth: undefined, firmware: undefined, suiteSyncSettings: undefined, suiteSyncOwners: [], suiteSyncQuotaManager: undefined, featureFeedback: undefined,
-        discreetMode: { isActive: false }, debug: undefined, earnOnboarding: [],
+        devices: [],
+        thp: undefined,
+        bluetooth: undefined,
+        accounts: [],
+        walletSettings: { enabledNetworks: CFG.networks },
+        tradingTrades: [],
+        historicRates: [],
+        graph: [],
+        analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
+        metadata: undefined,
+        txs: [],
+        phishing: [],
+        phishingMetadata: undefined,
+        messageSystem: undefined,
+        backendSettings: [],
+        sendFormDrafts: [],
+        receive: [],
+        formDrafts: [],
+        coinjoinAccounts: [],
+        coinjoinDebugSettings: undefined,
+        tokenManagement: [],
+        stellarContractTokens: [],
+        persistentDeviceData: [],
+        connect: undefined,
+        explorer: [],
+        bioAuth: undefined,
+        firmware: undefined,
+        suiteSyncSettings: undefined,
+        suiteSyncOwners: [],
+        suiteSyncQuotaManager: undefined,
+        featureFeedback: undefined,
+        discreetMode: { isActive: false },
+        debug: undefined,
+        earnOnboarding: [],
     });
 
     // accounts with history the load can page through in a session, the most history first
-    const candidates = () => st().wallet.accounts
-        .filter(a => CFG.networks.includes(a.symbol) && a.history && a.history.total > 0 && a.history.total <= CFG.maxTxs)
-        .sort((x, y) => y.history.total - x.history.total);
+    const candidates = () =>
+        st()
+            .wallet.accounts.filter(
+                a =>
+                    CFG.networks.includes(a.symbol) &&
+                    a.history &&
+                    a.history.total > 0 &&
+                    a.history.total <= CFG.maxTxs,
+            )
+            .sort((x, y) => y.history.total - x.history.total);
     const label = a => `${a.symbol}/${a.accountType}/${a.index}`;
     const txsOf = acc => ((st().wallet.transactions.transactions || {})[acc.key] || []).filter(Boolean);
     const fullyLoaded = acc => {
@@ -58,7 +105,9 @@
         for (const tx of txsOf(acc)) {
             const ts = Math.floor((tx.blockTime || 0) / 3600) * 3600;
             for (const k of keys) {
-                const matches = k.startsWith(tx.symbol) || (tx.tokens || []).some(t => k.startsWith(`[${tx.symbol}-${t.contract}]`));
+                const matches =
+                    k.startsWith(tx.symbol) ||
+                    (tx.tokens || []).some(t => k.startsWith(`[${tx.symbol}-${t.contract}]`));
                 if (matches && historic[k] && historic[k][ts]) (hours[k] = hours[k] || new Set()).add(ts);
             }
         }
@@ -71,15 +120,27 @@
     const IDBC = { on: false, put: {}, add: {}, del: {}, cursorDel: {}, rwTx: {} };
     let probeDb = null;
     if (CFG.countIdb) {
-        const inc = (o, k) => { o[k] = (o[k] || 0) + 1; };
+        const inc = (o, k) => {
+            o[k] = (o[k] || 0) + 1;
+        };
         const OS = IDBObjectStore.prototype;
-        for (const [m, bucket] of [['put', 'put'], ['add', 'add'], ['delete', 'del']]) {
+        for (const [m, bucket] of [
+            ['put', 'put'],
+            ['add', 'add'],
+            ['delete', 'del'],
+        ]) {
             const orig = OS[m];
-            OS[m] = function (...a) { if (IDBC.on) inc(IDBC[bucket], this.name); return orig.apply(this, a); };
+            OS[m] = function (...a) {
+                if (IDBC.on) inc(IDBC[bucket], this.name);
+                return orig.apply(this, a);
+            };
         }
         const cdel = IDBCursor.prototype.delete;
         IDBCursor.prototype.delete = function () {
-            if (IDBC.on) { const s = this.source; inc(IDBC.cursorDel, s.objectStore ? s.objectStore.name : s.name); }
+            if (IDBC.on) {
+                const s = this.source;
+                inc(IDBC.cursorDel, s.objectStore ? s.objectStore.name : s.name);
+            }
 
             return cdel.call(this);
         };
@@ -96,12 +157,21 @@
     // ------------------------------------------------------------ IndexedDB probe (own connection)
     // A readonly transaction is scheduled after every earlier readwrite transaction on an overlapping
     // scope, so a count is a consistent snapshot. Poll sequentially: one pending request at a time.
-    const openProbe = () => new Promise((res, rej) => {
-        const r = indexedDB.open('trezor-suite');
-        r.onsuccess = () => { probeDb = r.result; probeDb.onversionchange = () => probeDb.close(); res(probeDb); };
-        r.onerror = () => rej(r.error);
-    });
-    const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const openProbe = () =>
+        new Promise((res, rej) => {
+            const r = indexedDB.open('trezor-suite');
+            r.onsuccess = () => {
+                probeDb = r.result;
+                probeDb.onversionchange = () => probeDb.close();
+                res(probeDb);
+            };
+            r.onerror = () => rej(r.error);
+        });
+    const req = r =>
+        new Promise((res, rej) => {
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+        });
     const keyOf = acc => IDBKeyRange.only([acc.descriptor, acc.symbol, acc.deviceState]);
     const idbCount = async acc => {
         if (!probeDb) await openProbe();
@@ -110,17 +180,28 @@
     };
     const idbRatePoints = async acc => {
         if (!probeDb) await openProbe();
-        const rates = await req(probeDb.transaction('historicRates', 'readonly').objectStore('historicRates').get(acc.key));
+        const rates = await req(
+            probeDb.transaction('historicRates', 'readonly').objectStore('historicRates').get(acc.key),
+        );
 
-        return rates ? Object.values(rates).reduce((s, v) => s + (v && typeof v === 'object' ? Object.keys(v).length : 1), 0) : 0;
+        return rates
+            ? Object.values(rates).reduce((s, v) => s + (v && typeof v === 'object' ? Object.keys(v).length : 1), 0)
+            : 0;
     };
     const idbSnapshot = async acc => {
         if (!probeDb) await openProbe();
-        const rows = await req(probeDb.transaction('txs', 'readonly').objectStore('txs').index('accountKey').getAll(keyOf(acc)));
+        const rows = await req(
+            probeDb.transaction('txs', 'readonly').objectStore('txs').index('accountKey').getAll(keyOf(acc)),
+        );
         const orders = rows.map(r => r.order).sort((a, b) => a - b);
         const red = (st().wallet.transactions.transactions || {})[acc.key] || [];
         let matchesRedux = rows.length === red.filter(Boolean).length;
-        if (matchesRedux) for (const r of rows) if (!red[r.order] || red[r.order].txid !== r.tx.txid) { matchesRedux = false; break; }
+        if (matchesRedux)
+            for (const r of rows)
+                if (!red[r.order] || red[r.order].txid !== r.tx.txid) {
+                    matchesRedux = false;
+                    break;
+                }
 
         return { rows: rows.length, contiguous: orders.every((o, k) => o === k), matchesRedux };
     };
@@ -147,7 +228,12 @@
 
         async seed() {
             dispatch({ type: '@storage/load', payload: settingsPayload() });
-            for (const t of ['suiteSettings/toggleFirmwareHashCheck', 'suiteSettings/toggleFirmwareRevisionCheck', 'suiteSettings/toggleDeviceAuthenticityCheck']) dispatch({ type: t, payload: false });
+            for (const t of [
+                'suiteSettings/toggleFirmwareHashCheck',
+                'suiteSettings/toggleFirmwareRevisionCheck',
+                'suiteSettings/toggleDeviceAuthenticityCheck',
+            ])
+                dispatch({ type: t, payload: false });
 
             return { networks: CFG.networks, maxTxs: CFG.maxTxs };
         },
@@ -174,10 +260,14 @@
             targetKey = acc.key;
             fetchAll = H.findThunk('@common/wallet-core/transactions/fetchAllTransactionsForAccount');
             // web bundles export it; desktop bundles keep it module-internal
-            if (!fetchAll) throw new Error('fetchAllTransactionsForAccountThunk not found in the bundle — emulator-history-load runs on web only');
+            if (!fetchAll)
+                throw new Error(
+                    'fetchAllTransactionsForAccountThunk not found in the bundle — emulator-history-load runs on web only',
+                );
             await openProbe();
             // remembering saves the device, its accounts and their first pages: wait for the target's rows
-            if (CFG.remember) dispatch({ type: '@suite/device/setRememberDevice', payload: { device: d, remember: true } });
+            if (CFG.remember)
+                dispatch({ type: '@suite/device/setRememberDevice', payload: { device: d, remember: true } });
             const firstPage = txsOf(acc).length;
             const saved = CFG.remember ? await until(async () => (await idbCount(acc)) === firstPage, 20000) : null;
             await H.settle(500);
@@ -185,10 +275,15 @@
 
             return {
                 device: d && d.features && d.features.internal_model,
-                firmware: d && d.features && [d.features.major_version, d.features.minor_version, d.features.patch_version].join('.'),
+                firmware:
+                    d &&
+                    d.features &&
+                    [d.features.major_version, d.features.minor_version, d.features.patch_version].join('.'),
                 remembered: (st().device.devices || []).some(x => x.remember),
                 accounts: st().wallet.accounts.length,
-                withHistory: st().wallet.accounts.filter(a => CFG.networks.includes(a.symbol) && a.history && a.history.total > 0).map(a => `${label(a)}:${a.history.total}`),
+                withHistory: st()
+                    .wallet.accounts.filter(a => CFG.networks.includes(a.symbol) && a.history && a.history.total > 0)
+                    .map(a => `${label(a)}:${a.history.total}`),
                 target: `${label(acc)}:${acc.history.total}`,
                 firstPage,
                 firstPageSaved: saved,
@@ -205,7 +300,10 @@
                 const firstLoad = !fullyLoaded(acc);
                 const txsBefore = txsOf(acc).length;
                 const pre = await idbCount(acc);
-                if (CFG.countIdb) { for (const k of ['put', 'add', 'del', 'cursorDel', 'rwTx']) IDBC[k] = {}; IDBC.on = true; }
+                if (CFG.countIdb) {
+                    for (const k of ['put', 'add', 'del', 'cursorDel', 'rwTx']) IDBC[k] = {};
+                    IDBC.on = true;
+                }
                 let loadError = null;
                 try {
                     const res = await dispatch(fetchAll({ accountKey: acc.key }));
@@ -215,14 +313,25 @@
                 }
                 cur = { acc, tLoaded: performance.now() };
 
-                return { firstLoad: firstLoad ? 1 : 0, historyTotal: acc.history.total, txsBefore, txs: txsOf(acc).length, pre, loadError };
+                return {
+                    firstLoad: firstLoad ? 1 : 0,
+                    historyTotal: acc.history.total,
+                    txsBefore,
+                    txs: txsOf(acc).length,
+                    pre,
+                    loadError,
+                };
             },
             async drain() {
                 const { acc, tLoaded } = cur;
                 const expected = CFG.remember ? txsOf(acc).length : 0;
                 let rows = -1;
                 let polls = 0;
-                await until(async () => { rows = await idbCount(acc); polls += 1; return rows === expected; }, CFG.persistTimeoutMs);
+                await until(async () => {
+                    rows = await idbCount(acc);
+                    polls += 1;
+                    return rows === expected;
+                }, CFG.persistTimeoutMs);
                 const persistMs = +(performance.now() - tLoaded).toFixed(1);
                 // the live rate map can still be filling: compare against what it holds at each poll
                 let ratePoints = -1;
@@ -239,8 +348,15 @@
                 if (CFG.countIdb) IDBC.on = false;
 
                 return {
-                    expected, rows, polls, persisted: rows === expected, persistMs,
-                    expectedRates, ratePoints, ratesComplete: ratePoints === expectedRates ? 1 : 0, ratesMs,
+                    expected,
+                    rows,
+                    polls,
+                    persisted: rows === expected,
+                    persistMs,
+                    expectedRates,
+                    ratePoints,
+                    ratesComplete: ratePoints === expectedRates ? 1 : 0,
+                    ratesMs,
                     counts: CFG.countIdb ? JSON.parse(JSON.stringify(IDBC)) : undefined,
                 };
             },
@@ -256,7 +372,13 @@
         verify() {
             const d = st().device.selectedDevice;
 
-            return { device: d && d.features && d.features.internal_model, connected: !!(d && d.connected), remembered: (st().device.devices || []).some(x => x.remember), accounts: st().wallet.accounts.length, route: H.routeName() };
+            return {
+                device: d && d.features && d.features.internal_model,
+                connected: !!(d && d.connected),
+                remembered: (st().device.devices || []).some(x => x.remember),
+                accounts: st().wallet.accounts.length,
+                route: H.routeName(),
+            };
         },
     };
 })();

@@ -16,8 +16,8 @@ description: >
 
 # Record a change, before and after
 
-The deliverable is a claim a reviewer can check without running anything: *this flow behaves the
-same with and without the change* (or: *here is the one thing that differs*). The clips illustrate
+The deliverable is a claim a reviewer can check without running anything: _this flow behaves the
+same with and without the change_ (or: _here is the one thing that differs_). The clips illustrate
 the claim. The proof is the pair of dumps: what was on screen after every step, written by the same
 script on both builds and compared with `cmp`. A clip alone proves little, because nobody diffs two
 videos by eye.
@@ -96,13 +96,13 @@ too: dump the store slice or the visible value the change produces, so the dump 
 
 ## 3. Pick the environment
 
-| Need | Environment | How |
-| --- | --- | --- |
-| Real history, fiat rates, many transactions | Bitcoin mainnet with the emulator's all-all seed (legacy account #1 has 100+ transactions) | default: `RC_CHAIN` unset, `networks: ['btc']` in setup |
-| Sending, pending → confirmed, a known balance | regtest (blockbook on `localhost:19121`) | `RC_CHAIN=regtest`, fund and mine through `tenv()` |
-| Electrum backend | electrs regtest on `127.0.0.1:50001`, desktop only | `RC_CHAIN=electrs`, `rc.sh env electrs-fund` / `electrs-mine` |
-| No device, or the shared emulator keeps being taken by other sessions | a wallet seeded through Suite's automation tools | `RC_DEVICE=none` with `flows/setup-synthetic.mjs` (`references/environments.md`, "Synthetic state") |
-| State the real wallet cannot reach (a stake, a yield position, a balance on the all-all seed; an API that refuses a localhost origin) | synthetic state on top of any of the above | store dispatches and `page.route` mocks from the flow (`references/environments.md`, "Synthetic state") |
+| Need                                                                                                                                  | Environment                                                                                | How                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| Real history, fiat rates, many transactions                                                                                           | Bitcoin mainnet with the emulator's all-all seed (legacy account #1 has 100+ transactions) | default: `RC_CHAIN` unset, `networks: ['btc']` in setup                                                 |
+| Sending, pending → confirmed, a known balance                                                                                         | regtest (blockbook on `localhost:19121`)                                                   | `RC_CHAIN=regtest`, fund and mine through `tenv()`                                                      |
+| Electrum backend                                                                                                                      | electrs regtest on `127.0.0.1:50001`, desktop only                                         | `RC_CHAIN=electrs`, `rc.sh env electrs-fund` / `electrs-mine`                                           |
+| No device, or the shared emulator keeps being taken by other sessions                                                                 | a wallet seeded through Suite's automation tools                                           | `RC_DEVICE=none` with `flows/setup-synthetic.mjs` (`references/environments.md`, "Synthetic state")     |
+| State the real wallet cannot reach (a stake, a yield position, a balance on the all-all seed; an API that refuses a localhost origin) | synthetic state on top of any of the above                                                 | store dispatches and `page.route` mocks from the flow (`references/environments.md`, "Synthetic state") |
 
 Live backends change under you (confirmations, today's price, a new transaction on a shared seed):
 mask those values in the dump. Details, commands and traps: `references/environments.md`.
@@ -113,6 +113,7 @@ is in how existing state renders (a component, a selector, styling), a faked sto
 the same changed code. It is also deterministic, so the dumps need no masks. Faking means
 dispatching the actions that the real sync dispatches, and mocking unreachable endpoints with
 `page.route` from the same e2e mocks the repo's tests use. Decide while tracing (step 2):
+
 - **Warn and ask first**, in the up-front question. Say what the real path would need (a funded
   stake, an API that answers localhost) and what would be faked. If no one answers, because the run
   is unattended, go synthetic for a render-only change and real for anything else.

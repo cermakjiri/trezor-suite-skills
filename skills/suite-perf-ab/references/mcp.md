@@ -4,12 +4,12 @@ Three MCP servers are configured for this repo; none of them measures. They find
 prototype scenario code against a live build, take traces and heap snapshots for attribution, and
 drive device prompts. Timing comes from `run.mjs` / `plan.mjs` only.
 
-| MCP | Attaches to | Use it for |
-| --- | --- | --- |
-| `playwright` (`playwright mcp --cdp-endpoint=http://127.0.0.1:9222`) | whatever listens on :9222 | `browser_snapshot` (roles, testids, refs), `browser_click`/`type` (trusted input), `browser_evaluate` / `browser_run_code_unsafe` to run `window.__A.phases.x({ n: 0 })` against the live app |
+| MCP                                                                                                                         | Attaches to                                 | Use it for                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `playwright` (`playwright mcp --cdp-endpoint=http://127.0.0.1:9222`)                                                        | whatever listens on :9222                   | `browser_snapshot` (roles, testids, refs), `browser_click`/`type` (trusted input), `browser_evaluate` / `browser_run_code_unsafe` to run `window.__A.phases.x({ n: 0 })` against the live app                                                |
 | `chrome-devtools-electron` (`chrome-devtools-mcp --browserUrl http://127.0.0.1:9222 --categoryExperimentalThirdParty=true`) | whatever listens on :9222 — web or Electron | `evaluate_script`, `performance_start_trace` / `stop_trace` (+ insights), `take_heapsnapshot`, `list_console_messages` (preserved over 3 navigations), `list_3p_developer_tools` / `execute_3p_developer_tool` (the page's own tools, below) |
-| `chrome-devtools` | its own Chrome | quick looks at deployed previews; never for timing |
-| `trezor-emulator` (SSE :9003) | trezor-user-env | emulator screen, yes/no/swipe (references/emulator.md) |
+| `chrome-devtools`                                                                                                           | its own Chrome                              | quick looks at deployed previews; never for timing                                                                                                                                                                                           |
+| `trezor-emulator` (SSE :9003)                                                                                               | trezor-user-env                             | emulator screen, yes/no/swipe (references/emulator.md)                                                                                                                                                                                       |
 
 ## The session
 

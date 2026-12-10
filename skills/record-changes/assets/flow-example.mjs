@@ -19,7 +19,8 @@ const groups = () =>
         [GROUPS, ROW],
     );
 // The start of the first row (kind, time, address): it names the transaction and does not move when a rate loads.
-const firstRow = () => page.evaluate(selector => document.querySelector(selector)?.innerText.replace(/\s+/g, ' ').slice(0, 30), ROW);
+const firstRow = () =>
+    page.evaluate(selector => document.querySelector(selector)?.innerText.replace(/\s+/g, ' ').slice(0, 30), ROW);
 // Every row shows its fiat value: the page's historic rates are in. Reading earlier would dump a half-loaded page.
 const ratesShown = () =>
     page.waitForFunction(selector => {
@@ -49,7 +50,10 @@ await tour();
 const previous = await firstRow();
 await click(page.getByTestId('@wallet/accounts/pagination/2'));
 // The page changed once its first row is another transaction.
-await page.waitForFunction(([selector, was]) => document.querySelector(selector)?.innerText.replace(/\s+/g, ' ').slice(0, 30) !== was, [ROW, previous]);
+await page.waitForFunction(
+    ([selector, was]) => document.querySelector(selector)?.innerText.replace(/\s+/g, ' ').slice(0, 30) !== was,
+    [ROW, previous],
+);
 await ratesShown();
 out['page 2'] = await groups();
 await tour();
@@ -57,5 +61,6 @@ await tour();
 // Mask what differs between any two runs before dumping, for example:
 //   text.replace(/Confirmed \d+x/, 'Confirmed <n>x')
 console.log('dump:', dump(out));
-for (const [step, value] of Object.entries(out)) console.log(`${step}: ${value.length} groups, ${value.reduce((sum, g) => sum + g.rows.length, 0)} rows`);
+for (const [step, value] of Object.entries(out))
+    console.log(`${step}: ${value.length} groups, ${value.reduce((sum, g) => sum + g.rows.length, 0)} rows`);
 await browser.close();

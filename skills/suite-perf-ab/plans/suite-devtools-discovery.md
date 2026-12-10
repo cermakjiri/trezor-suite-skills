@@ -58,16 +58,16 @@ compares.
 
 A new workspace package `suite/automation-tools` (`@suite/automation-tools`), no React, no UI:
 
-| File | Role |
-| --- | --- |
-| `src/gate.ts` | `isAutomationToolsEnabled()` |
-| `src/types.ts` | `ToolGroup`, `Tool` (name, description, `inputSchema`, `execute`) — the MCP's shape |
-| `src/createAutomationTools.ts` | pure factory: `(deps) => ToolGroup`; deps = `{ store, services, history, document }` |
-| `src/registerToolDiscovery.ts` | adds the `devtoolstooldiscovery` listener on `window`; responds **synchronously** |
-| `src/thunkRegistry.ts` | `Map<typePrefix, thunk>` filled by `createThunk` (below) |
-| `src/storagePayload.ts` | `emptyStoragePayload()` + `fillStoragePayload(partial)` derived from `loadStoragePayload` |
-| `src/earlyPerfHook.ts` | self-contained script for the first webpack entry item (phase 3) |
-| `README.md` | the contract, one line per tool, with the version |
+| File                           | Role                                                                                      |
+| ------------------------------ | ----------------------------------------------------------------------------------------- |
+| `src/gate.ts`                  | `isAutomationToolsEnabled()`                                                              |
+| `src/types.ts`                 | `ToolGroup`, `Tool` (name, description, `inputSchema`, `execute`) — the MCP's shape       |
+| `src/createAutomationTools.ts` | pure factory: `(deps) => ToolGroup`; deps = `{ store, services, history, document }`      |
+| `src/registerToolDiscovery.ts` | adds the `devtoolstooldiscovery` listener on `window`; responds **synchronously**         |
+| `src/thunkRegistry.ts`         | `Map<typePrefix, thunk>` filled by `createThunk` (below)                                  |
+| `src/storagePayload.ts`        | `emptyStoragePayload()` + `fillStoragePayload(partial)` derived from `loadStoragePayload` |
+| `src/earlyPerfHook.ts`         | self-contained script for the first webpack entry item (phase 3)                          |
+| `README.md`                    | the contract, one line per tool, with the version                                         |
 
 Wired once per target, right after `injectServicesIntoReduxExtra(services)`:
 
@@ -87,20 +87,20 @@ they cannot collide with another group's. Every `inputSchema` is an object schem
 `additionalProperties: false`. "sync" means `execute` returns a value, not a promise — the rig
 polls those from synchronous code.
 
-| Tool | Input | Returns | Backed by | sync |
-| --- | --- | --- | --- | --- |
-| `suite.ready` | `{}` | `{ ready, lifecycle, routerLoaded, route, loadingScreen }` | `state.suite.lifecycle.status`, `state.router`, `[data-testid="@suite/loading"]` | yes |
-| `suite.build` | `{}` | `{ commit, version, suiteType, codesign, toolsVersion: 1 }` | `process.env.COMMITHASH`, `VERSION`, `isCodesignBuild()`, `isDesktop()` | yes |
-| `suite.goto` | `{ routeName, params?, preserveParams? }` | `{ route, pathname }` once `state.router.route.name === routeName`; `{ route, locked: true }` when navigation is locked | `gotoThunk` (`suite/router/src/routerThunks.ts`) | no |
-| `suite.thunk` | `{ typePrefix, arg? }` | the resolved action of the dispatched thunk (`{ type, payload?, error?, meta }`) | the thunk registry | no |
-| `suite.dispatch` | `{ action: { type, payload?, meta? } }` | `{ ok: true }` | `store.dispatch` (plain actions; thunks go through `suite.thunk`) | yes |
-| `suite.state` | `{ path, maxChars? }` | `{ value }`; throws when its JSON exceeds `maxChars` (default 65536) | `getState()` + dotted path | yes |
-| `suite.services` | `{ name: "store" \| "connect" \| "desktopApi" \| "history" }` | the live object (for in-page composition; the MCP prints `<X instance>`) | the composition root | yes |
-| `suite.storageDefaults` | `{}` | the empty `@storage/load` payload: every key `loadStoragePayload` produces, with `[]` / `undefined` | `storagePayload.ts` | yes |
-| `suite.seed` | `{ storage, selectedDevice? }` | `{ accounts, devices, selectedDevice, filledKeys }` | `storageLoad(fillStoragePayload(storage))`, then `updateSelectedDevice` | no |
-| `suite.perf` | `{ action: "read" \| "reset", from?, to? }` | `{ installed, renderers, commits, longTasks }` (commits between `from`/`to` in `performance.now()` ms when given) | the early hook (phase 3) | yes |
-| `suite.testIds` | `{ prefix?, limit? }` | `{ testIds: string[], total }` | `document.querySelectorAll('[data-testid]')` | yes |
-| `suite.find` | `{ testId, nth? }` | `{ element, count }` | `querySelectorAll('[data-testid="…"]')` | yes |
+| Tool                    | Input                                                         | Returns                                                                                                                 | Backed by                                                                        | sync |
+| ----------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---- |
+| `suite.ready`           | `{}`                                                          | `{ ready, lifecycle, routerLoaded, route, loadingScreen }`                                                              | `state.suite.lifecycle.status`, `state.router`, `[data-testid="@suite/loading"]` | yes  |
+| `suite.build`           | `{}`                                                          | `{ commit, version, suiteType, codesign, toolsVersion: 1 }`                                                             | `process.env.COMMITHASH`, `VERSION`, `isCodesignBuild()`, `isDesktop()`          | yes  |
+| `suite.goto`            | `{ routeName, params?, preserveParams? }`                     | `{ route, pathname }` once `state.router.route.name === routeName`; `{ route, locked: true }` when navigation is locked | `gotoThunk` (`suite/router/src/routerThunks.ts`)                                 | no   |
+| `suite.thunk`           | `{ typePrefix, arg? }`                                        | the resolved action of the dispatched thunk (`{ type, payload?, error?, meta }`)                                        | the thunk registry                                                               | no   |
+| `suite.dispatch`        | `{ action: { type, payload?, meta? } }`                       | `{ ok: true }`                                                                                                          | `store.dispatch` (plain actions; thunks go through `suite.thunk`)                | yes  |
+| `suite.state`           | `{ path, maxChars? }`                                         | `{ value }`; throws when its JSON exceeds `maxChars` (default 65536)                                                    | `getState()` + dotted path                                                       | yes  |
+| `suite.services`        | `{ name: "store" \| "connect" \| "desktopApi" \| "history" }` | the live object (for in-page composition; the MCP prints `<X instance>`)                                                | the composition root                                                             | yes  |
+| `suite.storageDefaults` | `{}`                                                          | the empty `@storage/load` payload: every key `loadStoragePayload` produces, with `[]` / `undefined`                     | `storagePayload.ts`                                                              | yes  |
+| `suite.seed`            | `{ storage, selectedDevice? }`                                | `{ accounts, devices, selectedDevice, filledKeys }`                                                                     | `storageLoad(fillStoragePayload(storage))`, then `updateSelectedDevice`          | no   |
+| `suite.perf`            | `{ action: "read" \| "reset", from?, to? }`                   | `{ installed, renderers, commits, longTasks }` (commits between `from`/`to` in `performance.now()` ms when given)       | the early hook (phase 3)                                                         | yes  |
+| `suite.testIds`         | `{ prefix?, limit? }`                                         | `{ testIds: string[], total }`                                                                                          | `document.querySelectorAll('[data-testid]')`                                     | yes  |
+| `suite.find`            | `{ testId, nth? }`                                            | `{ element, count }`                                                                                                    | `querySelectorAll('[data-testid="…"]')`                                          | yes  |
 
 Rules the implementation keeps:
 

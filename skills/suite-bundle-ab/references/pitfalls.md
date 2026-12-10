@@ -116,7 +116,7 @@ input. Parallel Claude sessions share the working tree, so check `ListAgents` be
 **Never commit between the two halves yourself.**
 `packages/suite/webpack/git.ts` embeds `git rev-parse HEAD` via `DefinePlugin` (`COMMITHASH`,
 `SENTRY_RELEASE`). Comparing two commits inherently differs by that string — a handful of bytes, worth
-one line in the caveats — but committing *during* a run changes it for reasons unrelated to the code.
+one line in the caveats — but committing _during_ a run changes it for reasons unrelated to the code.
 
 **`SENTRY_AUTH_TOKEN` changes the output and uploads source maps.**
 When set (possibly via `.env.local`), `sentryWebpackPlugin` activates, injects debug ids, and uploads

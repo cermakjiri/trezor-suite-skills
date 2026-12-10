@@ -142,7 +142,9 @@ for (const platform of platforms) {
     if (o.profile !== n.profile) {
         console.log(`build profile DIFFERS: ${o.profile} → ${n.profile} — the delta includes IS_CODESIGN_BUILD`);
     }
-    const toolchainDiff = Object.keys({ ...o.toolchain, ...n.toolchain }).filter(k => o.toolchain[k] !== n.toolchain[k]);
+    const toolchainDiff = Object.keys({ ...o.toolchain, ...n.toolchain }).filter(
+        k => o.toolchain[k] !== n.toolchain[k],
+    );
     console.log(
         `toolchain: ${
             toolchainDiff.length

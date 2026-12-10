@@ -33,9 +33,13 @@ const COVERAGE = '__coverage__';
 const RELEASE = /(\d+\.\d+\.\d+)\.(web|desktop)(\.codesign)?\.([0-9a-f]{40})(?![0-9a-f])/g;
 
 /** The bundle parts a target's fingerprint scans: [{ part, dir }]. `dir` is side.web or side.desktop. */
-export const partsOf = (target, dir) => (target === 'desktop'
-    ? [{ part: 'renderer', dir: path.join(dir, 'build', 'js') }, { part: 'main', dir: path.join(dir, 'dist') }]
-    : [{ part: 'app', dir: path.join(dir, 'js') }]);
+export const partsOf = (target, dir) =>
+    target === 'desktop'
+        ? [
+              { part: 'renderer', dir: path.join(dir, 'build', 'js') },
+              { part: 'main', dir: path.join(dir, 'dist') },
+          ]
+        : [{ part: 'app', dir: path.join(dir, 'js') }];
 
 const jsFiles = dir => {
     const out = [];
@@ -79,7 +83,14 @@ const scanPart = (files, expect) => {
         if (text.includes(COVERAGE)) coverageFiles += 1;
     }
 
-    return { files: files.length, bytes, expectHits, releases: [...releases.values()].sort((a, b) => b.n - a.n), sentinels, coverageFiles };
+    return {
+        files: files.length,
+        bytes,
+        expectHits,
+        releases: [...releases.values()].sort((a, b) => b.n - a.n),
+        sentinels,
+        coverageFiles,
+    };
 };
 
 // ------------------------------------------------------------------ source areas
@@ -93,7 +104,9 @@ const scanPart = (files, expect) => {
  *   anything under node_modules                                 -> npm:<package>/...
  */
 export const sourcePath = src => {
-    const s = String(src).replace(/^webpack:\/\//, '').split('?')[0];
+    const s = String(src)
+        .replace(/^webpack:\/\//, '')
+        .split('?')[0];
     const nm = s.lastIndexOf('node_modules/');
     if (nm >= 0) return `npm:${s.slice(nm + 13)}`;
     // the repo's top-level source directories are recognisable wherever they appear
@@ -104,7 +117,9 @@ export const sourcePath = src => {
     if (ns) {
         const rest = s.slice(ns[0].length);
 
-        return rest.startsWith('../') ? `suite/${rest.replace(/^(\.\.\/)+/, '')}` : `suite/${ns[1]}/${rest.replace(/^\.\//, '')}`;
+        return rest.startsWith('../')
+            ? `suite/${rest.replace(/^(\.\.\/)+/, '')}`
+            : `suite/${ns[1]}/${rest.replace(/^\.\//, '')}`;
     }
 
     return s.replace(/^(\.\.?\/)+/, '');
@@ -172,7 +187,17 @@ const attribute = async (sentinels, SourceMapConsumer) => {
 /** How much of a build the React Compiler compiled: sentinels by file and area, next to the configured paths. */
 const compilerOf = async (sentinels, { repo, configured }) => {
     const total = sentinels.reduce((t, s) => t + s.at.length, 0);
-    const out = { sentinels: total, compiledSentinels: null, reactOwn: null, files: null, areas: [], configured: configured ?? null, unmatched: [], outside: 0, unmapped: 0 };
+    const out = {
+        sentinels: total,
+        compiledSentinels: null,
+        reactOwn: null,
+        files: null,
+        areas: [],
+        configured: configured ?? null,
+        unmatched: [],
+        outside: 0,
+        unmapped: 0,
+    };
     if (!total) return Object.assign(out, { compiledSentinels: 0, reactOwn: 0, files: 0 });
     let SourceMapConsumer = null;
     try {
@@ -224,9 +249,15 @@ export const fingerprint = async ({ target = 'web', dir, expect = null, repo = n
         const commit = expect && s.expectHits ? expect : top ? top.commit : null;
         const others = [...new Set(s.releases.map(r => r.commit).filter(c => c !== commit))];
         parts[part] = {
-            dir: d, files: s.files, bytes: s.bytes, commit, verified: expect ? commit === expect && !others.length : null, others,
+            dir: d,
+            files: s.files,
+            bytes: s.bytes,
+            commit,
+            verified: expect ? commit === expect && !others.length : null,
+            others,
             release: top && { version: top.version, suiteType: top.suiteType, codesign: top.codesign },
-            sentinels: s.sentinels.reduce((t, x) => t + x.at.length, 0), coverageFiles: s.coverageFiles,
+            sentinels: s.sentinels.reduce((t, x) => t + x.at.length, 0),
+            coverageFiles: s.coverageFiles,
         };
         // the main process is outside every compiled path: only renderer / app bundles count
         if (part !== 'main') sentinels.push(...s.sentinels);
@@ -238,7 +269,10 @@ export const fingerprint = async ({ target = 'web', dir, expect = null, repo = n
     const commits = [...new Set(list_.map(p => p.commit).filter(Boolean))];
 
     return {
-        v: FP_VERSION, target, dir, at: new Date().toISOString(),
+        v: FP_VERSION,
+        target,
+        dir,
+        at: new Date().toISOString(),
         commit: commits.length === 1 ? commits[0] : head.commit || null,
         // every part carries the expected commit and nothing else
         verified: expect ? list_.length > 0 && list_.every(p => p.verified) : null,
@@ -256,19 +290,39 @@ const n = v => (typeof v === 'number' ? v.toLocaleString('en-US') : '–');
 /** "2,118 memo blocks in 912 files — suite-common/wallet-core 40 · …" or "not compiled (…)". */
 export const compilerText = (c, top = 5) => {
     if (!c) return '–';
-    const conf = c.configured === null ? 'not configured at this revision' : c.configured ? `configured: ${c.configured.join(', ') || 'none'}` : '';
-    if (c.files === null) return `${n(c.sentinels)} sentinels (no source maps to attribute them)${conf ? ` · ${conf}` : ''}`;
-    if (!c.files) return `not compiled (${c.reactOwn ? "React's own sentinel only" : 'no sentinel'})${conf ? ` · ${conf}` : ''}`;
-    const areas = c.areas.slice(0, top).map(a => `${a.area} ${n(a.files)}`).join(' · ') + (c.areas.length > top ? ` · +${c.areas.length - top} more` : '');
-    const gaps = [c.unmatched.length && `configured but nothing compiled under ${c.unmatched.join(', ')}`, c.outside && `${c.outside} files outside the configured paths`].filter(Boolean).join('; ');
+    const conf =
+        c.configured === null
+            ? 'not configured at this revision'
+            : c.configured
+              ? `configured: ${c.configured.join(', ') || 'none'}`
+              : '';
+    if (c.files === null)
+        return `${n(c.sentinels)} sentinels (no source maps to attribute them)${conf ? ` · ${conf}` : ''}`;
+    if (!c.files)
+        return `not compiled (${c.reactOwn ? "React's own sentinel only" : 'no sentinel'})${conf ? ` · ${conf}` : ''}`;
+    const areas =
+        c.areas
+            .slice(0, top)
+            .map(a => `${a.area} ${n(a.files)}`)
+            .join(' · ') + (c.areas.length > top ? ` · +${c.areas.length - top} more` : '');
+    const gaps = [
+        c.unmatched.length && `configured but nothing compiled under ${c.unmatched.join(', ')}`,
+        c.outside && `${c.outside} files outside the configured paths`,
+    ]
+        .filter(Boolean)
+        .join('; ');
 
     return `${n(c.compiledSentinels)} memo blocks in ${n(c.files)} files — ${areas}${conf ? ` · ${conf}` : ''}${gaps ? ` · ${gaps}` : ''}`;
 };
 /** One line per fingerprint. */
 export const fingerprintText = fp => {
     if (!fp) return 'no fingerprint';
-    const r = fp.release ? ` (${fp.release.version}.${fp.release.suiteType}${fp.release.codesign ? '.codesign' : ''})` : '';
-    const commit = fp.commit ? `${fp.commit.slice(0, 10)}${fp.verified === true ? ' ✓' : fp.verified === false ? ' ✗ (expected another commit)' : ''}${r}` : 'no commit found';
+    const r = fp.release
+        ? ` (${fp.release.version}.${fp.release.suiteType}${fp.release.codesign ? '.codesign' : ''})`
+        : '';
+    const commit = fp.commit
+        ? `${fp.commit.slice(0, 10)}${fp.verified === true ? ' ✓' : fp.verified === false ? ' ✗ (expected another commit)' : ''}${r}`
+        : 'no commit found';
 
     return `commit ${commit}${fp.mixed ? ` · MIXED commits ${fp.mixed.map(c => c.slice(0, 10)).join(', ')}` : ''} · ${fp.files} files · coverage ${fp.coverageFiles} · compiler: ${compilerText(fp.compiler)}`;
 };
@@ -286,14 +340,31 @@ if (import.meta.main) {
             const side = sideOf(run, key);
             const dir = target === 'desktop' ? side.desktop : side.web;
             if (!dir) {
-                out.push({ side: key, error: side.url ? `deployed preview ${side.url}: fingerprinted in the page (env.build)` : `no ${target} build — run build.mjs` });
+                out.push({
+                    side: key,
+                    error: side.url
+                        ? `deployed preview ${side.url}: fingerprinted in the page (env.build)`
+                        : `no ${target} build — run build.mjs`,
+                });
                 continue;
             }
-            out.push({ side: key, fp: await fingerprint({ target, dir, expect: side.buildSha || side.sha || null, repo, rev: side.buildSha || side.sha }) });
+            out.push({
+                side: key,
+                fp: await fingerprint({
+                    target,
+                    dir,
+                    expect: side.buildSha || side.sha || null,
+                    repo,
+                    rev: side.buildSha || side.sha,
+                }),
+            });
         }
     } else {
         const dir = args._[0];
-        if (!dir) throw new Error('usage: node fingerprint.mjs --run=<id> | <build dir> [--target=web|desktop] [--expect=<sha>]');
+        if (!dir)
+            throw new Error(
+                'usage: node fingerprint.mjs --run=<id> | <build dir> [--target=web|desktop] [--expect=<sha>]',
+            );
         let repo = null;
         try {
             repo = repoRoot(args.repo);
@@ -301,7 +372,16 @@ if (import.meta.main) {
             // no checkout: no source maps, no configured paths
         }
         const target = args.target || (exists(path.join(dir, 'dist', 'app.js')) ? 'desktop' : 'web');
-        out.push({ side: null, fp: await fingerprint({ target, dir: path.resolve(dir), expect: args.expect ? String(args.expect) : null, repo, rev: args.rev ? String(args.rev) : null }) });
+        out.push({
+            side: null,
+            fp: await fingerprint({
+                target,
+                dir: path.resolve(dir),
+                expect: args.expect ? String(args.expect) : null,
+                repo,
+                rev: args.rev ? String(args.rev) : null,
+            }),
+        });
     }
     if (args.json) {
         console.log(JSON.stringify(out, null, 1));

@@ -40,39 +40,96 @@
     const { sleep, settle } = H;
 
     const features = {
-        vendor: 'trezor.io', major_version: 2, minor_version: 8, patch_version: 7,
-        bootloader_mode: null, device_id: 'device_id', pin_protection: true,
-        passphrase_protection: false, language: 'en-US', label: 'Perf Trezor',
-        initialized: true, revision: 'df0963ec', bootloader_hash: null, imported: null,
-        unlocked: true, firmware_present: null, backup_availability: 'NotAvailable', flags: 0,
-        model: 'T', internal_model: 'T2T1', fw_major: null, fw_minor: null, fw_patch: null,
-        fw_vendor: null, unfinished_backup: false, no_backup: false, recovery_status: 'Nothing',
-        capabilities: ['Capability_Bitcoin', 'Capability_Bitcoin_like', 'Capability_Binance',
-            'Capability_Cardano', 'Capability_Crypto', 'Capability_EOS', 'Capability_Ethereum',
-            'Capability_Monero', 'Capability_NEM', 'Capability_Ripple', 'Capability_Stellar',
-            'Capability_Tezos', 'Capability_U2F', 'Capability_Shamir', 'Capability_ShamirGroups',
-            'Capability_PassphraseEntry', 'Capability_Solana', 'Capability_Translations'],
-        backup_type: 'Bip39', sd_card_present: false, sd_protection: false,
-        wipe_code_protection: false, session_id: 'session_id',
-        passphrase_always_on_device: false, safety_checks: 'Strict',
-        auto_lock_delay_ms: 60000, display_rotation: 'North', experimental_features: false,
+        vendor: 'trezor.io',
+        major_version: 2,
+        minor_version: 8,
+        patch_version: 7,
+        bootloader_mode: null,
+        device_id: 'device_id',
+        pin_protection: true,
+        passphrase_protection: false,
+        language: 'en-US',
+        label: 'Perf Trezor',
+        initialized: true,
+        revision: 'df0963ec',
+        bootloader_hash: null,
+        imported: null,
+        unlocked: true,
+        firmware_present: null,
+        backup_availability: 'NotAvailable',
+        flags: 0,
+        model: 'T',
+        internal_model: 'T2T1',
+        fw_major: null,
+        fw_minor: null,
+        fw_patch: null,
+        fw_vendor: null,
+        unfinished_backup: false,
+        no_backup: false,
+        recovery_status: 'Nothing',
+        capabilities: [
+            'Capability_Bitcoin',
+            'Capability_Bitcoin_like',
+            'Capability_Binance',
+            'Capability_Cardano',
+            'Capability_Crypto',
+            'Capability_EOS',
+            'Capability_Ethereum',
+            'Capability_Monero',
+            'Capability_NEM',
+            'Capability_Ripple',
+            'Capability_Stellar',
+            'Capability_Tezos',
+            'Capability_U2F',
+            'Capability_Shamir',
+            'Capability_ShamirGroups',
+            'Capability_PassphraseEntry',
+            'Capability_Solana',
+            'Capability_Translations',
+        ],
+        backup_type: 'Bip39',
+        sd_card_present: false,
+        sd_protection: false,
+        wipe_code_protection: false,
+        session_id: 'session_id',
+        passphrase_always_on_device: false,
+        safety_checks: 'Strict',
+        auto_lock_delay_ms: 60000,
+        display_rotation: 'North',
+        experimental_features: false,
     };
     const device = {
         descriptor: { apiType: 'usb', id: 'device_id' },
-        id: 'device_id', path: '', label: 'Perf Trezor', firmware: 'valid',
-        status: 'available', mode: 'normal', type: 'acquired',
+        id: 'device_id',
+        path: '',
+        label: 'Perf Trezor',
+        firmware: 'valid',
+        status: 'available',
+        mode: 'normal',
+        type: 'acquired',
         state: { staticSessionId: DS, sessionId: 'session_id', useEmptyPassphrase: true },
-        features, unavailableCapabilities: {}, firmwareType: 'Universal',
-        name: 'Trezor Model T', availableTranslations: [], useEmptyPassphrase: true,
-        remember: !!CFG.remember, connected: false, available: false, instance: undefined, ts: 1,
-        buttonRequests: [], metadata: { status: 'disabled' },
+        features,
+        unavailableCapabilities: {},
+        firmwareType: 'Universal',
+        name: 'Trezor Model T',
+        availableTranslations: [],
+        useEmptyPassphrase: true,
+        remember: !!CFG.remember,
+        connected: false,
+        available: false,
+        instance: undefined,
+        ts: 1,
+        buttonRequests: [],
+        metadata: { status: 'disabled' },
         authenticityChecks: { firmwareRevision: { success: true }, firmwareHash: { success: true } },
-        error: undefined, passwords: {},
+        error: undefined,
+        passwords: {},
     };
 
     const RATES = { btc: 61000, eth: 3100, ltc: 85 };
     // An account key is `${descriptor}-${symbol}-${deviceState}`: no dashes in the parts.
-    const descriptorOf = (symbol, accountType, i) => symbol + accountType + 'xpubDESCRIPTOR' + String(i).padStart(4, '0');
+    const descriptorOf = (symbol, accountType, i) =>
+        symbol + accountType + 'xpubDESCRIPTOR' + String(i).padStart(4, '0');
     const addr = (tag, i) => ('bc1q' + tag + String(i).padStart(6, '0') + 'perfaddressxxxxxxxxxxxxxxx').slice(0, 42);
     const hex = (prefix, i, len) => (prefix + String(i).padStart(len - prefix.length, '0')).slice(0, len);
 
@@ -82,22 +139,36 @@
         const path = pathPrefix + i + "'";
 
         return {
-            deviceState: DS, key: d + '-' + symbol + '-' + DS, index: i, path,
-            descriptor: d, accountType, symbol, empty: false, visible: true,
-            balance: String(b * 1000), availableBalance: String(b * 1000),
+            deviceState: DS,
+            key: d + '-' + symbol + '-' + DS,
+            index: i,
+            path,
+            descriptor: d,
+            accountType,
+            symbol,
+            empty: false,
+            visible: true,
+            balance: String(b * 1000),
+            availableBalance: String(b * 1000),
             formattedBalance: ((b * 1000) / 1e8).toFixed(8),
-            tokens: [], utxo: [],
-            addresses: networkType === 'bitcoin' ? {
-                change: [{ address: addr('chg', i), path: path + '/1/0', transfers: 3 }],
-                used: [{ address: addr('rcv', i), path: path + '/0/0', transfers: 4 }],
-                unused: [{ address: addr('new', i), path: path + '/0/1', transfers: 0 }],
-            } : undefined,
+            tokens: [],
+            utxo: [],
+            addresses:
+                networkType === 'bitcoin'
+                    ? {
+                          change: [{ address: addr('chg', i), path: path + '/1/0', transfers: 3 }],
+                          used: [{ address: addr('rcv', i), path: path + '/0/0', transfers: 4 }],
+                          unused: [{ address: addr('new', i), path: path + '/0/1', transfers: 0 }],
+                      }
+                    : undefined,
             history: { total: txTotal, unconfirmed: 0, tokens: 0 },
             metadata: { key: d },
             page: { index: 1, size: TX_PER_PAGE, total: Math.max(1, Math.ceil(txTotal / TX_PER_PAGE)) },
-            marker: undefined, stellarCursor: undefined,
+            marker: undefined,
+            stellarCursor: undefined,
             misc: networkType === 'ethereum' ? { nonce: '3' } : undefined,
-            networkType, accountLabel: undefined,
+            networkType,
+            accountLabel: undefined,
         };
     };
     // targets: BTC native segwit accounts 0..TARGETS-1, each loaded once; plus a few unrelated ones
@@ -141,38 +212,98 @@
             amount: String(amount),
             fee: String(fee),
             totalSpent: String(recv ? amount : amount + fee),
-            targets: [{ n: 0, addresses: [recv ? own : other], isAddress: true, amount: String(amount), isAccountTarget: recv ? true : undefined }],
-            tokens: [], internalTransfers: [],
-            rbf: false, feeRate: (fee / 141).toFixed(2), size: 222, vsize: 141,
+            targets: [
+                {
+                    n: 0,
+                    addresses: [recv ? own : other],
+                    isAddress: true,
+                    amount: String(amount),
+                    isAccountTarget: recv ? true : undefined,
+                },
+            ],
+            tokens: [],
+            internalTransfers: [],
+            rbf: false,
+            feeRate: (fee / 141).toFixed(2),
+            size: 222,
+            vsize: 141,
             details: {
                 vin: [
-                    { txid: hex('b' + String(acc).padStart(3, '0') + 'e', i, 64), vout: 1, sequence: 4294967293, n: 0, addresses: [recv ? other : own], isAddress: true, isOwn: recv ? undefined : true, value: String(prevValue - 20000) },
-                    { txid: hex('c' + String(acc).padStart(3, '0') + 'd', i, 64), vout: 0, sequence: 4294967293, n: 1, addresses: [recv ? other : own], isAddress: true, isOwn: recv ? undefined : true, value: '20000' },
+                    {
+                        txid: hex('b' + String(acc).padStart(3, '0') + 'e', i, 64),
+                        vout: 1,
+                        sequence: 4294967293,
+                        n: 0,
+                        addresses: [recv ? other : own],
+                        isAddress: true,
+                        isOwn: recv ? undefined : true,
+                        value: String(prevValue - 20000),
+                    },
+                    {
+                        txid: hex('c' + String(acc).padStart(3, '0') + 'd', i, 64),
+                        vout: 0,
+                        sequence: 4294967293,
+                        n: 1,
+                        addresses: [recv ? other : own],
+                        isAddress: true,
+                        isOwn: recv ? undefined : true,
+                        value: '20000',
+                    },
                 ],
                 vout: [
-                    { value: String(amount), n: 0, hex: '0014' + hex('d', i, 40), addresses: [recv ? own : other], isAddress: true, isOwn: outOwn[0] || undefined },
-                    { value: String(change), n: 1, hex: '0014' + hex('e', i, 40), addresses: [recv ? other : addr('chg', acc)], isAddress: true, isOwn: outOwn[1] || undefined },
+                    {
+                        value: String(amount),
+                        n: 0,
+                        hex: '0014' + hex('d', i, 40),
+                        addresses: [recv ? own : other],
+                        isAddress: true,
+                        isOwn: outOwn[0] || undefined,
+                    },
+                    {
+                        value: String(change),
+                        n: 1,
+                        hex: '0014' + hex('e', i, 40),
+                        addresses: [recv ? other : addr('chg', acc)],
+                        isAddress: true,
+                        isOwn: outOwn[1] || undefined,
+                    },
                 ],
-                size: 222, totalInput: String(prevValue), totalOutput: String(amount + change),
+                size: 222,
+                totalInput: String(prevValue),
+                totalOutput: String(amount + change),
             },
         };
     };
     // balance history in the stored (formatted) shape, so the dashboard graph renders from the seed
-    const mkGraph = accounts => accounts.map((a, idx) => {
-        const now = new Date();
-        const data = [];
-        let balance = 0;
-        for (let m = 11; m >= 0; m--) {
-            const time = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - m, 1) / 1000;
-            const received = ((idx % 5) + 1) * ((m % 3) + 1) * 0.02;
-            const sent = m % 2 ? 0.01 * ((idx % 3) + 1) : 0;
-            balance += received - sent;
-            const rate = RATES[a.symbol] * (1 + 0.15 * Math.sin(m / 2));
-            data.push({ time, txs: 1 + (m % 3), received: received.toFixed(8), sent: sent.toFixed(8), sentToSelf: '0', rates: { usd: rate, eur: rate * 0.92 }, balance: balance.toFixed(8) });
-        }
+    const mkGraph = accounts =>
+        accounts.map((a, idx) => {
+            const now = new Date();
+            const data = [];
+            let balance = 0;
+            for (let m = 11; m >= 0; m--) {
+                const time = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - m, 1) / 1000;
+                const received = ((idx % 5) + 1) * ((m % 3) + 1) * 0.02;
+                const sent = m % 2 ? 0.01 * ((idx % 3) + 1) : 0;
+                balance += received - sent;
+                const rate = RATES[a.symbol] * (1 + 0.15 * Math.sin(m / 2));
+                data.push({
+                    time,
+                    txs: 1 + (m % 3),
+                    received: received.toFixed(8),
+                    sent: sent.toFixed(8),
+                    sentToSelf: '0',
+                    rates: { usd: rate, eur: rate * 0.92 },
+                    balance: balance.toFixed(8),
+                });
+            }
 
-        return { account: { descriptor: a.descriptor, deviceState: DS, symbol: a.symbol }, isLoading: false, error: false, data };
-    });
+            return {
+                account: { descriptor: a.descriptor, deviceState: DS, symbol: a.symbol },
+                isLoading: false,
+                error: false,
+                data,
+            };
+        });
     // Keys follow packages/suite/src/storage/loadStoragePayload.ts. supportedNetworks, earnOnboarding,
     // stellarContractTokens and language 'en-US' are required, or a storage-load reducer throws inside
     // createMiddleware's try/catch and the whole seed silently no-ops. Re-check against the
@@ -182,19 +313,43 @@
         suiteSettings: {
             settings: { language: 'en-US', theme: { variant: 'light' }, autodetect: { language: false, theme: false } },
             flags: { initialRun: false, discreetModeCompleted: true, securityStepsHidden: true },
-            evmSettings: undefined, seenDisconnectNotificationForDeviceIds: [],
+            evmSettings: undefined,
+            seenDisconnectNotificationForDeviceIds: [],
         },
-        devices: [device], thp: undefined, bluetooth: undefined, accounts,
+        devices: [device],
+        thp: undefined,
+        bluetooth: undefined,
+        accounts,
         walletSettings: { enabledNetworks: ['btc', 'eth', 'ltc'] },
-        tradingTrades: [], historicRates: [], graph: mkGraph(accounts),
+        tradingTrades: [],
+        historicRates: [],
+        graph: mkGraph(accounts),
         analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
-        metadata: undefined, txs: [], phishing: [], phishingMetadata: undefined,
-        messageSystem: undefined, backendSettings: [], sendFormDrafts: [], receive: [],
-        formDrafts: [], coinjoinAccounts: [], coinjoinDebugSettings: undefined,
-        tokenManagement: [], stellarContractTokens: [], persistentDeviceData: [], connect: undefined, explorer: [],
-        bioAuth: undefined, firmware: undefined, suiteSyncSettings: undefined,
-        suiteSyncOwners: [], suiteSyncQuotaManager: undefined, featureFeedback: undefined,
-        discreetMode: { isActive: false }, debug: undefined, earnOnboarding: [],
+        metadata: undefined,
+        txs: [],
+        phishing: [],
+        phishingMetadata: undefined,
+        messageSystem: undefined,
+        backendSettings: [],
+        sendFormDrafts: [],
+        receive: [],
+        formDrafts: [],
+        coinjoinAccounts: [],
+        coinjoinDebugSettings: undefined,
+        tokenManagement: [],
+        stellarContractTokens: [],
+        persistentDeviceData: [],
+        connect: undefined,
+        explorer: [],
+        bioAuth: undefined,
+        firmware: undefined,
+        suiteSyncSettings: undefined,
+        suiteSyncOwners: [],
+        suiteSyncQuotaManager: undefined,
+        featureFeedback: undefined,
+        discreetMode: { isActive: false },
+        debug: undefined,
+        earnOnboarding: [],
     });
 
     // Suite's storage load with the seed: seed() delivers it, after() delivers it again
@@ -203,22 +358,38 @@
         dispatch({ type: '@suite/device/updateSelectedDevice', payload: device });
     };
     // historic fiat rates in Redux, all maps together
-    const historicPoints = () => Object.values(st().wallet.fiat.historic || {}).reduce((s, m) => s + (m && typeof m === 'object' ? Object.keys(m).length : 0), 0);
+    const historicPoints = () =>
+        Object.values(st().wallet.fiat.historic || {}).reduce(
+            (s, m) => s + (m && typeof m === 'object' ? Object.keys(m).length : 0),
+            0,
+        );
 
     // ------------------------------------------------------------ IndexedDB operation counts
     // counting pass only (cfg.countIdb): patched prototypes tax every IDB call — never in a timing pass
     const IDBC = { on: false, put: {}, add: {}, del: {}, cursorDel: {}, rwTx: {} };
     let probeDb = null;
     if (CFG.countIdb) {
-        const inc = (o, k) => { o[k] = (o[k] || 0) + 1; };
+        const inc = (o, k) => {
+            o[k] = (o[k] || 0) + 1;
+        };
         const OS = IDBObjectStore.prototype;
-        for (const [m, bucket] of [['put', 'put'], ['add', 'add'], ['delete', 'del']]) {
+        for (const [m, bucket] of [
+            ['put', 'put'],
+            ['add', 'add'],
+            ['delete', 'del'],
+        ]) {
             const orig = OS[m];
-            OS[m] = function (...a) { if (IDBC.on) inc(IDBC[bucket], this.name); return orig.apply(this, a); };
+            OS[m] = function (...a) {
+                if (IDBC.on) inc(IDBC[bucket], this.name);
+                return orig.apply(this, a);
+            };
         }
         const cdel = IDBCursor.prototype.delete;
         IDBCursor.prototype.delete = function () {
-            if (IDBC.on) { const s = this.source; inc(IDBC.cursorDel, s.objectStore ? s.objectStore.name : s.name); }
+            if (IDBC.on) {
+                const s = this.source;
+                inc(IDBC.cursorDel, s.objectStore ? s.objectStore.name : s.name);
+            }
 
             return cdel.call(this);
         };
@@ -231,17 +402,28 @@
             return tr.call(this, names, mode, ...rest);
         };
     }
-    const resetCounts = () => { for (const k of ['put', 'add', 'del', 'cursorDel', 'rwTx']) IDBC[k] = {}; };
+    const resetCounts = () => {
+        for (const k of ['put', 'add', 'del', 'cursorDel', 'rwTx']) IDBC[k] = {};
+    };
 
     // ------------------------------------------------------------ IndexedDB probe (own connection)
     // A readonly transaction is scheduled after every earlier readwrite transaction on an overlapping
     // scope, so a count is a consistent snapshot. Poll sequentially: one pending count at a time.
-    const openProbe = () => new Promise((res, rej) => {
-        const r = indexedDB.open('trezor-suite');
-        r.onsuccess = () => { probeDb = r.result; probeDb.onversionchange = () => probeDb.close(); res(probeDb); };
-        r.onerror = () => rej(r.error);
-    });
-    const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const openProbe = () =>
+        new Promise((res, rej) => {
+            const r = indexedDB.open('trezor-suite');
+            r.onsuccess = () => {
+                probeDb = r.result;
+                probeDb.onversionchange = () => probeDb.close();
+                res(probeDb);
+            };
+            r.onerror = () => rej(r.error);
+        });
+    const req = r =>
+        new Promise((res, rej) => {
+            r.onsuccess = () => res(r.result);
+            r.onerror = () => rej(r.error);
+        });
     const keyOf = acc => IDBKeyRange.only([acc.descriptor, acc.symbol, acc.deviceState]);
     const idbCount = async acc => {
         if (!probeDb) await openProbe();
@@ -258,19 +440,32 @@
         // what a restart would load (arr[order] = tx) against what Redux holds right now
         const red = (st().wallet.transactions.transactions || {})[acc.key] || [];
         let matchesRedux = rows.length === red.filter(Boolean).length;
-        if (matchesRedux) for (const r of rows) if (!red[r.order] || red[r.order].txid !== r.tx.txid) { matchesRedux = false; break; }
-        const ratePoints = rates ? Object.values(rates).reduce((s, v) => s + (v && typeof v === 'object' ? Object.keys(v).length : 1), 0) : 0;
+        if (matchesRedux)
+            for (const r of rows)
+                if (!red[r.order] || red[r.order].txid !== r.tx.txid) {
+                    matchesRedux = false;
+                    break;
+                }
+        const ratePoints = rates
+            ? Object.values(rates).reduce((s, v) => s + (v && typeof v === 'object' ? Object.keys(v).length : 1), 0)
+            : 0;
 
         return { rows: rows.length, contiguous, matchesRedux, ratesRow: !!rates, ratePoints };
     };
 
     // ------------------------------------------------------------ backend replaced
     const calls = {};
-    const count = name => { calls[name] = (calls[name] || 0) + 1; };
+    const count = name => {
+        calls[name] = (calls[name] || 0) + 1;
+    };
     const installConnectMocks = () => {
         const tc = H.connect();
         if (!tc || tc.__perfMocked) return Object.keys(calls);
-        const targets = new Set(st().wallet.accounts.filter(a => a.symbol === 'btc' && a.accountType === 'normal').map(a => a.descriptor));
+        const targets = new Set(
+            st()
+                .wallet.accounts.filter(a => a.symbol === 'btc' && a.accountType === 'normal')
+                .map(a => a.descriptor),
+        );
         tc.getAccountInfo = async params => {
             count('getAccountInfo');
             const acc = st().wallet.accounts.find(a => a.descriptor === params.descriptor);
@@ -292,10 +487,16 @@
             return {
                 success: true,
                 payload: {
-                    descriptor: acc.descriptor, balance: acc.balance, availableBalance: acc.availableBalance, empty: false,
+                    descriptor: acc.descriptor,
+                    balance: acc.balance,
+                    availableBalance: acc.availableBalance,
+                    empty: false,
                     history: { total, unconfirmed: 0, transactions },
                     page: { index: page, size, total: Math.ceil(total / size) },
-                    addresses: acc.addresses, utxo: [], tokens: [], misc: undefined,
+                    addresses: acc.addresses,
+                    utxo: [],
+                    tokens: [],
+                    misc: undefined,
                 },
             };
         };
@@ -304,7 +505,10 @@
             await sleep(CFG.rateLatency);
             const cur = (currencies && currencies[0]) || 'usd';
 
-            return { success: true, payload: { tickers: timestamps.map(ts => ({ ts, rates: { [cur]: 60000 + (ts % 997) } })) } };
+            return {
+                success: true,
+                payload: { tickers: timestamps.map(ts => ({ ts, rates: { [cur]: 60000 + (ts % 997) } })) },
+            };
         };
         tc.blockchainGetCurrentFiatRates = async ({ currencies }) => {
             count('currentFiatRates');
@@ -312,10 +516,18 @@
 
             return { success: true, payload: { ts: Math.floor(Date.now() / 1000), rates: { [cur]: 61000 } } };
         };
-        tc.blockchainGetAccountBalanceHistory = async () => { count('balanceHistory'); return { success: true, payload: [] }; };
+        tc.blockchainGetAccountBalanceHistory = async () => {
+            count('balanceHistory');
+            return { success: true, payload: [] };
+        };
         tc.__perfMocked = true;
 
-        return ['getAccountInfo', 'blockchainGetFiatRatesForTimestamps', 'blockchainGetCurrentFiatRates', 'blockchainGetAccountBalanceHistory'];
+        return [
+            'getAccountInfo',
+            'blockchainGetFiatRatesForTimestamps',
+            'blockchainGetCurrentFiatRates',
+            'blockchainGetAccountBalanceHistory',
+        ];
     };
     // No WebUSB and no bridge: one synthetic transport-start clears the 'no-transport' screen;
     // removing connect's TRANSPORT_EVENT listeners keeps it cleared.
@@ -337,14 +549,22 @@
         const tickers = Object.keys(RATES).map(symbol => ({ symbol }));
         dispatch({
             type: '@common/wallet-core/fiat-rates/updateFiatRates/fulfilled',
-            payload: tickers.map(t => ({ status: 'fulfilled', value: { ticker: t, rate: RATES[t.symbol], lastTickerTimestamp: Math.floor(Date.now() / 1000) } })),
-            meta: { arg: { tickers, baseCurrencyCode: fiat, rateType: 'current', fetchAttemptTimestamp: Date.now() }, requestId: 'perf', requestStatus: 'fulfilled' },
+            payload: tickers.map(t => ({
+                status: 'fulfilled',
+                value: { ticker: t, rate: RATES[t.symbol], lastTickerTimestamp: Math.floor(Date.now() / 1000) },
+            })),
+            meta: {
+                arg: { tickers, baseCurrencyCode: fiat, rateType: 'current', fetchAttemptTimestamp: Date.now() },
+                requestId: 'perf',
+                requestStatus: 'fulfilled',
+            },
         });
 
         return Object.keys(st().wallet.fiat.current);
     };
 
-    const targetAccount = n => st().wallet.accounts.find(a => a.symbol === 'btc' && a.accountType === 'normal' && a.index === n);
+    const targetAccount = n =>
+        st().wallet.accounts.find(a => a.symbol === 'btc' && a.accountType === 'normal' && a.index === n);
     const reduxTxs = acc => ((st().wallet.transactions.transactions || {})[acc.key] || []).filter(Boolean).length;
     let fetchAll = null;
     let cur = null;
@@ -370,7 +590,10 @@
             fetchAll = H.thunk('@common/wallet-core/transactions/fetchAllTransactionsForAccount');
             await settle(400);
             await openProbe();
-            if (!fetchAll) throw new Error('fetchAllTransactionsForAccountThunk: neither the page\'s suite.thunk tool nor a bundle export');
+            if (!fetchAll)
+                throw new Error(
+                    "fetchAllTransactionsForAccountThunk: neither the page's suite.thunk tool nor a bundle export",
+                );
 
             return { mocks, fiat, thunk: fetchAll.via };
         },
@@ -384,7 +607,10 @@
                 if (!acc) throw new Error('no target account ' + n);
                 const pre = await idbCount(acc);
                 const pagesBefore = calls['getAccountInfo:page'] || 0;
-                if (CFG.countIdb) { resetCounts(); IDBC.on = true; }
+                if (CFG.countIdb) {
+                    resetCounts();
+                    IDBC.on = true;
+                }
                 let loadError = null;
                 try {
                     // H.thunk dispatches and resolves with the thunk's action
@@ -411,7 +637,14 @@
                     if (n === null) {
                         const s = Math.round((performance.now() - t0) / 1000);
 
-                        return { expected, rows, polls, persisted: false, persistMs: +(performance.now() - tLoaded).toFixed(1), timedOut: `${rows < 0 ? 'no row count answered' : `${rows} of ${expected} rows in IndexedDB`} after ${s} s` };
+                        return {
+                            expected,
+                            rows,
+                            polls,
+                            persisted: false,
+                            persistMs: +(performance.now() - tLoaded).toFixed(1),
+                            timedOut: `${rows < 0 ? 'no row count answered' : `${rows} of ${expected} rows in IndexedDB`} after ${s} s`,
+                        };
                     }
                     rows = n;
                     polls += 1;
@@ -422,7 +655,15 @@
                 await sleep(300);
                 if (CFG.countIdb) IDBC.on = false;
 
-                return { expected, rows, polls, persisted: rows === expected, persistMs, reduxTxs: reduxTxs(acc), counts: CFG.countIdb ? JSON.parse(JSON.stringify(IDBC)) : undefined };
+                return {
+                    expected,
+                    rows,
+                    polls,
+                    persisted: rows === expected,
+                    persistMs,
+                    reduxTxs: reduxTxs(acc),
+                    counts: CFG.countIdb ? JSON.parse(JSON.stringify(IDBC)) : undefined,
+                };
             },
         },
 
@@ -436,7 +677,10 @@
             let emptyAfterMs = null;
             const t0 = performance.now();
             for (let k = 0; k < 800; k++) {
-                if ((await idbCount(acc)) === 0) { emptyAfterMs = +(performance.now() - t0).toFixed(1); break; }
+                if ((await idbCount(acc)) === 0) {
+                    emptyAfterMs = +(performance.now() - t0).toFixed(1);
+                    break;
+                }
                 await sleep(25);
             }
             await sleep(1300);

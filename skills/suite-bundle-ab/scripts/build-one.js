@@ -47,7 +47,10 @@ const variant = process.env.NO_REACT_COMPILER ? 'no-react-compiler' : 'as-config
 const profile = process.env.CODESIGN ? 'release' : 'preview';
 const keepBuild = !!process.env.KEEP_BUILD;
 
-const git = args => execSync(`git ${args}`, { cwd: repoRoot, maxBuffer: 1 << 28 }).toString().trim();
+const git = args =>
+    execSync(`git ${args}`, { cwd: repoRoot, maxBuffer: 1 << 28 })
+        .toString()
+        .trim();
 /** Identifies the uncommitted state, so a working-tree build can prove nothing moved under it. */
 const worktreeState = () =>
     crypto
@@ -252,7 +255,11 @@ const normalisePath = resource => {
     const clean = resource.split('?')[0];
     const marker = `${path.sep}node_modules${path.sep}`;
     const index = clean.lastIndexOf(marker);
-    if (index >= 0) return `node_modules/${clean.slice(index + marker.length).split(path.sep).join('/')}`;
+    if (index >= 0)
+        return `node_modules/${clean
+            .slice(index + marker.length)
+            .split(path.sep)
+            .join('/')}`;
     const relative = path.relative(repoRoot, clean);
     if (relative.startsWith('..') || path.isAbsolute(relative)) return `(outside)/${path.basename(clean)}`;
     return relative.split(path.sep).join('/');
@@ -404,7 +411,10 @@ compiler.run((err, stats) => {
     if (staleBundled.length && !process.env.ALLOW_STALE_DEPS) {
         fail(
             `bundled packages do not match this revision's yarn.lock: ` +
-                `${staleBundled.slice(0, 8).map(p => `${p.name}@${p.version}`).join(', ')}` +
+                `${staleBundled
+                    .slice(0, 8)
+                    .map(p => `${p.name}@${p.version}`)
+                    .join(', ')}` +
                 `${staleBundled.length > 8 ? ` (+${staleBundled.length - 8} more)` : ''}. ` +
                 `Run \`yarn install --immutable\` (ab.sh does it after every checkout unless --no-install).`,
         );
@@ -436,7 +446,11 @@ compiler.run((err, stats) => {
             const offset = (starts[loc.start.line - 1] ?? code.length) + (loc.start.column || 0);
             // `'suite-index': lazyWithPreload(() => import(` — the last `key:` before the import()
             // babel marks React's lazy() `/*#__PURE__*/` between the key and the call
-            const keys = [...code.slice(Math.max(0, offset - 400), offset).matchAll(/(?:^|[{,\s])['"]?([\w-]+)['"]?\s*:\s*(?:\/\*[^]*?\*\/\s*)*(?=[\w.$(])/g)];
+            const keys = [
+                ...code
+                    .slice(Math.max(0, offset - 400), offset)
+                    .matchAll(/(?:^|[{,\s])['"]?([\w-]+)['"]?\s*:\s*(?:\/\*[^]*?\*\/\s*)*(?=[\w.$(])/g),
+            ];
             return keys.length ? keys[keys.length - 1][1] : null;
         };
         const groups = [];

@@ -5,7 +5,7 @@
  */
 export default {
     name: 'my-scenario',
-    description: '<one sentence: what one iteration does, from the user\'s point of view>',
+    description: "<one sentence: what one iteration does, from the user's point of view>",
     page: 'page.js',
     // scenario knobs, readable in the page as H.CFG; override per pass with "cfg" in plan.json or --cfg.<key>=<value>
     cfg: { size: 60 },

@@ -91,14 +91,35 @@ const percentile = (sorted, p) => {
 };
 
 const KEEP = [
-    'scriptingSelfMs', 'renderingSelfMs', 'paintingSelfMs', 'paintingSelfMainThreadMs',
-    'rasterSelfMs', 'gpuSelfMs', 'taskOverheadSelfMs', 'gcSelfMs',
-    'mainThreadTaskTotalMs', 'cpuIdleMs', 'cpuUtilizationPct',
-    'tbtTotalMs', 'longTaskCount', 'longTaskTotalMs', 'longestTaskMs',
-    'layoutCount', 'layoutTotalMs', 'layoutForcedCount', 'layoutForcedTotalMs',
-    'updateLayoutTreeCount', 'updateLayoutTreeTotalMs', 'updateLayoutTreeForcedCount',
-    'hitTestTotalMs', 'prePaintTotalMs', 'paintCount', 'paintTotalMs',
-    'longAnimationFrameCount', 'longAnimationFrameTotalMs', 'droppedFrameCount',
+    'scriptingSelfMs',
+    'renderingSelfMs',
+    'paintingSelfMs',
+    'paintingSelfMainThreadMs',
+    'rasterSelfMs',
+    'gpuSelfMs',
+    'taskOverheadSelfMs',
+    'gcSelfMs',
+    'mainThreadTaskTotalMs',
+    'cpuIdleMs',
+    'cpuUtilizationPct',
+    'tbtTotalMs',
+    'longTaskCount',
+    'longTaskTotalMs',
+    'longestTaskMs',
+    'layoutCount',
+    'layoutTotalMs',
+    'layoutForcedCount',
+    'layoutForcedTotalMs',
+    'updateLayoutTreeCount',
+    'updateLayoutTreeTotalMs',
+    'updateLayoutTreeForcedCount',
+    'hitTestTotalMs',
+    'prePaintTotalMs',
+    'paintCount',
+    'paintTotalMs',
+    'longAnimationFrameCount',
+    'longAnimationFrameTotalMs',
+    'droppedFrameCount',
     'windowDurationMs',
 ];
 
@@ -114,11 +135,9 @@ for (const file of files) {
     for (const w of wins) {
         const from = (w.start - origin) / 1000;
         const to = (w.end - origin) / 1000;
-        const raw = execFileSync(
-            process.execPath,
-            [ANALYZER, '--json', `--from=${from}`, `--to=${to}`, file],
-            { maxBuffer: 512 * 1024 * 1024 },
-        ).toString();
+        const raw = execFileSync(process.execPath, [ANALYZER, '--json', `--from=${from}`, `--to=${to}`, file], {
+            maxBuffer: 512 * 1024 * 1024,
+        }).toString();
         const parsed = JSON.parse(raw);
         const one = Array.isArray(parsed) ? parsed[0] : parsed;
         out.push({ file, idx: w.idx, from, to, metrics: one.metrics, longTasks: one.details.longTasks });
@@ -148,7 +167,9 @@ for (const k of KEEP) {
 
 const fmt = n => (typeof n === 'number' ? (Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1)) : String(n));
 const w0 = Math.max(...rows.map(r => r.metric.length), 6);
-console.log(`${'metric'.padEnd(w0)}  ${'p50'.padStart(8)}  ${`p${pct}`.padStart(8)}  ${'min'.padStart(8)}  ${'max'.padStart(8)}`);
+console.log(
+    `${'metric'.padEnd(w0)}  ${'p50'.padStart(8)}  ${`p${pct}`.padStart(8)}  ${'min'.padStart(8)}  ${'max'.padStart(8)}`,
+);
 console.log(`${'-'.repeat(w0)}  ${'-'.repeat(8)}  ${'-'.repeat(8)}  ${'-'.repeat(8)}  ${'-'.repeat(8)}`);
 for (const r of rows) {
     console.log(

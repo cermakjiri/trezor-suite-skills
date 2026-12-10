@@ -21,13 +21,16 @@ const diffs = [];
 const show = v => (v === undefined ? '(missing)' : JSON.stringify(v).slice(0, 160));
 const walk = (x, y, at) => {
     if (diffs.length >= 40) return;
-    const bothObjects = x && y && typeof x === 'object' && typeof y === 'object' && Array.isArray(x) === Array.isArray(y);
+    const bothObjects =
+        x && y && typeof x === 'object' && typeof y === 'object' && Array.isArray(x) === Array.isArray(y);
     if (!bothObjects) {
-        if (JSON.stringify(x) !== JSON.stringify(y)) diffs.push(`${at || '(root)'}\n    before: ${show(x)}\n    after:  ${show(y)}`);
+        if (JSON.stringify(x) !== JSON.stringify(y))
+            diffs.push(`${at || '(root)'}\n    before: ${show(x)}\n    after:  ${show(y)}`);
 
         return;
     }
-    if (Array.isArray(x) && x.length !== y.length) diffs.push(`${at || '(root)'}: ${x.length} items before, ${y.length} after`);
+    if (Array.isArray(x) && x.length !== y.length)
+        diffs.push(`${at || '(root)'}: ${x.length} items before, ${y.length} after`);
     for (const key of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[key], y[key], at ? `${at}.${key}` : key);
 };
 walk(JSON.parse(a), JSON.parse(b), '');

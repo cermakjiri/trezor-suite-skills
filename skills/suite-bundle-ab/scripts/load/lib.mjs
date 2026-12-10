@@ -16,7 +16,9 @@ import { parseArgs } from 'node:util';
 
 export const RIG = path.join(os.homedir(), '.claude', 'skills', 'suite-perf-ab', 'rig');
 if (!fs.existsSync(path.join(RIG, 'lib.mjs'))) {
-    console.error(`the suite-perf-ab rig is missing (${RIG}): the loading part uses its locks, power gate and statistics`);
+    console.error(
+        `the suite-perf-ab rig is missing (${RIG}): the loading part uses its locks, power gate and statistics`,
+    );
     process.exit(2);
 }
 export const rig = await import(path.join(RIG, 'lib.mjs'));
@@ -32,10 +34,20 @@ export const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), 
  * Here a flag is either declared (and found) or the run refuses to start.
  */
 export const cli = (options, usage) => {
-    const declared = Object.fromEntries(Object.entries(options).map(([k, v]) => [k, { type: v.type || 'string', ...(v.default !== undefined ? { default: v.default } : {}) }]));
+    const declared = Object.fromEntries(
+        Object.entries(options).map(([k, v]) => [
+            k,
+            { type: v.type || 'string', ...(v.default !== undefined ? { default: v.default } : {}) },
+        ]),
+    );
     let values;
     try {
-        ({ values } = parseArgs({ args: process.argv.slice(2), options: { ...declared, help: { type: 'boolean' } }, strict: true, allowPositionals: false }));
+        ({ values } = parseArgs({
+            args: process.argv.slice(2),
+            options: { ...declared, help: { type: 'boolean' } },
+            strict: true,
+            allowPositionals: false,
+        }));
     } catch (e) {
         console.error(`${e.message}\n\n${usage}`);
         process.exit(2);
@@ -76,11 +88,15 @@ export const sideOf = (out, label, { allowPreview = false } = {}) => {
     const summaryFile = path.join(base, `${name}-web.json`);
     const buildDir = path.join(base, `${name}-web-build`);
     if (!fs.existsSync(summaryFile) || !fs.existsSync(path.join(buildDir, 'index.html'))) {
-        throw new Error(`no kept release web build for "${label}" in ${base} (${path.basename(summaryFile)} + ${path.basename(buildDir)}/) — run ab.sh with --load`);
+        throw new Error(
+            `no kept release web build for "${label}" in ${base} (${path.basename(summaryFile)} + ${path.basename(buildDir)}/) — run ab.sh with --load`,
+        );
     }
     const summary = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
     if (summary.profile !== 'release' && !allowPreview) {
-        throw new Error(`${name} is a ${summary.profile || 'preview'} build: it runs redux-logger on every dispatch and talks to develop endpoints, so its boot is not what users get`);
+        throw new Error(
+            `${name} is a ${summary.profile || 'preview'} build: it runs redux-logger on every dispatch and talks to develop endpoints, so its boot is not what users get`,
+        );
     }
     return { label, name, sha: summary.revision, summary, buildDir, brDir: path.join(loadDir(base), 'brcache', name) };
 };
@@ -114,31 +130,48 @@ const testidsIn = files => {
 export const pageSpec = (side, { route = '/', content = 'auto', group = null } = {}) => {
     const s = side.summary;
     const pm = s.pageMap;
-    if (!pm) throw new Error(`${side.name}: the summary has no page map (written before build-one.js recorded one) — rebuild with ab.sh --load`);
+    if (!pm)
+        throw new Error(
+            `${side.name}: the summary has no page map (written before build-one.js recorded one) — rebuild with ab.sh --load`,
+        );
     const boot = new Set(s.chunks.filter(c => c.inBoot).map(c => c.id));
     const byId = new Map(s.chunks.map(c => [c.id, c]));
     let page = null;
     let groupName = group;
     let routeName = null;
     if (!groupName) {
-        if (!pm.routes) throw new Error(`${side.name}: no route table in the build (${pm.routesError}); pass --group=<webpackChunkName>`);
+        if (!pm.routes)
+            throw new Error(
+                `${side.name}: no route table in the build (${pm.routesError}); pass --group=<webpackChunkName>`,
+            );
         const clean = route.length > 1 ? route.replace(/\/$/, '') : route;
         const r = pm.routes.find(x => x.pattern === clean);
-        if (!r) throw new Error(`${side.name}: no route has the pattern ${clean} (an unknown URL renders the error page, not a lazy page)`);
+        if (!r)
+            throw new Error(
+                `${side.name}: no route has the pattern ${clean} (an unknown URL renders the error page, not a lazy page)`,
+            );
         routeName = r.name;
         const has = n => n && Object.prototype.hasOwnProperty.call(pm.pages, n);
-        page = has(r.name) ? r.name : r.nested ? (pm.routes.find(p => p.hasNested && r.pattern.startsWith(`${p.pattern}/`)) || {}).name : null;
+        page = has(r.name)
+            ? r.name
+            : r.nested
+              ? (pm.routes.find(p => p.hasNested && r.pattern.startsWith(`${p.pattern}/`)) || {}).name
+              : null;
         if (!has(page)) page = 'suite-index';
         groupName = pm.pages[page];
-        if (!groupName) throw new Error(`${side.name}: page ${page} has no lazy chunk group in ${pm.mapModule || 'the page map'}`);
+        if (!groupName)
+            throw new Error(`${side.name}: page ${page} has no lazy chunk group in ${pm.mapModule || 'the page map'}`);
     }
     const g = pm.groups.find(x => x.name === groupName);
     if (!g) throw new Error(`${side.name}: no async chunk group named ${groupName}`);
     const chunkIds = g.chunks.filter(id => !boot.has(id));
-    if (!chunkIds.length) throw new Error(`${side.name}: every chunk of ${groupName} is in the boot set — nothing loads lazily for ${route}`);
+    if (!chunkIds.length)
+        throw new Error(
+            `${side.name}: every chunk of ${groupName} is in the boot set — nothing loads lazily for ${route}`,
+        );
     const bySize = [...chunkIds].sort((a, b) => (byId.get(b)?.raw || 0) - (byId.get(a)?.raw || 0));
     const pageChunk = g.pageChunk && !boot.has(g.pageChunk) ? g.pageChunk : bySize[0];
-    const filesOf = ids => ids.flatMap(id => (byId.get(id)?.files || []));
+    const filesOf = ids => ids.flatMap(id => byId.get(id)?.files || []);
     const chunkFiles = filesOf(chunkIds);
     const pageFiles = filesOf([pageChunk]);
     let testids;
@@ -146,9 +179,14 @@ export const pageSpec = (side, { route = '/', content = 'auto', group = null } =
     else {
         const bootIds = testidsIn(s.boot.files.map(f => path.join(side.buildDir, f)));
         testids = [...testidsIn(pageFiles.map(f => path.join(side.buildDir, f)))].filter(t => !bootIds.has(t)).sort();
-        if (!testids.length) throw new Error(`${side.name}: page chunk ${pageChunk} defines no data-testid of its own; pass --content=<testid>`);
+        if (!testids.length)
+            throw new Error(
+                `${side.name}: page chunk ${pageChunk} defines no data-testid of its own; pass --content=<testid>`,
+            );
     }
-    const names = Object.fromEntries(chunkIds.map(id => [id, byId.get(id)?.name || (byId.get(id)?.groups || []).join('+') || null]));
+    const names = Object.fromEntries(
+        chunkIds.map(id => [id, byId.get(id)?.name || (byId.get(id)?.groups || []).join('+') || null]),
+    );
     return {
         route,
         routeName,
@@ -167,10 +205,26 @@ export const pageSpec = (side, { route = '/', content = 'auto', group = null } =
 
 // ------------------------------------------------------------------ server
 const TYPES = {
-    '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css', '.json': 'application/json',
-    '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
-    '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf', '.wasm': 'application/wasm',
-    '.md': 'text/markdown', '.txt': 'text/plain', '.map': 'application/json', '.mp4': 'video/mp4', '.webm': 'video/webm',
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.wasm': 'application/wasm',
+    '.md': 'text/markdown',
+    '.txt': 'text/plain',
+    '.map': 'application/json',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
 };
 const COMPRESS = new Set(['.html', '.js', '.css', '.json', '.svg', '.md', '.txt', '.wasm', '.ttf', '.otf']);
 /**
@@ -187,9 +241,12 @@ export const createServer = ({ root, brDir, injectFiles = [], mode = 'production
         if (brMem.has(rel)) return brMem.get(rel);
         const cached = path.join(brDir, `${rel}.br`);
         let buf;
-        if (fs.existsSync(cached) && fs.statSync(cached).mtimeMs >= fs.statSync(file).mtimeMs) buf = fs.readFileSync(cached);
+        if (fs.existsSync(cached) && fs.statSync(cached).mtimeMs >= fs.statSync(file).mtimeMs)
+            buf = fs.readFileSync(cached);
         else {
-            buf = zlib.brotliCompressSync(fs.readFileSync(file), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
+            buf = zlib.brotliCompressSync(fs.readFileSync(file), {
+                params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+            });
             fs.mkdirSync(path.dirname(cached), { recursive: true });
             fs.writeFileSync(cached, buf);
         }
@@ -275,10 +332,19 @@ export const createServer = ({ root, brDir, injectFiles = [], mode = 'production
         setInject: ms => {
             injectMs = ms;
         },
-        listen: port => new Promise((resolve, reject) => {
-            server.once('error', e => reject(e.code === 'EADDRINUSE' ? new Error(`port ${port} is taken (a Suite dev server? another load session or prep?): free it rather than moving — http://localhost:8000 is the only local origin earn.trezor.io accepts`) : e));
-            server.listen(port, '127.0.0.1', resolve);
-        }),
+        listen: port =>
+            new Promise((resolve, reject) => {
+                server.once('error', e =>
+                    reject(
+                        e.code === 'EADDRINUSE'
+                            ? new Error(
+                                  `port ${port} is taken (a Suite dev server? another load session or prep?): free it rather than moving — http://localhost:8000 is the only local origin earn.trezor.io accepts`,
+                              )
+                            : e,
+                    ),
+                );
+                server.listen(port, '127.0.0.1', resolve);
+            }),
         close: () => new Promise(resolve => server.close(resolve)),
     };
 };
@@ -298,21 +364,34 @@ export const repoFor = explicit => {
     if (explicit) candidates.push(path.resolve(explicit));
     if (process.env.SUITE_REPO) candidates.push(process.env.SUITE_REPO);
     try {
-        const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        const top = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
         candidates.push(top);
-        const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
         candidates.push(path.dirname(common));
     } catch {
         // not inside a checkout
     }
     const hit = candidates.find(c => fs.existsSync(path.join(c, 'node_modules', 'playwright-core', 'package.json')));
-    if (!hit) throw new Error(`no trezor-suite checkout with node_modules/playwright-core (tried ${candidates.join(', ') || 'nothing'}); pass --repo`);
+    if (!hit)
+        throw new Error(
+            `no trezor-suite checkout with node_modules/playwright-core (tried ${candidates.join(', ') || 'nothing'}); pass --repo`,
+        );
     return hit;
 };
 export const chromiumOf = async repo => {
     const { chromium } = await rig.playwright(repo);
     const executable = chromium.executablePath();
-    const version = (execFileSync(executable, ['--version'], { encoding: 'utf8' }).match(/(\d+)\.\d+\.\d+\.\d+|(\d+)\.\d+\.\d+/) || [''])[0];
+    const version = (
+        execFileSync(executable, ['--version'], { encoding: 'utf8' }).match(/(\d+)\.\d+\.\d+\.\d+|(\d+)\.\d+\.\d+/) || [
+            '',
+        ]
+    )[0];
     const major = version.split('.')[0] || '151';
     const userAgent = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
     return { chromium, executable, version, userAgent };
@@ -355,11 +434,21 @@ export const ensureDevice = async ({ deviceId = null, model = 'T3T1', version = 
             started = true;
             f = await features();
         }
-        if (!f || !f.device_id) throw new Error('the emulator does not answer after a start without wipe (tenv.mjs up; prep.mjs --device seeds it)');
-        if (deviceId && f.device_id !== deviceId) throw new Error(`the emulator is device ${f.device_id}, the profile remembers ${deviceId}: it was wiped since the prep — prepare the profile again (prep.mjs --device)`);
+        if (!f || !f.device_id)
+            throw new Error(
+                'the emulator does not answer after a start without wipe (tenv.mjs up; prep.mjs --device seeds it)',
+            );
+        if (deviceId && f.device_id !== deviceId)
+            throw new Error(
+                `the emulator is device ${f.device_id}, the profile remembers ${deviceId}: it was wiped since the prep — prepare the profile again (prep.mjs --device)`,
+            );
         const enumerate = async () => {
             const t0 = Date.now();
-            const r = await fetch(`http://${BRIDGE}/enumerate`, { method: 'POST', headers: { Origin: originOf() }, signal: AbortSignal.timeout(10000) });
+            const r = await fetch(`http://${BRIDGE}/enumerate`, {
+                method: 'POST',
+                headers: { Origin: originOf() },
+                signal: AbortSignal.timeout(10000),
+            });
             return { devices: (await r.json()).length, ms: Date.now() - t0 };
         };
         let e = await enumerate().catch(() => null);
@@ -367,17 +456,39 @@ export const ensureDevice = async ({ deviceId = null, model = 'T3T1', version = 
             await c.send('bridge-start', { version: 'node-bridge' });
             e = await enumerate();
         }
-        if (e.devices !== 1 || e.ms > 1000) throw new Error(`the Bridge enumerates ${e.devices} devices in ${e.ms} ms (one, at once, is expected): boots against it would time the Bridge, not Suite`);
-        return { deviceId: f.device_id, initialized: f.initialized, model: f.internal_model || f.model, fw: [f.major_version, f.minor_version, f.patch_version].join('.'), started, enumerateMs: e.ms };
+        if (e.devices !== 1 || e.ms > 1000)
+            throw new Error(
+                `the Bridge enumerates ${e.devices} devices in ${e.ms} ms (one, at once, is expected): boots against it would time the Bridge, not Suite`,
+            );
+        return {
+            deviceId: f.device_id,
+            initialized: f.initialized,
+            model: f.internal_model || f.model,
+            fw: [f.major_version, f.minor_version, f.patch_version].join('.'),
+            started,
+            enumerateMs: e.ms,
+        };
     } finally {
         c.close();
     }
 };
-export const contextOptions = userAgent => ({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, locale: 'en-US', colorScheme: 'light', userAgent });
+export const contextOptions = userAgent => ({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: 'en-US',
+    colorScheme: 'light',
+    userAgent,
+});
 
 /** Chrome DevTools' "Fast 4G" preset. */
 export const NET = {
-    fast4g: { offline: false, latency: 165, downloadThroughput: 1012500, uploadThroughput: 168750, connectionType: 'cellular4g' },
+    fast4g: {
+        offline: false,
+        latency: 165,
+        downloadThroughput: 1012500,
+        uploadThroughput: 168750,
+        connectionType: 'cellular4g',
+    },
 };
 
 /**
@@ -452,11 +563,14 @@ export const clearCaches = dir => {
  * where the action creator keeps its property names right after the type string.
  */
 export const changeNetworksPayload = (jsDir, symbols) => {
-    const objectForm = fs.readdirSync(jsDir).filter(f => f.endsWith('.js'))
+    const objectForm = fs
+        .readdirSync(jsDir)
+        .filter(f => f.endsWith('.js'))
         .some(f => /change-networks["'`].{0,200}supportedNetworks/.test(fs.readFileSync(path.join(jsDir, f), 'utf8')));
     return objectForm ? { enabledNetworks: symbols, supportedNetworks: symbols } : symbols;
 };
-export const profileDir = (out, profile) => (profile.includes('/') ? path.resolve(profile) : path.join(loadDir(out), 'profiles', profile));
+export const profileDir = (out, profile) =>
+    profile.includes('/') ? path.resolve(profile) : path.join(loadDir(out), 'profiles', profile);
 /**
  * The profile a side boots from: `<profile>.<label>` when prep made one for that side
  * (`prep.mjs --label new --name wallet.new`), else the shared `<profile>`. Sides whose storage

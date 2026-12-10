@@ -62,7 +62,10 @@ export const queue = name => {
 };
 
 /** "main-2-A of pr32496-dash (pid 4242) since 16:02" */
-export const holderText = t => (t ? `${t.label || t.kind || 'a process'}${t.run ? ` of ${t.run}` : ''} (pid ${t.pid}) since ${new Date(t.acquiredAt || t.requestedAt).toTimeString().slice(0, 5)}` : 'nobody');
+export const holderText = t =>
+    t
+        ? `${t.label || t.kind || 'a process'}${t.run ? ` of ${t.run}` : ''} (pid ${t.pid}) since ${new Date(t.acquiredAt || t.requestedAt).toTimeString().slice(0, 5)}`
+        : 'nobody';
 
 /**
  * Take a lock, waiting in line. info = { kind, run, label, ... } is shown to the others while they
@@ -75,7 +78,10 @@ export const acquire = async (name, info = {}, { onWait, pollMs = 400 } = {}) =>
     const t0 = Date.now();
     const id = `${String(t0).padStart(15, '0')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
     const file = path.join(dir, `${id}.json`);
-    const ticket = Object.assign({ pid: process.pid }, info, { requestedAt: new Date(t0).toISOString(), heartbeatAt: new Date(t0).toISOString() });
+    const ticket = Object.assign({ pid: process.pid }, info, {
+        requestedAt: new Date(t0).toISOString(),
+        heartbeatAt: new Date(t0).toISOString(),
+    });
     const write = () => {
         ticket.heartbeatAt = new Date().toISOString();
         const tmp = `${file}.${Math.random().toString(36).slice(2, 8)}.tmp`;

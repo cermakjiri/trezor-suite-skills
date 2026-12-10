@@ -1,6 +1,6 @@
 # Measurement failure modes
 
-Every entry here was hit for real or verified by direct measurement in Chrome. Most fail *quietly*
+Every entry here was hit for real or verified by direct measurement in Chrome. Most fail _quietly_
 — they produce plausible numbers rather than an error — which is why they are worth knowing before
 you trust a result.
 
@@ -13,12 +13,12 @@ These fail before a single metric is collected, and everything downstream still 
 Both previews are production builds from the same webpack config on the same host, which is exactly
 why this is easy to miss. They are not built by the same workflow:
 
-| Writes to | Workflow | Trigger | `INSTRUMENT_CODE` | Istanbul |
-| --- | --- | --- | --- | --- |
-| `suite-web/<branch>/web` | `test-suite-web-desktop-e2e-pr.yml` → `build-suite-web-e2e.yml` | every PR | `"false"` | **on** |
-| `suite-web/develop/web` | `build-suite-web.yml` | push to develop | unset | off |
-| `suite-web/develop/web` | `test-suite-web-desktop-e2e-nightly.yml` | cron Mon–Fri 00:00 | `"true"` | **on** |
-| `suite-web/develop/web` | `test-suite-web-desktop-e2e-canary.yml` | cron Sun 01:00 | `"false"` | **on** |
+| Writes to                | Workflow                                                        | Trigger            | `INSTRUMENT_CODE` | Istanbul |
+| ------------------------ | --------------------------------------------------------------- | ------------------ | ----------------- | -------- |
+| `suite-web/<branch>/web` | `test-suite-web-desktop-e2e-pr.yml` → `build-suite-web-e2e.yml` | every PR           | `"false"`         | **on**   |
+| `suite-web/develop/web`  | `build-suite-web.yml`                                           | push to develop    | unset             | off      |
+| `suite-web/develop/web`  | `test-suite-web-desktop-e2e-nightly.yml`                        | cron Mon–Fri 00:00 | `"true"`          | **on**   |
+| `suite-web/develop/web`  | `test-suite-web-desktop-e2e-canary.yml`                         | cron Sun 01:00     | `"false"`         | **on**   |
 
 The first row is not a typo. `packages/suite/webpack/createBaseConfig.ts` (formerly `packages/suite-build/configs/base.webpack.config.ts`) gates the plugin
 on `process.env.INSTRUMENT_CODE ? [...] : []`, and the string `"false"` is truthy in Node — so the
@@ -32,10 +32,10 @@ Which means the asymmetry is real but not constant — it has to be measured per
 
 Measured 2026-09-14, scanning every deployed chunk for `__coverage__` / `cov_<hash>`:
 
-| Preview | Chunks | Instrumented |
-| --- | --- | --- |
-| `fix/low-fee-warning` (PR) | 227 | **35** (3,700 markers) |
-| `develop` | 219 | 0 |
+| Preview                    | Chunks | Instrumented           |
+| -------------------------- | ------ | ---------------------- |
+| `fix/low-fee-warning` (PR) | 227    | **35** (3,700 markers) |
+| `develop`                  | 219    | 0                      |
 
 Istanbul's `include` is `packages/*/src/**` and `suite-common/*/src/**` — application code only.
 So the counters land on exactly the code a PR changes, the tax is asymmetric in the branch's
@@ -175,7 +175,7 @@ The attribution arithmetic sums exactly to `duration`:
 ### Standard CLS reads 0.00000 in every interaction run
 
 `hadRecentInput` is true for any shift within 500ms of a trusted discrete input, and standard CLS
-excludes those. Since measuring interactions *requires* trusted input, every shift your interaction
+excludes those. Since measuring interactions _requires_ trusted input, every shift your interaction
 causes is excluded. A run showing CLS improving from 0 to 0 measured nothing.
 
 Report `clsIncludingRecentInput` for interaction work. Programmatic `scrollTo` does not arm
@@ -209,18 +209,18 @@ displays or CI runners, and pin both branches to one display.
 
 A continuous rAF loop is itself not passive — it forces a frame every interval and prevents idle.
 It belongs in a dedicated run, which is why the scroll primitive is separate from the others. The
-scroll driver also *sets* `scrollTop` every frame, which `skills/performance-dom` correctly lists as
+scroll driver also _sets_ `scrollTop` every frame, which `skills/performance-dom` correctly lists as
 forcing layout; the cost is real, identical on both branches, and part of the driver rather than the
 code under test — worth stating in the report rather than discovering later.
 
-### Forced layout is about *when*, not *whether*
+### Forced layout is about _when_, not _whether_
 
 `skills/performance-dom` lists the properties that force synchronous layout, `scrollTop` among them.
 That is the right coding rule and it is binding. It does not mean every such read costs a reflow:
 these force layout **only when layout is currently invalidated**. Nothing dirties layout during a
 plain scroll, so a `scrollTop` read in a scroll handler hits clean cached geometry — measured at
 `forcedStyleAndLayoutDuration: 0.0ms` across a whole gesture. The expensive shape is the one the
-rule's own example shows, a read *interleaved with writes*.
+rule's own example shows, a read _interleaved with writes_.
 
 So a zero here is a real measurement, and it is not evidence that the rule is unnecessary. Report
 both: the cost did not materialise at this call site, and the rule still applies because that is a
@@ -285,7 +285,7 @@ non-Node EventTargets — is a leak signal. Net observer count is clean either w
 scored exactly +1 MutationObserver/cycle, the clean one 0. For styled-components, growth in
 `document.styleSheets[*].cssRules.length` per cycle catches runaway class injection.
 
-This patching is legitimate *because it is a counting run, not a timing run*. Never leave it on
+This patching is legitimate _because it is a counting run, not a timing run_. Never leave it on
 while timing.
 
 ## React
@@ -305,7 +305,7 @@ synchronous calls, and `onCommitFiberRoot` fires from the last. Every microsecon
 extends the very task being measured, lands in long-task totals and counts toward INP.
 
 So `mode: 'stats'` — which walks the fiber tree — is a diagnostic, never a timing-run tool. Even
-`mode: 'count'` is not literally free, and it is *asymmetric* when one branch commits 40 times and
+`mode: 'count'` is not literally free, and it is _asymmetric_ when one branch commits 40 times and
 the other 180. For absolute purity, run the timing pass with `mode: 'off'` and take counts in a
 second identical pass.
 
@@ -319,7 +319,7 @@ to probe-off numbers.
 `bubbleProperties`. It means the entire subtree below was untouched this render, which is what makes
 the walk cheap and what makes `fibersRendered` meaningful.
 
-It tells you a fiber *was worked on*, not that the work was wasted. Detecting a re-render that
+It tells you a fiber _was worked on_, not that the work was wasted. Detecting a re-render that
 produced an identical result is not possible in a production build — component names do not survive
 minification either, so per-component attribution is out. `fibersRendered` versus `fibersCommitted`
 is the honest proxy: it says how much of the tree each commit touched.
@@ -387,7 +387,7 @@ run is cheap; a retracted finding is not.
 ## Small things that waste a run
 
 - **Viewport drift.** `resize_page` applies to the current page; after navigating to the other
-  branch, set it again and verify `innerWidth`/`innerHeight` *and* the scroll container's
+  branch, set it again and verify `innerWidth`/`innerHeight` _and_ the scroll container's
   `clientHeight` match. One pixel changes how many rows render.
 - **Route redirects.** Suite's static export needs the trailing slash: `/accounts/` is 200,
   `/accounts` is a 302.

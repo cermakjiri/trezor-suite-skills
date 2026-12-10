@@ -17,7 +17,8 @@
  */
 export default {
     name: 'history-load',
-    description: 'Full transaction-history load of a BTC account: the real fetchAllTransactionsForAccountThunk paging through a mocked backend, then (remembered device) IndexedDB catching up.',
+    description:
+        'Full transaction-history load of a BTC account: the real fetchAllTransactionsForAccountThunk paging through a mocked backend, then (remembered device) IndexedDB catching up.',
     page: 'page.js',
     cfg: { pages: 20, latency: 100, rateLatency: 40, remember: false, countIdb: false },
     phases: ['load', 'drain'],
@@ -43,7 +44,8 @@ export default {
         if (load.loadError) return `load error: ${load.loadError}`;
         if (!drain.persisted) return `persisted ${drain.rows}/${drain.expected}`;
         if (rec.after && rec.after.resurrected) return 'rows written back after reset';
-        if (rec.before && rec.before.historic) return `started with ${rec.before.historic} historic rates: the seed was not put back`;
+        if (rec.before && rec.before.historic)
+            return `started with ${rec.before.historic} historic rates: the seed was not put back`;
 
         return true;
     },

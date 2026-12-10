@@ -8,12 +8,12 @@ measure, how to report) is in SKILL.md, and the page rig is in `references/rig.m
 
 ## When to use it instead of the page rig
 
-| The change | Tool |
-| --- | --- |
-| Code that never runs on the renderer: the coinjoin backend (an Electron utility process), `desktop-app-main`, a worker | fnbench, plus the in-app IPC route (`references/desktop.md`) when the round trip matters |
-| A pure function whose cost the app hides behind a network wait, a timer or rendering, or that needs inputs too large to seed | fnbench |
-| How a cost grows with input size; which hunk of a diff carries a win | fnbench (sizes, the cost model, hybrids) |
-| Anything a user sees: renders, React commits, layout, input delay, IndexedDB, app memory | the page rig |
+| The change                                                                                                                   | Tool                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Code that never runs on the renderer: the coinjoin backend (an Electron utility process), `desktop-app-main`, a worker       | fnbench, plus the in-app IPC route (`references/desktop.md`) when the round trip matters |
+| A pure function whose cost the app hides behind a network wait, a timer or rendering, or that needs inputs too large to seed | fnbench                                                                                  |
+| How a cost grows with input size; which hunk of a diff carries a win                                                         | fnbench (sizes, the cost model, hybrids)                                                 |
+| Anything a user sees: renders, React commits, layout, input delay, IndexedDB, app memory                                     | the page rig                                                                             |
 
 fnbench answers "how much cheaper is this function, and how does it scale". It does not answer "does
 the app feel faster". When a change does both, run both: fnbench for the function and the page rig
@@ -49,6 +49,7 @@ node <skill>/rig/fnbench.mjs --config=<file> [--run=<name|dir>] [--repo=<checkou
   a stale plan, and `aggregate` leaves a stale size out with a warning. Another budget keeps a
   size's calibration unless the new cap could change which variants run. `--fresh` drops the
   sessions, the calibration and the plan, and `--rebuild` rebuilds the bundles.
+
 - **`--run`** defaults to the config's `name`. It can be an existing page-rig run: fnbench writes only
   under `<run>/fnbench/`, never `out/`.
 - **The repo.** `--repo` (or `$SUITE_REPO`, the current checkout, then the main checkout) supplies
@@ -71,31 +72,31 @@ start sessions, a 30 s heartbeat gives the stage and ETA, and each session ends 
 An ES module that default-exports an object. `examples/fnbench-coinjoin/fnbench.config.mjs` is a
 complete one.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `name` | folder name | Titles, and the default `--run` |
-| `revs` | required | `{ A: <before>, B: <after> }`: any revision the checkout has (fetch a PR head first) |
-| `variants` | `{ A: { base: 'A' }, B: { base: 'B' } }` | `name: { base, files }`. `base` is `'A'`, `'B'` or a git revision; `files: { 'repo/path.ts': 'B' }` overrides single files. A plain A and a plain B are required; anything with `files` is a hybrid |
-| `ref` | the plain B | The equivalence reference; every output must equal its output |
-| `controls` | `{ aa: <plain A>, twice: <ref> }` | The A/A copy (item `<aa>2`) and the 2x block (item `<twice>2x`); `false` leaves one out |
-| `entry` | required | What the bundle exports: `{ name: 'repo/path.ts' \| 'package' \| 'spec#original' \| 'spec#*' }`, or ESM source resolved from the checkout root. Export the function and whatever `makeInput` needs |
-| `external` | `[]` | Packages left out of the bundle, next to the native addons found automatically (`binding.gyp` or `prebuilds/`) |
-| `esbuild` | `{}` | Extra esbuild options (`alias`, `conditions`, `define`, `plugins`, …), merged in. `process.env.NODE_ENV` is `"production"` unless `define` says otherwise |
-| `makeInput` | required | `(shape, { mod, size, cacheDir }) => input`, deterministic. `mod` is the sacrificial instance's exports; cache expensive parts in `cacheDir` |
-| `describe` | – | `(input, refOutput) => ({ … })`: numbers printed next to the shape |
-| `call` | required | `(mod, input) => result`: the timed call. It may return a promise. Keep it self-contained (see the traps) |
-| `normalize` | identity | `output => comparable`, applied before the equivalence check (drop timestamps, sort a Map) |
-| `inputs` | `'settled'` | `'settled'`: every item gets its own input, and two full GCs settle all of them before any call (long-lived data, the same layout in every session). `'fresh'`: a new input for every call, built just before its block (data that just arrived over IPC or from a parse). `--inputs=` overrides it; give the other mode its own `--run` |
-| `metric` | `'cpu'` | What the verdict uses: thread CPU time or wall time; the other is reported below it |
-| `sizes` | required | `name: { shape, inUse, sessions, rounds, budgetMin, items, reps }` in ascending cost. `shape` goes to `makeInput` and `model.cost`; `inUse` says which real situation the size stands for (see "Sizes come from real use"); `items` restricts a size to some items |
-| `inUse` | – | One or two sentences: what one unit of size is, where the code runs and how the size grows. Printed above the table and kept in `summary.json`. Like `sizes.<name>.inUse` it is text only and changes no session's key |
-| `sessions`, `rounds` | `6`, `8` | Per size, unless the size sets them |
-| `budgetMin` | `10` | Minutes per size (see the plan below) |
-| `model` | – | `{ variant, fit: [sizes], cost: shape => number }`: `variant` ≈ k · cost(shape), fitted on `fit`, checked on the other measured sizes, and extrapolated where that variant did not run |
-| `minBlockMs` | `1` | Calls per timed block (reps) so that a block lasts at least this long |
-| `warmupMs`, `warmupCalls` | `200`, `100` | The warm-up per item: blocks until either is reached (the check's first call counts) |
-| `gc` | `false` | `true`: a full GC before every block (before its fresh inputs are built). It keeps one item's old-space garbage out of the next item's block, but it slows short allocating calls (see the traps) |
-| `nodeArgs` | `[]` | Extra Node flags for the session processes |
+| Key                       | Default                                  | Meaning                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                    | folder name                              | Titles, and the default `--run`                                                                                                                                                                                                                                                                                                          |
+| `revs`                    | required                                 | `{ A: <before>, B: <after> }`: any revision the checkout has (fetch a PR head first)                                                                                                                                                                                                                                                     |
+| `variants`                | `{ A: { base: 'A' }, B: { base: 'B' } }` | `name: { base, files }`. `base` is `'A'`, `'B'` or a git revision; `files: { 'repo/path.ts': 'B' }` overrides single files. A plain A and a plain B are required; anything with `files` is a hybrid                                                                                                                                      |
+| `ref`                     | the plain B                              | The equivalence reference; every output must equal its output                                                                                                                                                                                                                                                                            |
+| `controls`                | `{ aa: <plain A>, twice: <ref> }`        | The A/A copy (item `<aa>2`) and the 2x block (item `<twice>2x`); `false` leaves one out                                                                                                                                                                                                                                                  |
+| `entry`                   | required                                 | What the bundle exports: `{ name: 'repo/path.ts' \| 'package' \| 'spec#original' \| 'spec#*' }`, or ESM source resolved from the checkout root. Export the function and whatever `makeInput` needs                                                                                                                                       |
+| `external`                | `[]`                                     | Packages left out of the bundle, next to the native addons found automatically (`binding.gyp` or `prebuilds/`)                                                                                                                                                                                                                           |
+| `esbuild`                 | `{}`                                     | Extra esbuild options (`alias`, `conditions`, `define`, `plugins`, …), merged in. `process.env.NODE_ENV` is `"production"` unless `define` says otherwise                                                                                                                                                                                |
+| `makeInput`               | required                                 | `(shape, { mod, size, cacheDir }) => input`, deterministic. `mod` is the sacrificial instance's exports; cache expensive parts in `cacheDir`                                                                                                                                                                                             |
+| `describe`                | –                                        | `(input, refOutput) => ({ … })`: numbers printed next to the shape                                                                                                                                                                                                                                                                       |
+| `call`                    | required                                 | `(mod, input) => result`: the timed call. It may return a promise. Keep it self-contained (see the traps)                                                                                                                                                                                                                                |
+| `normalize`               | identity                                 | `output => comparable`, applied before the equivalence check (drop timestamps, sort a Map)                                                                                                                                                                                                                                               |
+| `inputs`                  | `'settled'`                              | `'settled'`: every item gets its own input, and two full GCs settle all of them before any call (long-lived data, the same layout in every session). `'fresh'`: a new input for every call, built just before its block (data that just arrived over IPC or from a parse). `--inputs=` overrides it; give the other mode its own `--run` |
+| `metric`                  | `'cpu'`                                  | What the verdict uses: thread CPU time or wall time; the other is reported below it                                                                                                                                                                                                                                                      |
+| `sizes`                   | required                                 | `name: { shape, inUse, sessions, rounds, budgetMin, items, reps }` in ascending cost. `shape` goes to `makeInput` and `model.cost`; `inUse` says which real situation the size stands for (see "Sizes come from real use"); `items` restricts a size to some items                                                                       |
+| `inUse`                   | –                                        | One or two sentences: what one unit of size is, where the code runs and how the size grows. Printed above the table and kept in `summary.json`. Like `sizes.<name>.inUse` it is text only and changes no session's key                                                                                                                   |
+| `sessions`, `rounds`      | `6`, `8`                                 | Per size, unless the size sets them                                                                                                                                                                                                                                                                                                      |
+| `budgetMin`               | `10`                                     | Minutes per size (see the plan below)                                                                                                                                                                                                                                                                                                    |
+| `model`                   | –                                        | `{ variant, fit: [sizes], cost: shape => number }`: `variant` ≈ k · cost(shape), fitted on `fit`, checked on the other measured sizes, and extrapolated where that variant did not run                                                                                                                                                   |
+| `minBlockMs`              | `1`                                      | Calls per timed block (reps) so that a block lasts at least this long                                                                                                                                                                                                                                                                    |
+| `warmupMs`, `warmupCalls` | `200`, `100`                             | The warm-up per item: blocks until either is reached (the check's first call counts)                                                                                                                                                                                                                                                     |
+| `gc`                      | `false`                                  | `true`: a full GC before every block (before its fresh inputs are built). It keeps one item's old-space garbage out of the next item's block, but it slows short allocating calls (see the traps)                                                                                                                                        |
+| `nodeArgs`                | `[]`                                     | Extra Node flags for the session processes                                                                                                                                                                                                                                                                                               |
 
 ## Sizes come from real use
 
@@ -144,6 +145,7 @@ are listed in `build.json`.
 Bundles are written under temporary names and renamed only after every check passes. A cached
 build is used only when every bundle on disk still has the recorded hash and no external package
 changed its version. The build refuses:
+
 - an override that is not in the bundle (a wrong path, or the entry does not reach it);
 - a file imported at a revision that does not have it;
 - A and B bundles that are byte-identical.
@@ -154,6 +156,7 @@ old code still pulled in `blockchain-link`'s root).
 **Plan.** For every variant and size, one short process times a cold call and warm calls for about
 `warmupMs`. These are estimates, not results. Variants over the size's per-call cap are handled as
 follows:
+
 - The cap is the budget / 16, so the smallest plan still fits: 4 sessions × (2 rounds + the check + a
   warm-up call).
 - A variant over the cap is stopped.
@@ -169,6 +172,7 @@ instance is the fastest variant's bundle.
 
 **Sessions.** Each session is its own `node --expose-gc` process (`NODE_ENV=production`, no
 `NODE_OPTIONS`), and the first side alternates between sessions (A first, then B first).
+
 - **Instances.** The sacrificial instance (`<bundle>?sac`) is imported first, builds the inputs and
   makes one call on an input of its own. Then every item gets its own module instance
   (`<bundle>?<item>`), imported in the session's order. The 2x block has its own instance too: one
@@ -185,6 +189,7 @@ instance is the fastest variant's bundle.
   - every settled input must come back equal to the pristine copy, with no newly frozen objects.
 
   Any failure stops the session with the first differing path.
+
 - **Warm-up.** Every item runs its own blocks until `warmupMs` or `warmupCalls`.
 - **Rounds** run in ABBA order: forward, reversed, reversed, forward. Every block is timed as thread
   CPU (`process.threadCpuUsage`, µs resolution) and wall time, then divided per call. Main-thread GC
@@ -197,6 +202,7 @@ instance is the fastest variant's bundle.
   again, up to 3 times. The rest is reported as the E share.
 
 **Aggregate.** It works like aggregate.mjs:
+
 - each item's session medians (one per session and metric);
 - every comparison's ratio is paired, because both sides ran in every session: the median of the
   per-session ratios, with their range (`ratioOfMedians` sits next to it in summary.json). Δ% is
@@ -210,6 +216,7 @@ instance is the fastest variant's bundle.
   below 0.125 with 4 sessions (0.031 with 6, 0.0078 with 8).
 
 Sessions on AC and on battery are never pooled. Comparisons:
+
 - **main** `A/B`, the speedup: from A to B, Δ negative when B is cheaper;
 - **hybrid** `<h>/<base>`: about 1.00 when the overridden files alone change nothing;
 - the two **controls**.
@@ -241,6 +248,7 @@ warning: L: the 2x control reads 2.195 [2.161–2.279] (look): see "Reading the 
 ```
 
 Read it in this order:
+
 1. **The controls.** A/A 0.996–1.000 and 2x 1.93–2.00 where A and B both ran, and E share
    ≤ 0.23 %. L's 2x is explained by the GC warning above it (see the traps).
 2. **The verdict.** Called at both measured sizes: 6 v 6 separated, p 0.0022.
@@ -321,6 +329,7 @@ copies are equivalent.
 
 The old coinjoin code chases pointers through ~480k vin/vout entries per call at S. Its cost
 followed where its input sat in memory (P cores at 4.04 GHz, the same code and data):
+
 - 77 ms on a young input, still in allocation order;
 - ~390 ms on the same input after a full GC had moved it (and with no hashed strings);
 - with a new input per call and no forced GC, every process repeated the same pattern of 88–390 ms
@@ -450,6 +459,7 @@ side runs into the cap twice), 20 sessions 11 min. The result is the table under
 output". Two full runs agreed within 3 % on the A/B ratios. The new side's absolute times at L and
 XL moved 10–13 % between them (the machine, not the code), which is why fnbench reports ratios. The
 last run:
+
 - **S:** 381 ms → 1.65 ms (235×).
 - **M:** 6.19 s → 3.64 ms (1693×).
 - **L and XL:** only the new side runs, 8.1 ms and 53 ms. The model puts the old side at ≥ 62 s and

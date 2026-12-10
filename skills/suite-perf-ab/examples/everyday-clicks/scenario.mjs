@@ -29,7 +29,13 @@ const ok = (rec, name, key) => rec.phases[name] && rec.phases[name][key];
  * calls page.js replaces on web are answered here after the same 25 ms; every other call goes to
  * the app's own handler. A timer keeps looking for new instances (a renderer reload creates one).
  */
-const FAILING = ['getAccountInfo', 'blockchainGetFiatRatesForTimestamps', 'blockchainGetAccountBalanceHistory', 'blockchainSubscribe', 'blockchainEstimateFee'];
+const FAILING = [
+    'getAccountInfo',
+    'blockchainGetFiatRatesForTimestamps',
+    'blockchainGetAccountBalanceHistory',
+    'blockchainSubscribe',
+    'blockchainEstimateFee',
+];
 const mainProcessBackend = async app => {
     const wrapped = await app.evaluate(
         ({ ipcMain }, { failing, delayMs }) => {
@@ -40,13 +46,23 @@ const mainProcessBackend = async app => {
                     ipcMain.removeAllListeners(name);
                     ipcMain.on(name, (event, message) => {
                         const [responseEvent, method, args] = message;
-                        const answer = payload => setTimeout(() => event.reply(responseEvent, { success: true, payload }), delayMs);
+                        const answer = payload =>
+                            setTimeout(() => event.reply(responseEvent, { success: true, payload }), delayMs);
                         if (failing.includes(method)) {
                             state.calls[method] = (state.calls[method] || 0) + 1;
                             answer({ success: false, payload: { error: 'perf: offline' } });
                         } else if (method === 'blockchainGetCurrentFiatRates') {
                             const currencies = args && args[0] && args[0].currencies;
-                            event.reply(responseEvent, { success: true, payload: { success: true, payload: { ts: Math.floor(Date.now() / 1000), rates: { [(currencies && currencies[0]) || 'usd']: 61000 } } } });
+                            event.reply(responseEvent, {
+                                success: true,
+                                payload: {
+                                    success: true,
+                                    payload: {
+                                        ts: Math.floor(Date.now() / 1000),
+                                        rates: { [(currencies && currencies[0]) || 'usd']: 61000 },
+                                    },
+                                },
+                            });
                         } else {
                             for (const listener of originals) listener(event, message);
                         }
@@ -55,7 +71,12 @@ const mainProcessBackend = async app => {
                 };
                 state.scan = () => {
                     for (const name of ipcMain.eventNames()) {
-                        if (typeof name === 'string' && /^TrezorConnect\/.+\/request$/.test(name) && !state.wrapped.includes(name)) wrap(name);
+                        if (
+                            typeof name === 'string' &&
+                            /^TrezorConnect\/.+\/request$/.test(name) &&
+                            !state.wrapped.includes(name)
+                        )
+                            wrap(name);
                     }
                 };
                 state.timer = setInterval(state.scan, 500);
@@ -67,12 +88,15 @@ const mainProcessBackend = async app => {
         },
         { failing: FAILING, delayMs: 25 },
     );
-    console.log(`[everyday-clicks] main-process stand-in backend on ${wrapped.length ? wrapped.join(', ') : 'no TrezorConnect channel yet (the timer keeps looking)'}`);
+    console.log(
+        `[everyday-clicks] main-process stand-in backend on ${wrapped.length ? wrapped.join(', ') : 'no TrezorConnect channel yet (the timer keeps looking)'}`,
+    );
 };
 
 export default {
     name: 'everyday-clicks',
-    description: 'Open an account, switch to another, open Send, type an amount, open Settings and go back to the dashboard (trusted clicks and keystrokes).',
+    description:
+        'Open an account, switch to another, open Send, type an amount, open Settings and go back to the dashboard (trusted clicks and keystrokes).',
     page: 'page.js',
     cfg: { accounts: 6, rich: RICH, txs: 200 },
     k: 8,
@@ -161,5 +185,6 @@ export default {
 
         return true;
     },
-    line: rec => `rows ${ok(rec, 'open', 'rows')}/${ok(rec, 'switch', 'rows')} inp ${ok(rec, 'open', 'inpMs')}/${ok(rec, 'type', 'inpMs')}`,
+    line: rec =>
+        `rows ${ok(rec, 'open', 'rows')}/${ok(rec, 'switch', 'rows')} inp ${ok(rec, 'open', 'inpMs')}/${ok(rec, 'type', 'inpMs')}`,
 };

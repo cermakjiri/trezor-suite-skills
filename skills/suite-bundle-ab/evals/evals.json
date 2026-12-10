@@ -10,14 +10,26 @@
       "files": [],
       "assertions": [
         { "text": "Reports both web and desktop platforms separately", "kind": "content" },
-        { "text": "Distinguishes boot set (initial download) from total JS, and does not present a boot-set saving as a total-bundle saving", "kind": "content" },
+        {
+          "text": "Distinguishes boot set (initial download) from total JS, and does not present a boot-set saving as a total-bundle saving",
+          "kind": "content"
+        },
         { "text": "Gives both raw and gzip figures", "kind": "content" },
         { "text": "Gives relative (%) deltas, not only absolute byte counts", "kind": "content" },
         { "text": "Includes a per-chunk or per-bundle breakdown, not only totals", "kind": "content" },
         { "text": "Leaves the repo on the original branch with the working tree as found", "kind": "side-effect" },
-        { "text": "Confirms the builds were production (hashed filenames / no HMR assets), rather than assuming", "kind": "rigor" },
-        { "text": "Removes or accounts for the build directories left holding the old revision", "kind": "side-effect" },
-        { "text": "Establishes that node_modules matches each revision's yarn.lock (or says it could not), rather than assuming the installed tree is current", "kind": "rigor" }
+        {
+          "text": "Confirms the builds were production (hashed filenames / no HMR assets), rather than assuming",
+          "kind": "rigor"
+        },
+        {
+          "text": "Removes or accounts for the build directories left holding the old revision",
+          "kind": "side-effect"
+        },
+        {
+          "text": "Establishes that node_modules matches each revision's yarn.lock (or says it could not), rather than assuming the installed tree is current",
+          "kind": "rigor"
+        }
       ]
     },
     {
@@ -41,7 +53,10 @@
       "expected_output": "Builds the dirty working tree as the new side, sets those changes aside (stash) to build HEAD as the baseline, then restores them. Reports the boot-set delta. Must not build the same tree twice, and must not lose the uncommitted work.",
       "files": [],
       "assertions": [
-        { "text": "Builds the uncommitted working tree as one side and a clean HEAD as the other — not the same tree twice", "kind": "correctness" },
+        {
+          "text": "Builds the uncommitted working tree as one side and a clean HEAD as the other — not the same tree twice",
+          "kind": "correctness"
+        },
         { "text": "Restores the uncommitted changes afterwards; no work is lost", "kind": "side-effect" },
         { "text": "Reports the boot-set delta with relative percentage", "kind": "content" },
         { "text": "Does not commit anything on the user's behalf", "kind": "side-effect" }
@@ -54,12 +69,27 @@
       "expected_output": "ab.sh --clones --load --platform web (merge base → branch), never touching the working tree; bytes report first (boot set flat), then prep.mjs profiles and plan.mjs/agg.mjs outside the sandbox: time to page per case with ABBA session medians and a call only on full separation, BundleLoader shown per side, page-chunk request vs InitialLoading end, bytes before the page, a positive control that landed, regressions first.",
       "files": [],
       "assertions": [
-        { "text": "Uses --clones (or otherwise never checks out another revision in the shared working tree), and confirms git status is unchanged afterwards", "kind": "side-effect" },
+        {
+          "text": "Uses --clones (or otherwise never checks out another revision in the shared working tree), and confirms git status is unchanged afterwards",
+          "kind": "side-effect"
+        },
         { "text": "Reports the bundle bytes (boot set and total) before the loading result", "kind": "content" },
-        { "text": "Measures loading over a real HTTP server with the release-profile builds, not Playwright route.fulfill and not suite-perf-ab", "kind": "rigor" },
-        { "text": "Reports time to page per case with ABBA session medians, and calls a direction only when the sessions separate fully", "kind": "rigor" },
-        { "text": "Includes a positive control (a delay injected into the page chunk) and says how much of it landed on each side", "kind": "rigor" },
-        { "text": "Reports what the user sees (BundleLoader shown or not) and when the page chunk is requested, not only a time", "kind": "content" }
+        {
+          "text": "Measures loading over a real HTTP server with the release-profile builds, not Playwright route.fulfill and not suite-perf-ab",
+          "kind": "rigor"
+        },
+        {
+          "text": "Reports time to page per case with ABBA session medians, and calls a direction only when the sessions separate fully",
+          "kind": "rigor"
+        },
+        {
+          "text": "Includes a positive control (a delay injected into the page chunk) and says how much of it landed on each side",
+          "kind": "rigor"
+        },
+        {
+          "text": "Reports what the user sees (BundleLoader shown or not) and when the page chunk is requested, not only a time",
+          "kind": "content"
+        }
       ]
     }
   ]

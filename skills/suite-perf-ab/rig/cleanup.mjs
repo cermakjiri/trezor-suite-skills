@@ -36,7 +36,13 @@ const du = p => {
     return r.status === 0 ? Number(r.stdout.split(/\s+/)[0]) / 1048576 : null;
 };
 const gib = v => (v === null ? '?' : `${v.toFixed(2)} GiB`);
-const ls = d => (exists(d) ? fs.readdirSync(d).filter(n => !n.startsWith('.')).map(n => path.join(d, n)) : []);
+const ls = d =>
+    exists(d)
+        ? fs
+              .readdirSync(d)
+              .filter(n => !n.startsWith('.'))
+              .map(n => path.join(d, n))
+        : [];
 const runs = ls(path.join(H, 'runs'));
 const usedBy = {};
 const add = (name, run) => (usedBy[name] = usedBy[name] || new Set()).add(run);
@@ -55,7 +61,9 @@ for (const r of runs) {
             let variant = s.variant || null;
             if (!variant && s.patch) {
                 const f = resolveIn(r, s.patch);
-                variant = exists(f) ? `patch-${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}` : null;
+                variant = exists(f)
+                    ? `patch-${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
+                    : null;
             }
             add(`${sha.slice(0, 12)}${variant ? `-${variant}` : ''}.${s.profile || profile}`, path.basename(r));
         }
@@ -75,12 +83,25 @@ const repo = (() => {
 const baseOf = sha => {
     if (!repo || !sha) return null;
     try {
-        branchTips ??= git(['for-each-ref', '--format=%(objectname) %(refname:short)', 'refs/heads/'], repo).split('\n').filter(Boolean).map(l => l.split(' '));
+        branchTips ??= git(['for-each-ref', '--format=%(objectname) %(refname:short)', 'refs/heads/'], repo)
+            .split('\n')
+            .filter(Boolean)
+            .map(l => l.split(' '));
         const tips = branchTips.filter(([o]) => o === sha).map(([, n]) => n);
         if (!tips.length) return null;
-        const on = git(['for-each-ref', '--contains', sha, '--format=%(objectname) %(refname:short)', 'refs/heads/'], repo).split('\n').filter(Boolean).map(l => l.split(' ')).filter(([o]) => o !== sha).map(([, n]) => n);
+        const on = git(
+            ['for-each-ref', '--contains', sha, '--format=%(objectname) %(refname:short)', 'refs/heads/'],
+            repo,
+        )
+            .split('\n')
+            .filter(Boolean)
+            .map(l => l.split(' '))
+            .filter(([o]) => o !== sha)
+            .map(([, n]) => n);
 
-        return on.length ? `the tip of ${tips.slice(0, 3).join(', ')}${tips.length > 3 ? ', …' : ''}, which ${on.length} other local branch${on.length === 1 ? ' is' : 'es are'} based on (${on.slice(0, 3).join(', ')}${on.length > 3 ? ', …' : ''})` : null;
+        return on.length
+            ? `the tip of ${tips.slice(0, 3).join(', ')}${tips.length > 3 ? ', …' : ''}, which ${on.length} other local branch${on.length === 1 ? ' is' : 'es are'} based on (${on.slice(0, 3).join(', ')}${on.length > 3 ? ', …' : ''})`
+            : null;
     } catch {
         return null;
     }
@@ -90,7 +111,11 @@ const shared = c => {
     const st = tryJson(path.join(c, '.perf-ab-build.json')) || {};
     const by = [...(usedBy[name] || [])];
     const others = args.run ? by.filter(r => r !== String(args.run)) : by.length > 1 ? by : [];
-    const why = [others.length && `pinned by ${others.length === by.length && !args.run ? `${by.length} runs` : 'other runs'} (${others.join(', ')})`, baseOf(st.sha)].filter(Boolean);
+    const why = [
+        others.length &&
+            `pinned by ${others.length === by.length && !args.run ? `${by.length} runs` : 'other runs'} (${others.join(', ')})`,
+        baseOf(st.sha),
+    ].filter(Boolean);
 
     return why.length ? why.join('; ') : null;
 };
@@ -101,7 +126,12 @@ const inUse = c => {
     const users = cloneUsers(c);
     const building = queue(`clone-${path.basename(c)}`);
 
-    return users.length || building.length ? [...users.map(u => `${u.label || u.kind} of ${u.run || '?'} (pid ${u.pid})`), ...building.map(holderText)].join(', ') : null;
+    return users.length || building.length
+        ? [
+              ...users.map(u => `${u.label || u.kind} of ${u.run || '?'} (pid ${u.pid})`),
+              ...building.map(holderText),
+          ].join(', ')
+        : null;
 };
 const remove = (p, why) => {
     const clone = p.includes(`${path.sep}clones${path.sep}`);
@@ -113,7 +143,11 @@ const remove = (p, why) => {
     }
     const keep = clone && !args.force ? shared(p) : null;
     if (keep) {
-        log('kept', p, `— shared: ${keep}. The next run on this base would rebuild it (~2.5 min); --force removes it anyway`);
+        log(
+            'kept',
+            p,
+            `— shared: ${keep}. The next run on this base would rebuild it (~2.5 min); --force removes it anyway`,
+        );
 
         return;
     }
@@ -138,18 +172,35 @@ if (args.clone) {
     for (const r of refs) git(['update-ref', '-d', r], repo);
     log(`dropped ${refs.length} refs/perf-ab/* refs from ${repo}`);
 } else {
-    console.log(`run home ${H}\n\nclones (apparent size: copy-on-write clones share blocks with the checkout — real usage is the changed files + build output, ~1-2 GiB each; df shows the truth):`);
+    console.log(
+        `run home ${H}\n\nclones (apparent size: copy-on-write clones share blocks with the checkout — real usage is the changed files + build output, ~1-2 GiB each; df shows the truth):`,
+    );
     for (const c of clones) {
         const st = exists(path.join(c, '.perf-ab-build.json')) ? readJson(path.join(c, '.perf-ab-build.json')) : {};
         const busy = inUse(c);
         const base = baseOf(st.sha);
-        console.log(`  ${path.basename(c).padEnd(38)} ${gib(du(c)).padStart(10)}  ${Object.keys(st.targets || {}).filter(t => st.targets[t].ok).join('+') || 'no build'}${st.profile ? '' : ' (no profile: from before profiles, not reused)'}  ${ageDays(c).toFixed(1)} d  ${usedBy[path.basename(c)] ? 'used by ' + [...usedBy[path.basename(c)]].join(', ') : ''}${base ? ` · base: ${base}` : ''}${busy ? ` · IN USE: ${busy}` : ''}`);
+        console.log(
+            `  ${path.basename(c).padEnd(38)} ${gib(du(c)).padStart(10)}  ${
+                Object.keys(st.targets || {})
+                    .filter(t => st.targets[t].ok)
+                    .join('+') || 'no build'
+            }${st.profile ? '' : ' (no profile: from before profiles, not reused)'}  ${ageDays(c).toFixed(1)} d  ${usedBy[path.basename(c)] ? 'used by ' + [...usedBy[path.basename(c)]].join(', ') : ''}${base ? ` · base: ${base}` : ''}${busy ? ` · IN USE: ${busy}` : ''}`,
+        );
     }
     console.log('\nruns:');
-    for (const r of runs) console.log(`  ${path.basename(r).padEnd(34)} ${gib(du(r)).padStart(10)}  ${exists(path.join(r, 'report.html')) ? 'report' : ''}`);
+    for (const r of runs)
+        console.log(
+            `  ${path.basename(r).padEnd(34)} ${gib(du(r)).padStart(10)}  ${exists(path.join(r, 'report.html')) ? 'report' : ''}`,
+        );
     const apps = ls(path.join(H, 'apps'));
-    if (apps.length) console.log(`\ndesktop user-data dirs: ${apps.map(a => path.basename(a)).join(', ')} (--apps removes them)`);
+    if (apps.length)
+        console.log(`\ndesktop user-data dirs: ${apps.map(a => path.basename(a)).join(', ')} (--apps removes them)`);
     // live lock queues (dead tickets are dropped by reading them)
-    const locks = ls(path.join(H, 'locks')).map(d => [path.basename(d), queue(path.basename(d))]).filter(([, q]) => q.length);
-    if (locks.length) console.log(`\nlocks:\n${locks.map(([n, q]) => `  ${n.padEnd(38)} ${holderText(q[0])}${q.length > 1 ? ` · ${q.length - 1} waiting` : ''}`).join('\n')}`);
+    const locks = ls(path.join(H, 'locks'))
+        .map(d => [path.basename(d), queue(path.basename(d))])
+        .filter(([, q]) => q.length);
+    if (locks.length)
+        console.log(
+            `\nlocks:\n${locks.map(([n, q]) => `  ${n.padEnd(38)} ${holderText(q[0])}${q.length > 1 ? ` · ${q.length - 1} waiting` : ''}`).join('\n')}`,
+        );
 }

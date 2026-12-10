@@ -21,7 +21,18 @@
 (() => {
     if (window.__H) return;
     const CFG = window.__CFG || {};
-    const P = { commits: [], fibers: [], longtasks: [], loaf: [], events: [], shifts: [], installed: false, wrapped: false, renderers: 0, support: {} };
+    const P = {
+        commits: [],
+        fibers: [],
+        longtasks: [],
+        loaf: [],
+        events: [],
+        shifts: [],
+        installed: false,
+        wrapped: false,
+        renderers: 0,
+        support: {},
+    };
     window.__perf = P;
 
     // ------------------------------------------------------------ React commits
@@ -110,7 +121,9 @@
             const supported = (PerformanceObserver.supportedEntryTypes || []).includes(type);
             P.support[type] = supported;
             if (!supported) return;
-            new PerformanceObserver(list => onEntries(list.getEntries())).observe(Object.assign({ type, buffered: true }, extra || {}));
+            new PerformanceObserver(list => onEntries(list.getEntries())).observe(
+                Object.assign({ type, buffered: true }, extra || {}),
+            );
         } catch {
             P.support[type] = false;
         }
@@ -131,9 +144,13 @@
     });
     // Event Timing records TRUSTED input only (Playwright page.mouse/keyboard, MCP click/type):
     // a dispatchEvent from page code produces no entry at all.
-    observe('event', es => {
-        for (const e of es) if (e.interactionId) P.events.push([e.startTime, e.duration, e.name]);
-    }, { durationThreshold: 16 });
+    observe(
+        'event',
+        es => {
+            for (const e of es) if (e.interactionId) P.events.push([e.startTime, e.duration, e.name]);
+        },
+        { durationThreshold: 16 },
+    );
     observe('layout-shift', es => {
         for (const e of es) if (!e.hadRecentInput) P.shifts.push([e.startTime, e.value]);
     });
@@ -196,7 +213,10 @@
     const takeGroups = groups => {
         disc.groups = groups;
         disc.exec = new Map();
-        for (const g of groups) for (const t of g.tools || []) if (t && typeof t.name === 'string' && typeof t.execute === 'function' && !disc.exec.has(t.name)) disc.exec.set(t.name, t);
+        for (const g of groups)
+            for (const t of g.tools || [])
+                if (t && typeof t.name === 'string' && typeof t.execute === 'function' && !disc.exec.has(t.name))
+                    disc.exec.set(t.name, t);
         disc.found = groups.length > 0;
     };
     const ask = () => {
@@ -222,7 +242,11 @@
     };
     const discoverySummary = () => ({
         found: disc.found,
-        groups: disc.groups.map(g => ({ name: g.name, description: typeof g.description === 'string' ? g.description : null, tools: (g.tools || []).map(t => t && t.name).filter(Boolean) })),
+        groups: disc.groups.map(g => ({
+            name: g.name,
+            description: typeof g.description === 'string' ? g.description : null,
+            tools: (g.tools || []).map(t => t && t.name).filter(Boolean),
+        })),
     });
     /** Ask the page for its tools (with the MCP's one tick of grace for asynchronous answers). */
     const discover = async opts => {
@@ -245,7 +269,10 @@
         checkAbort();
         if (!hasTool(name)) await discover();
         const t = disc.exec.get(name);
-        if (!t) throw new Error(`page tool ${name} not found${disc.found ? ` (the page offers: ${[...disc.exec.keys()].join(', ')})` : ' (the page answered no devtoolstooldiscovery: an ungated build, or a Suite without the tools)'}`);
+        if (!t)
+            throw new Error(
+                `page tool ${name} not found${disc.found ? ` (the page offers: ${[...disc.exec.keys()].join(', ')})` : ' (the page answered no devtoolstooldiscovery: an ungated build, or a Suite without the tools)'}`,
+            );
 
         return t.execute(args || {});
     };
@@ -268,14 +295,19 @@
     /** React commits in a window: the rig's own hook, else the page's early hook (suite.perf). */
     const commitsIn = (from, to) => {
         if (ownHookCounts()) return P.commits.filter(t => t >= from && t < to).length;
-        const r = syncTool('suite.perf', Number.isFinite(from) && Number.isFinite(to) ? { action: 'read', from, to } : { action: 'read' });
+        const r = syncTool(
+            'suite.perf',
+            Number.isFinite(from) && Number.isFinite(to) ? { action: 'read', from, to } : { action: 'read' },
+        );
 
         return r && typeof r.commits === 'number' ? r.commits : 0;
     };
     const pageHook = () => {
         const r = syncTool('suite.perf', { action: 'read' });
 
-        return r && typeof r === 'object' ? { installed: !!r.installed, renderers: r.renderers ?? null, commits: r.commits ?? null } : null;
+        return r && typeof r === 'object'
+            ? { installed: !!r.installed, renderers: r.renderers ?? null, commits: r.commits ?? null }
+            : null;
     };
 
     // ------------------------------------------------------------ window probes
@@ -294,7 +326,8 @@
             if (last !== null) probes.frames.push([t, t - last]);
             last = t;
             n += 1;
-            if (n % 15 === 0 && performance.memory) probes.heapPeak = Math.max(probes.heapPeak, performance.memory.usedJSHeapSize);
+            if (n % 15 === 0 && performance.memory)
+                probes.heapPeak = Math.max(probes.heapPeak, performance.memory.usedJSHeapSize);
             requestAnimationFrame(raf);
         };
         requestAnimationFrame(raf);
@@ -365,9 +398,13 @@
         if (wrCache) return wrCache;
         const key = Object.keys(self).find(k => k.startsWith('webpackChunk'));
         if (!key) return null;
-        self[key].push([[`perf-ab-${Math.random()}`], {}, r => {
-            wrCache = r;
-        }]);
+        self[key].push([
+            [`perf-ab-${Math.random()}`],
+            {},
+            r => {
+                wrCache = r;
+            },
+        ]);
 
         return wrCache;
     };
@@ -424,7 +461,10 @@
             if (s.includes('react.memo_cache_sentinel')) sentinelModules += 1;
         }
 
-        return { counts, build: Object.assign({ commit: release ? release.commit : null, release, modules, sentinelModules }) };
+        return {
+            counts,
+            build: Object.assign({ commit: release ? release.commit : null, release, modules, sentinelModules }),
+        };
     };
     /** How many modules carry each needle — proves which build is running. */
     const markers = needles => scanModules(needles).counts;
@@ -499,7 +539,12 @@
             const mod = exportsOf(id);
             for (const v of [mod, mod && mod.default].concat(Object.values(mod || {}))) {
                 // blockchainGetAccountBalanceHistory left the API before 26.12: init + call tell the connect object there
-                if (v && typeof v.getAccountInfo === 'function' && (typeof v.blockchainGetAccountBalanceHistory === 'function' || (typeof v.init === 'function' && typeof v.call === 'function'))) {
+                if (
+                    v &&
+                    typeof v.getAccountInfo === 'function' &&
+                    (typeof v.blockchainGetAccountBalanceHistory === 'function' ||
+                        (typeof v.init === 'function' && typeof v.call === 'function'))
+                ) {
                     connectCache = v;
 
                     return v;
@@ -544,7 +589,10 @@
                 dispatch(gotoThunk({ routeName: name, params }));
             } else {
                 const testid = MENU[name] && MENU[name](params);
-                if (!testid) throw new Error(`@router/goto is not exported by this bundle and ${name} has no menu fallback — click through the UI in the scenario`);
+                if (!testid)
+                    throw new Error(
+                        `@router/goto is not exported by this bundle and ${name} has no menu fallback — click through the UI in the scenario`,
+                    );
                 click(testid);
                 await waitFor(() => routeName() === name, { timeout: 15000, label: `route ${name}` });
             }
@@ -570,7 +618,10 @@
         const lazy = async arg => {
             await discover();
             lazy.via = hasTool('suite.thunk') ? 'suite.thunk' : fn ? 'bundle export' : null;
-            if (!lazy.via) throw new Error(`thunk ${typePrefix}: neither the page's suite.thunk tool nor a bundle export (desktop bundles keep most thunks module-internal)`);
+            if (!lazy.via)
+                throw new Error(
+                    `thunk ${typePrefix}: neither the page's suite.thunk tool nor a bundle export (desktop bundles keep most thunks module-internal)`,
+                );
 
             return lazy.via === 'suite.thunk' ? viaTool(arg) : viaExport(arg);
         };
@@ -588,7 +639,13 @@
         // develop 9608eddddc (2026-11-30) moved it from suite.lifecycle to suiteLifecycle.lifecycle
         const lifecycle = (g.suiteLifecycle && g.suiteLifecycle.lifecycle) || (g.suite && g.suite.lifecycle);
 
-        return !!(lifecycle && lifecycle.status === 'ready' && g.router && g.router.loaded && !document.querySelector('[data-testid="@suite/loading"]'));
+        return !!(
+            lifecycle &&
+            lifecycle.status === 'ready' &&
+            g.router &&
+            g.router.loaded &&
+            !document.querySelector('[data-testid="@suite/loading"]')
+        );
     };
 
     // ------------------------------------------------------------ rig controls
@@ -625,11 +682,36 @@
     let openWindow = null;
     const H = {
         CFG,
-        sleep, nextFrame, settle, spin, waitFor, round, pct,
+        sleep,
+        nextFrame,
+        settle,
+        spin,
+        waitFor,
+        round,
+        pct,
         RUN: window.__RUN || {},
-        wr, exportsOf, findModules, findThunk, markers, buildInfo, store, connect, state, dispatch, click, goto, routeName, suiteReady, thunk,
-        discover, tool, hasTool, syncTool, tools: discoverySummary,
-        warm, injectCost,
+        wr,
+        exportsOf,
+        findModules,
+        findThunk,
+        markers,
+        buildInfo,
+        store,
+        connect,
+        state,
+        dispatch,
+        click,
+        goto,
+        routeName,
+        suiteReady,
+        thunk,
+        discover,
+        tool,
+        hasTool,
+        syncTool,
+        tools: discoverySummary,
+        warm,
+        injectCost,
         probes: { start: startProbes, stop: stopProbes, stats: windowStats },
         commits: () => (ownHookCounts() ? P.commits.length : commitsIn(-Infinity, Infinity)),
 
@@ -659,7 +741,14 @@
             stopProbes();
             const own = r && typeof r === 'object' ? r : r === null || r === undefined ? {} : { value: r };
 
-            return Object.assign({ ms: round(t1 - t0) }, windowStats(t0, t1), own, inj.calls ? { injectedCalls: inj.calls, injectedMs: inj.ms } : {}, error ? { error } : {}, abort.reason ? { aborted: abort.reason } : {});
+            return Object.assign(
+                { ms: round(t1 - t0) },
+                windowStats(t0, t1),
+                own,
+                inj.calls ? { injectedCalls: inj.calls, injectedMs: inj.ms } : {},
+                error ? { error } : {},
+                abort.reason ? { aborted: abort.reason } : {},
+            );
         },
         /** The runner's watchdog: end the running phase now, and make every rig wait throw. */
         abort(reason) {
@@ -672,7 +761,14 @@
         async drainAborted(ms = 60000) {
             const t0 = performance.now();
             let settled = true;
-            if (abort.inflight) settled = await Promise.race([abort.inflight.then(() => true, () => true), rawSleep(ms).then(() => false)]);
+            if (abort.inflight)
+                settled = await Promise.race([
+                    abort.inflight.then(
+                        () => true,
+                        () => true,
+                    ),
+                    rawSleep(ms).then(() => false),
+                ]);
             stopProbes();
             openWindow = null;
             abort.inflight = null;
@@ -705,7 +801,11 @@
             const t0 = openWindow;
             openWindow = null;
 
-            return Object.assign({ ms: round(t1 - t0) }, windowStats(t0, t1), inj.calls ? { injectedCalls: inj.calls, injectedMs: inj.ms } : {});
+            return Object.assign(
+                { ms: round(t1 - t0) },
+                windowStats(t0, t1),
+                inj.calls ? { injectedCalls: inj.calls, injectedMs: inj.ms } : {},
+            );
         },
         /** Background activity with the probes on, for idle-correcting long windows. */
         async idleWindow(ms) {

@@ -10,7 +10,8 @@ const accountOf = (it, cfg) => it.n % (cfg.accounts || 6);
 
 export default {
     name: 'account-switch',
-    description: 'Open an account from the account menu until its transaction list is on screen, then go back to the dashboard (trusted clicks).',
+    description:
+        'Open an account from the account menu until its transaction list is on screen, then go back to the dashboard (trusted clicks).',
     page: 'page.js',
     cfg: { accounts: 6, txs: 200 },
     k: 10,

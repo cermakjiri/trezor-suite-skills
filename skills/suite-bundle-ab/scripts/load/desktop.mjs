@@ -36,7 +36,8 @@ export const DESKTOP_SWITCHES = [
 /** The environment of a launched app: nothing of this shell's Node or test setup leaks in. */
 export const appEnv = extra => {
     const env = { ...process.env, ...extra };
-    for (const k of ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE', 'PLAYWRIGHT_RUN', 'ELECTRON_ENABLE_LOGGING', 'NODE_ENV']) delete env[k];
+    for (const k of ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE', 'PLAYWRIGHT_RUN', 'ELECTRON_ENABLE_LOGGING', 'NODE_ENV'])
+        delete env[k];
     return env;
 };
 
@@ -57,24 +58,44 @@ export const desktopSideOf = (out, label) => {
         main: path.join(base, `${name}-desktop-main.json`),
         mainDir: path.join(base, `${name}-desktop-main`),
     };
-    if (!fs.existsSync(files.renderer) || !fs.existsSync(path.join(files.build, 'index.html')) || !fs.existsSync(files.main) || !fs.existsSync(path.join(files.mainDir, 'dist', 'app.js'))) {
-        throw new Error(`no kept release desktop app for "${label}" in ${base} (${path.basename(files.renderer)}, ${path.basename(files.build)}/, ${path.basename(files.main)}, ${path.basename(files.mainDir)}/) — run ab.sh --load with --platform desktop or both`);
+    if (
+        !fs.existsSync(files.renderer) ||
+        !fs.existsSync(path.join(files.build, 'index.html')) ||
+        !fs.existsSync(files.main) ||
+        !fs.existsSync(path.join(files.mainDir, 'dist', 'app.js'))
+    ) {
+        throw new Error(
+            `no kept release desktop app for "${label}" in ${base} (${path.basename(files.renderer)}, ${path.basename(files.build)}/, ${path.basename(files.main)}, ${path.basename(files.mainDir)}/) — run ab.sh --load with --platform desktop or both`,
+        );
     }
     const summary = JSON.parse(fs.readFileSync(files.renderer, 'utf8'));
     const main = JSON.parse(fs.readFileSync(files.main, 'utf8'));
-    for (const [what, s] of [['renderer', summary], ['main process', main]]) {
-        if (s.profile !== 'release') throw new Error(`${name}: the ${what} is a ${s.profile || 'preview'} build; the loading part launches the release profile users get`);
+    for (const [what, s] of [
+        ['renderer', summary],
+        ['main process', main],
+    ]) {
+        if (s.profile !== 'release')
+            throw new Error(
+                `${name}: the ${what} is a ${s.profile || 'preview'} build; the loading part launches the release profile users get`,
+            );
     }
-    if (main.revision !== summary.revision) throw new Error(`${name}: renderer ${summary.revision.slice(0, 10)} and main process ${main.revision.slice(0, 10)} are different commits`);
+    if (main.revision !== summary.revision)
+        throw new Error(
+            `${name}: renderer ${summary.revision.slice(0, 10)} and main process ${main.revision.slice(0, 10)} are different commits`,
+        );
     const web = sideOf(out, label);
-    if (web.sha !== summary.revision) throw new Error(`${name}: the web build is ${web.sha.slice(0, 10)}, the desktop app ${summary.revision.slice(0, 10)}`);
+    if (web.sha !== summary.revision)
+        throw new Error(
+            `${name}: the web build is ${web.sha.slice(0, 10)}, the desktop app ${summary.revision.slice(0, 10)}`,
+        );
     const appDir = path.join(loadDir(base), 'apps', name);
     const stampFile = path.join(appDir, '.assembled.json');
     const stamp = JSON.stringify({ renderer: summary.builtAt, main: main.builtAt, sha: summary.revision });
     if (!fs.existsSync(stampFile) || fs.readFileSync(stampFile, 'utf8') !== stamp) {
         fs.rmSync(appDir, { recursive: true, force: true });
         fs.mkdirSync(appDir, { recursive: true });
-        for (const entry of fs.readdirSync(files.mainDir)) execFileSync('cp', ['-cR', path.join(files.mainDir, entry), path.join(appDir, entry)]);
+        for (const entry of fs.readdirSync(files.mainDir))
+            execFileSync('cp', ['-cR', path.join(files.mainDir, entry), path.join(appDir, entry)]);
         execFileSync('cp', ['-cR', files.build, path.join(appDir, 'build')]);
         fs.writeFileSync(stampFile, stamp);
     }
@@ -86,7 +107,8 @@ export const desktopCommitProof = (side, other) => {
     const js = path.join(side.appDir, 'build', 'js');
     const rendererFiles = fs.readdirSync(js).filter(f => f.endsWith('.js'));
     const appJs = fs.readFileSync(path.join(side.appDir, 'dist', 'app.js'), 'utf8');
-    const count = needle => rendererFiles.filter(f => fs.readFileSync(path.join(js, f), 'utf8').includes(needle)).length;
+    const count = needle =>
+        rendererFiles.filter(f => fs.readFileSync(path.join(js, f), 'utf8').includes(needle)).length;
     return {
         own: count(side.sha.slice(0, 10)),
         other: other ? count(other.sha.slice(0, 10)) : 0,
@@ -107,7 +129,9 @@ export const electronBinary = version => {
     const exe = path.join(dir, 'Electron.app', 'Contents', 'MacOS', 'Electron');
     if (fs.existsSync(exe)) return exe;
     const zipName = `electron-v${version}-darwin-${arch}.zip`;
-    const roots = [process.env.electron_config_cache, path.join(os.homedir(), 'Library', 'Caches', 'electron')].filter(r => r && fs.existsSync(r));
+    const roots = [process.env.electron_config_cache, path.join(os.homedir(), 'Library', 'Caches', 'electron')].filter(
+        r => r && fs.existsSync(r),
+    );
     let zip = null;
     for (const root of roots) {
         for (const d of [root, ...fs.readdirSync(root).map(x => path.join(root, x))]) {
@@ -118,13 +142,17 @@ export const electronBinary = version => {
         }
         if (zip) break;
     }
-    if (!zip) throw new Error(`Electron ${version} (${zipName}) is not in Electron's download cache (${roots.join(', ') || '~/Library/Caches/electron'}): run \`node node_modules/electron/install.js\` in a checkout that locks electron@${version} (it downloads into that cache), then retry`);
+    if (!zip)
+        throw new Error(
+            `Electron ${version} (${zipName}) is not in Electron's download cache (${roots.join(', ') || '~/Library/Caches/electron'}): run \`node node_modules/electron/install.js\` in a checkout that locks electron@${version} (it downloads into that cache), then retry`,
+        );
     const tmp = `${dir}.tmp-${process.pid}`;
     fs.rmSync(tmp, { recursive: true, force: true });
     fs.mkdirSync(tmp, { recursive: true });
     // ditto keeps the app bundle's symlinks and signature intact
     execFileSync('ditto', ['-x', '-k', zip, tmp]);
-    if (!fs.existsSync(path.join(tmp, 'Electron.app', 'Contents', 'MacOS', 'Electron'))) throw new Error(`${zip} holds no Electron.app`);
+    if (!fs.existsSync(path.join(tmp, 'Electron.app', 'Contents', 'MacOS', 'Electron')))
+        throw new Error(`${zip} holds no Electron.app`);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.renameSync(tmp, dir);
     return exe;
@@ -140,8 +168,16 @@ export const electronBinary = version => {
  *   held      the port is taken but nothing answers there (trezor-user-env with its Bridge stopped).
  */
 export const bridgeState = async () => {
-    const probe = await fetch(`http://${BRIDGE}/`, { method: 'POST', headers: { Origin: originOf() }, signal: AbortSignal.timeout(3000) })
-        .then(async r => ({ answering: true, status: r.status, version: (await r.json().catch(() => null))?.version || null }))
+    const probe = await fetch(`http://${BRIDGE}/`, {
+        method: 'POST',
+        headers: { Origin: originOf() },
+        signal: AbortSignal.timeout(3000),
+    })
+        .then(async r => ({
+            answering: true,
+            status: r.status,
+            version: (await r.json().catch(() => null))?.version || null,
+        }))
         .catch(e => ({ answering: false, error: e.cause?.code || e.code || e.name }));
     const tenv = await import(path.join(RIG, 'tenv.mjs'));
     const s = await tenv.status().catch(() => ({ ports: {} }));
@@ -154,7 +190,17 @@ export const bridgeState = async () => {
 };
 
 /** What an Electron profile loses before a cold launch: caches, crash and Sentry queues. */
-export const DESKTOP_CACHE_DIRS = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Shared Dictionary', 'sentry', 'Crashpad', 'logs'];
+export const DESKTOP_CACHE_DIRS = [
+    'Cache',
+    'Code Cache',
+    'GPUCache',
+    'DawnGraphiteCache',
+    'DawnWebGPUCache',
+    'Shared Dictionary',
+    'sentry',
+    'Crashpad',
+    'logs',
+];
 export const clearDesktopCaches = dir => {
     for (const d of DESKTOP_CACHE_DIRS) fs.rmSync(path.join(dir, d), { recursive: true, force: true });
 };
@@ -162,7 +208,10 @@ export const clearDesktopCaches = dir => {
 /** Processes a launch left behind (the bluetooth helper is a plain child of main): killed, counted. */
 const killLeftovers = appDir => {
     const r = spawnSync('pgrep', ['-f', appDir], { encoding: 'utf8' });
-    const pids = (r.stdout || '').split('\n').map(Number).filter(p => p && p !== process.pid);
+    const pids = (r.stdout || '')
+        .split('\n')
+        .map(Number)
+        .filter(p => p && p !== process.pid);
     for (const pid of pids) {
         try {
             process.kill(pid, 'SIGKILL');
@@ -186,7 +235,11 @@ export const launchBoot = async ({ side, userDataDir, testids, inject = null, se
     fs.writeFileSync(cfgFile, JSON.stringify({ result, initScript: initScript(testids), settleMs, timeoutMs, inject }));
     const args = ['-r', HOOK, side.appDir, `--user-data-dir=${userDataDir}`, '--expose-store', ...DESKTOP_SWITCHES];
     const spawnEpoch = performance.timeOrigin + performance.now();
-    const child = spawn(exe, args, { cwd: side.appDir, env: appEnv({ BOOT_AB_CONFIG: cfgFile, BOOT_AB_SPAWN: String(spawnEpoch) }), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(exe, args, {
+        cwd: side.appDir,
+        env: appEnv({ BOOT_AB_CONFIG: cfgFile, BOOT_AB_SPAWN: String(spawnEpoch) }),
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
     let output = '';
     const keep = d => {
         output = (output + d).slice(-20000);

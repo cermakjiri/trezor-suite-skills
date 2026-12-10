@@ -20,11 +20,27 @@ const BASE = 'http://suite.localhost/';
 const DESKTOP_GATE = path.join(import.meta.dirname, 'desktop-gate.cjs');
 const VIEWPORT = { width: 1440, height: 900 };
 const TYPES = {
-    '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.mjs': 'application/javascript',
-    '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
-    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon',
-    '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.wasm': 'application/wasm',
-    '.mp4': 'video/mp4', '.webm': 'video/webm', '.md': 'text/markdown', '.txt': 'text/plain', '.map': 'application/json',
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript',
+    '.mjs': 'application/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.ico': 'image/x-icon',
+    '.woff2': 'font/woff2',
+    '.woff': 'font/woff',
+    '.ttf': 'font/ttf',
+    '.wasm': 'application/wasm',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.md': 'text/markdown',
+    '.txt': 'text/plain',
+    '.map': 'application/json',
 };
 // analytics and Sentry never leave the machine; answered 200 so the app logs no errors
 const TELEMETRY = /^https:\/\/(data\.trezor\.io\/suite\/log\/|[\w.-]+\.sentry\.io\/)/;
@@ -40,7 +56,12 @@ const routeCommon = async (context, { device, network, hits }) => {
     await context.route('https://data.trezor.io/suite/definitions/**', route => {
         hits.definitions += 1;
 
-        return route.fulfill({ status: 200, contentType: 'application/json', body: '[]', headers: { 'access-control-allow-origin': '*' } });
+        return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: '[]',
+            headers: { 'access-control-allow-origin': '*' },
+        });
     });
     if (device === 'synthetic') {
         // no bridge, no local backends: fail fast instead of waiting for a socket
@@ -71,7 +92,10 @@ const serveBuild = async (context, buildDir, hits, base = BASE) => {
 
         return route.fulfill({
             status: 200,
-            headers: { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' },
+            headers: {
+                'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
+                'cache-control': 'no-cache',
+            },
             body: fs.readFileSync(file),
         });
     });
@@ -88,23 +112,47 @@ const userAgent = executable => {
     return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromiumMajor}.0.0.0 Safari/537.36`;
 };
 
-const launchWeb = async ({ repo, side, initScript, headed = false, cdpPort = null, device = 'synthetic', network = 'none', userDataDir = null, viewport = VIEWPORT, webBase = null }) => {
+const launchWeb = async ({
+    repo,
+    side,
+    initScript,
+    headed = false,
+    cdpPort = null,
+    device = 'synthetic',
+    network = 'none',
+    userDataDir = null,
+    viewport = VIEWPORT,
+    webBase = null,
+}) => {
     const { chromium } = await playwright(repo);
-    if (!side.web && !side.url) throw new Error(`side ${side.key} has neither a web build nor a url — run build.mjs first`);
+    if (!side.web && !side.url)
+        throw new Error(`side ${side.key} has neither a web build nor a url — run build.mjs first`);
     // run.json `webBase`: another origin for the local build (still served through routes, nothing
     // binds), e.g. "http://localhost:8000/" — the only local origin earn.trezor.io answers CORS for
     const local = webBase ? webBase.replace(/\/*$/, '/') : BASE;
     const base = side.web ? local : side.url;
     // precise memory info: without it performance.memory is bucketed and refreshed rarely (read 45.2 MiB
     // in every iteration of every session while 26 MiB was retained), so every heap probe was dead
-    const args = ['--js-flags=--expose-gc', '--enable-precise-memory-info', '--disable-features=LocalNetworkAccessChecks'];
+    const args = [
+        '--js-flags=--expose-gc',
+        '--enable-precise-memory-info',
+        '--disable-features=LocalNetworkAccessChecks',
+    ];
     if (side.web && network !== 'live') {
-        const keep = [...new Set(['suite.localhost', new URL(local).hostname])].concat(device === 'synthetic' ? [] : ['localhost', '127.0.0.1']);
+        const keep = [...new Set(['suite.localhost', new URL(local).hostname])].concat(
+            device === 'synthetic' ? [] : ['localhost', '127.0.0.1'],
+        );
         args.push(`--host-resolver-rules=MAP * ~NOTFOUND, ${keep.map(h => `EXCLUDE ${h}`).join(', ')}`);
     }
     if (cdpPort) args.push(`--remote-debugging-port=${cdpPort}`);
     const executable = chromium.executablePath();
-    const ctxOpts = { viewport, deviceScaleFactor: 2, locale: 'en-US', colorScheme: 'light', userAgent: userAgent(executable) };
+    const ctxOpts = {
+        viewport,
+        deviceScaleFactor: 2,
+        locale: 'en-US',
+        colorScheme: 'light',
+        userAgent: userAgent(executable),
+    };
     let browser = null;
     let context;
     if (cdpPort) {
@@ -112,7 +160,13 @@ const launchWeb = async ({ repo, side, initScript, headed = false, cdpPort = nul
         const dir = userDataDir || path.join(home(), 'profiles', `web-${side.key}`);
         fs.rmSync(dir, { recursive: true, force: true });
         // the exploration session handles its own signals (open.mjs closes the context, logs why)
-        context = await chromium.launchPersistentContext(dir, Object.assign({ headless: !headed, args, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }, ctxOpts));
+        context = await chromium.launchPersistentContext(
+            dir,
+            Object.assign(
+                { headless: !headed, args, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false },
+                ctxOpts,
+            ),
+        );
     } else {
         browser = await chromium.launch({ headless: !headed, args });
         if (headed) {
@@ -123,7 +177,12 @@ const launchWeb = async ({ repo, side, initScript, headed = false, cdpPort = nul
             context = await browser.newContext(ctxOpts);
             const id = (await s.send('Target.getBrowserContexts')).browserContextIds.find(x => !before.includes(x));
             const opened = context.waitForEvent('page', { timeout: 30000 });
-            await s.send('Target.createTarget', { url: 'about:blank', browserContextId: id, newWindow: true, background: true });
+            await s.send('Target.createTarget', {
+                url: 'about:blank',
+                browserContextId: id,
+                newWindow: true,
+                background: true,
+            });
             await opened;
             await s.detach();
         } else {
@@ -157,14 +216,32 @@ const launchWeb = async ({ repo, side, initScript, headed = false, cdpPort = nul
 /** The side's built suite/desktop-app dir, checked. */
 const desktopApp = side => {
     const appDir = side.desktop;
-    if (!appDir || !fs.existsSync(path.join(appDir, 'dist', 'app.js')) || !fs.existsSync(path.join(appDir, 'build', 'index.html'))) {
-        throw new Error(`side ${side.key}: ${appDir} is not a built suite/desktop-app (dist/app.js + build/index.html) — run build.mjs --targets=desktop`);
+    if (
+        !appDir ||
+        !fs.existsSync(path.join(appDir, 'dist', 'app.js')) ||
+        !fs.existsSync(path.join(appDir, 'build', 'index.html'))
+    ) {
+        throw new Error(
+            `side ${side.key}: ${appDir} is not a built suite/desktop-app (dist/app.js + build/index.html) — run build.mjs --targets=desktop`,
+        );
     }
 
     return appDir;
 };
 
-const launchDesktop = async ({ repo, side, initScript, cdpPort = null, device = 'synthetic', network = 'none', tag = null, electron = null, extraArgs = [], viewport = VIEWPORT, lateInject = false }) => {
+const launchDesktop = async ({
+    repo,
+    side,
+    initScript,
+    cdpPort = null,
+    device = 'synthetic',
+    network = 'none',
+    tag = null,
+    electron = null,
+    extraArgs = [],
+    viewport = VIEWPORT,
+    lateInject = false,
+}) => {
     const { _electron } = await playwright(repo);
     // The real app dir, not a copy or a symlink farm: main validates every IPC sender as
     // relative(__dirname of dist/app.js, page path) === '../build/index.html'. Electron honors
@@ -213,7 +290,9 @@ const launchDesktop = async ({ repo, side, initScript, cdpPort = null, device = 
         });
         if (initScript) {
             await app.context().addInitScript(initScript);
-            await app.evaluate(() => (globalThis.__perfAbRelease ? globalThis.__perfAbRelease() : false)).catch(() => false);
+            await app
+                .evaluate(() => (globalThis.__perfAbRelease ? globalThis.__perfAbRelease() : false))
+                .catch(() => false);
         }
         page = await app.firstWindow({ timeout: 120000 });
         await page.waitForLoadState('domcontentloaded', { timeout: 120000 });
@@ -231,7 +310,9 @@ const launchDesktop = async ({ repo, side, initScript, cdpPort = null, device = 
     }
     const context = app.context();
     await routeCommon(context, { device, network: 'live', hits });
-    const electronVersion = await app.evaluate(({ app: a }) => process.versions.electron + ' / ' + a.getPath('userData')).catch(e => String(e));
+    const electronVersion = await app
+        .evaluate(({ app: a }) => process.versions.electron + ' / ' + a.getPath('userData'))
+        .catch(e => String(e));
     const cdp = await context.newCDPSession(page);
 
     return {

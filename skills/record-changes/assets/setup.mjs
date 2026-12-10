@@ -11,5 +11,13 @@ await onboard(session, { networks: ['btc'] });
 await page.getByTestId('@account-menu/btc/legacy/0').waitFor({ timeout: 120_000 });
 await waitForDiscovery(page);
 
-console.log('setup done:', JSON.stringify(await state(page, s => ({ accounts: s.wallet.accounts.filter(a => a.visible).length, networks: s.wallet.settings.enabledNetworks }))));
+console.log(
+    'setup done:',
+    JSON.stringify(
+        await state(page, s => ({
+            accounts: s.wallet.accounts.filter(a => a.visible).length,
+            networks: s.wallet.settings.enabledNetworks,
+        })),
+    ),
+);
 await browser.close();

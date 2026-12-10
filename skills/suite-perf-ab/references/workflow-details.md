@@ -39,6 +39,7 @@ items already stored); name both. A change whose cost does not depend on any siz
 in one row and move on.
 
 **2. Which values does real use produce, and why those?** Read the code, do not guess:
+
 - every call site of the changed function, and for each what feeds the collection;
 - the constants and limits that bound it: a page size, a batch size, a gap limit, a protocol
   maximum; grep them and quote the value with its file;
@@ -55,6 +56,7 @@ reading together with the diff brief; ask it for call sites with the feeding exp
 bounding constant, by file.
 
 **3. How does the result change across them?** After measuring:
+
 - the effect per case, the usual one included even when it is within noise;
 - **where the change starts to matter**: the size from which the saving exceeds what a user can
   notice on that thread (a frame is 16 ms, a long task 50 ms; behind a device or network round trip
@@ -84,17 +86,17 @@ once per action.
 **The checklist** is the app's task list (`mcp__ccd_turn__update_plan`), in this order and with
 these names:
 
-| Item | Estimate from |
-| --- | --- |
-| `Pin + preflight` | ~1–2 min |
-| `Brief the diff` | the subagent, ~3–6 min |
-| `Build <targets>` | build.mjs's first line (`est 0:40, ≈ 13:11`) |
-| `Scenario + smoke` | ~10 min |
-| `Counts + pilot` | the counts-and-pilot plan's first line |
+| Item                                                  | Estimate from                                                                      |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `Pin + preflight`                                     | ~1–2 min                                                                           |
+| `Brief the diff`                                      | the subagent, ~3–6 min                                                             |
+| `Build <targets>`                                     | build.mjs's first line (`est 0:40, ≈ 13:11`)                                       |
+| `Scenario + smoke`                                    | ~10 min                                                                            |
+| `Counts + pilot`                                      | the counts-and-pilot plan's first line                                             |
 | `<pass> · N sessions · ≈ HH:MM` — one per timing pass | plan-status.json `passes[].finishAt` (a `~` estimate is rough: another workload's) |
-| `Control` | the same, for the control pass(es) |
-| `Aggregate + report` | ~10 min |
-| `Cleanup` | ~1 min |
+| `Control`                                             | the same, for the control pass(es)                                                 |
+| `Aggregate + report`                                  | ~10 min                                                                            |
+| `Cleanup`                                             | ~1 min                                                                             |
 
 Each item carries its estimate and expected finish time; the current one is in progress. Refresh the
 times whenever a plan event arrives.
@@ -114,11 +116,11 @@ one model call (~0.15–0.25M tokens in a fresh session), ~6–10 a run.
 
 ## Choosing the device
 
-| | Synthetic (seeded store, mocked backend) | Emulator (trezor-user-env: real connect + discovery, live backends) |
-| --- | --- | --- |
-| Best when | the change is Suite's own code (reducers, middleware, rendering, persistence) and its cost scales with data a seed can size; the expected effect is small (under ~5 %): only identical data and backend timing let sessions separate | the change is in device communication, connect, discovery or the backend calls, or seeded state cannot reach the code path |
-| Gives | size knobs, fresh data per iteration, exact counts, calls on 1-2 % effects | real data shapes (tokens, several networks), real backend latency, responses in the order they really arrive |
-| Costs | the data is a model: what it assumes (timestamps, response order, latency, data shapes) can decide the result | Docker and a ~5.5 GB image, live network, discovery per session; backend noise in wall times (compare CPU, long tasks, counts); the workload is whatever history the seed's accounts have; first-load effects need one load per session |
+|           | Synthetic (seeded store, mocked backend)                                                                                                                                                                                             | Emulator (trezor-user-env: real connect + discovery, live backends)                                                                                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Best when | the change is Suite's own code (reducers, middleware, rendering, persistence) and its cost scales with data a seed can size; the expected effect is small (under ~5 %): only identical data and backend timing let sessions separate | the change is in device communication, connect, discovery or the backend calls, or seeded state cannot reach the code path                                                                                                              |
+| Gives     | size knobs, fresh data per iteration, exact counts, calls on 1-2 % effects                                                                                                                                                           | real data shapes (tokens, several networks), real backend latency, responses in the order they really arrive                                                                                                                            |
+| Costs     | the data is a model: what it assumes (timestamps, response order, latency, data shapes) can decide the result                                                                                                                        | Docker and a ~5.5 GB image, live network, discovery per session; backend noise in wall times (compare CPU, long tasks, counts); the workload is whatever history the seed's accounts have; first-load effects need one load per session |
 
 Good enough: **synthetic alone** when the scenario models everything the change depends on;
 **synthetic, then one emulator pass** when the result hangs on something synthetic only assumes —
@@ -202,21 +204,21 @@ sandbox).
 
 ## Bundled files
 
-| File | Read it when |
-| --- | --- |
-| `references/rig.md` | Writing run.json / plan.json / a scenario; every script's flags; output and metric names |
-| `references/builds.md` | Why the pair is the target branch vs the branch, the rebase gate, the build recipe and profiles, the commit proof, the bundle comparison, React Compiler coverage, parallel runs and shared clones, build-config changes weighed |
-| `references/workflow-details.md` | This page |
-| `references/desktop.md` | Any desktop target: launch, isolation, IPC, routing, code outside the renderer, what differs from web |
-| `references/emulator.md` | `device: emulator`, the `trezor-emulator` MCP, real data |
-| `references/mcp.md` | Exploring a build with the Playwright / chrome-devtools(-electron) MCPs, traces, heap snapshots |
-| `references/discovery.md` | A Suite that answers `devtoolstooldiscovery`: the tool contract, what `__H` prefers, the per-side check |
-| `references/fnbench.md` | A function-level A/B in Node (`rig/fnbench.mjs`): its config, reading the controls, the traps (shared inputs, memory layout, GC in medians, JIT sharing) |
-| `references/problem-classes.md` | Step 2 (diff → suspects) and checking coverage in the report |
-| `references/house-rules.md` | Step 2 rule scan, and citing the fix in the report |
-| `references/seeding.md` | Store seeding: the `@storage/load` payload, gates, account shape |
-| `references/pitfalls.md` | Any number that looks wrong; before trusting a trace, an INP figure or a leak |
-| `rig/templates/` | Start of every run: run.json, plan.json, scenario.mjs, page.js, narrative.json |
-| `examples/` | Worked scenarios (SKILL.md step 4) |
-| `scripts/analyze-trace.mjs` | Category breakdown of a DevTools trace (MCP traces included) |
-| `assets/` | The older DevTools-MCP-only harness (`harness-core.js` primitives: mount/update/interact/scroll/navigate/cycle/boot) — ideas for scenario shapes; not for timing |
+| File                             | Read it when                                                                                                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `references/rig.md`              | Writing run.json / plan.json / a scenario; every script's flags; output and metric names                                                                                                                                         |
+| `references/builds.md`           | Why the pair is the target branch vs the branch, the rebase gate, the build recipe and profiles, the commit proof, the bundle comparison, React Compiler coverage, parallel runs and shared clones, build-config changes weighed |
+| `references/workflow-details.md` | This page                                                                                                                                                                                                                        |
+| `references/desktop.md`          | Any desktop target: launch, isolation, IPC, routing, code outside the renderer, what differs from web                                                                                                                            |
+| `references/emulator.md`         | `device: emulator`, the `trezor-emulator` MCP, real data                                                                                                                                                                         |
+| `references/mcp.md`              | Exploring a build with the Playwright / chrome-devtools(-electron) MCPs, traces, heap snapshots                                                                                                                                  |
+| `references/discovery.md`        | A Suite that answers `devtoolstooldiscovery`: the tool contract, what `__H` prefers, the per-side check                                                                                                                          |
+| `references/fnbench.md`          | A function-level A/B in Node (`rig/fnbench.mjs`): its config, reading the controls, the traps (shared inputs, memory layout, GC in medians, JIT sharing)                                                                         |
+| `references/problem-classes.md`  | Step 2 (diff → suspects) and checking coverage in the report                                                                                                                                                                     |
+| `references/house-rules.md`      | Step 2 rule scan, and citing the fix in the report                                                                                                                                                                               |
+| `references/seeding.md`          | Store seeding: the `@storage/load` payload, gates, account shape                                                                                                                                                                 |
+| `references/pitfalls.md`         | Any number that looks wrong; before trusting a trace, an INP figure or a leak                                                                                                                                                    |
+| `rig/templates/`                 | Start of every run: run.json, plan.json, scenario.mjs, page.js, narrative.json                                                                                                                                                   |
+| `examples/`                      | Worked scenarios (SKILL.md step 4)                                                                                                                                                                                               |
+| `scripts/analyze-trace.mjs`      | Category breakdown of a DevTools trace (MCP traces included)                                                                                                                                                                     |
+| `assets/`                        | The older DevTools-MCP-only harness (`harness-core.js` primitives: mount/update/interact/scroll/navigate/cycle/boot) — ideas for scenario shapes; not for timing                                                                 |

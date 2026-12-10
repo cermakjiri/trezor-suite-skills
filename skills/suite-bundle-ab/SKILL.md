@@ -86,7 +86,7 @@ the flat total will not trust the rest of the report.
 Webpack's own entrypoint size is misleading here, and `maxEntrypointSize` hints are worse than
 useless — on web the `main` entrypoint is a ~9 KB shim that immediately `import()`s everything.
 
-Define the boot set as *everything the browser must fetch before the app renders*, and note that its
+Define the boot set as _everything the browser must fetch before the app renders_, and note that its
 shape differs per platform. Do not assume; the scripts read it from the compilation:
 
 - **Web** — `suite-app/web-app/src/index.ts` does `import(/* webpackChunkName: "app" */ …)`, so the boot
@@ -180,7 +180,7 @@ another session shares the checkout:
 - **rig** — the suite-perf-ab rig's clone of that commit, `~/.local/share/suite-perf-ab/clones/<sha12>.release`,
   as the rig built it (installed and prepped for that commit; its state file says so). Nothing in it
   changes except the build dir.
-- **fresh** — `~/.local/share/suite-bundle-ab/clones/<sha12>`: an APFS clonefile copy of the *main*
+- **fresh** — `~/.local/share/suite-bundle-ab/clones/<sha12>`: an APFS clonefile copy of the _main_
   checkout (the rig's `clone.py`, ~20 s, no extra space until files change), checked out at the
   commit, cleaned of inherited untracked files, `yarn install --immutable --mode=skip-build`
   (offline first, then the network) and the message-system config regenerated. Kept for later runs.

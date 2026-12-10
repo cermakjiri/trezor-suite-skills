@@ -42,14 +42,14 @@ It doesn't:
 
 ## Requirements
 
-| | |
-| --- | --- |
-| A `trezor-suite` checkout or worktree with `node_modules` matching the revisions' `yarn.lock` | builds run in it |
-| macOS, bash, Node.js, git | `rc.sh`, its helpers in `scripts/e2e/` and the flow scripts. Kept builds are `clonefile()` copies |
-| Xcode command line tools (`swiftc`) | the desktop recorder (`scripts/e2e/frames2mp4.swift`, compiled once per run folder) |
-| Google Chrome | the web app and its recording (CDP port 9222) |
-| Docker Desktop | the trezor-user-env emulator and the regtest and electrs chains |
-| The `gh` CLI, and a browser signed in to GitHub | posting the PR comment and uploading the clips |
+|                                                                                               |                                                                                                   |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| A `trezor-suite` checkout or worktree with `node_modules` matching the revisions' `yarn.lock` | builds run in it                                                                                  |
+| macOS, bash, Node.js, git                                                                     | `rc.sh`, its helpers in `scripts/e2e/` and the flow scripts. Kept builds are `clonefile()` copies |
+| Xcode command line tools (`swiftc`)                                                           | the desktop recorder (`scripts/e2e/frames2mp4.swift`, compiled once per run folder)               |
+| Google Chrome                                                                                 | the web app and its recording (CDP port 9222)                                                     |
+| Docker Desktop                                                                                | the trezor-user-env emulator and the regtest and electrs chains                                   |
+| The `gh` CLI, and a browser signed in to GitHub                                               | posting the PR comment and uploading the clips                                                    |
 
 Run `rc.sh` with the agent's sandbox off: it needs Docker, localhost and Chrome.
 

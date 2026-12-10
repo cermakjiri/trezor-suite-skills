@@ -129,61 +129,146 @@ const CAT = new Map();
 const put = (category, names) => names.forEach(n => CAT.set(n, category));
 
 const GC_NAMES = new Set([
-    'GCEvent', 'MajorGC', 'MinorGC', 'BlinkGC.AtomicPhase', 'BlinkGCMarking',
-    'V8.GCScavenger', 'V8.GCIncrementalMarking', 'V8.GCCompactor', 'V8.GCFinalizeMC',
+    'GCEvent',
+    'MajorGC',
+    'MinorGC',
+    'BlinkGC.AtomicPhase',
+    'BlinkGCMarking',
+    'V8.GCScavenger',
+    'V8.GCIncrementalMarking',
+    'V8.GCCompactor',
+    'V8.GCFinalizeMC',
     'CppGC.IncrementalMark',
 ]);
 
 put('scripting', [
-    'FunctionCall', 'EvaluateScript', 'v8.compile', 'v8.compileModule', 'v8.produceCache',
-    'v8.run', 'v8.callFunction', 'V8.Execute', 'V8.CallFunction', 'RunMicrotasks',
-    'TimerFire', 'TimerInstall', 'TimerRemove', 'EventDispatch', 'XHRReadyStateChange',
-    'FireAnimationFrame', 'FireIdleCallback', 'RequestIdleCallback', 'CancelIdleCallback',
-    'RequestAnimationFrame', 'CancelAnimationFrame', 'CompileScript', 'CacheScript',
-    'CompileCode', 'OptimizeCode', 'ParseScriptOnBackground', 'EventTiming',
-    'WebSocketCreate', 'WebSocketSendHandshakeRequest', 'WebSocketReceiveHandshakeResponse',
-    'v8.parseOnBackground', 'V8.ParseFunction', 'StreamingCompileScript',
+    'FunctionCall',
+    'EvaluateScript',
+    'v8.compile',
+    'v8.compileModule',
+    'v8.produceCache',
+    'v8.run',
+    'v8.callFunction',
+    'V8.Execute',
+    'V8.CallFunction',
+    'RunMicrotasks',
+    'TimerFire',
+    'TimerInstall',
+    'TimerRemove',
+    'EventDispatch',
+    'XHRReadyStateChange',
+    'FireAnimationFrame',
+    'FireIdleCallback',
+    'RequestIdleCallback',
+    'CancelIdleCallback',
+    'RequestAnimationFrame',
+    'CancelAnimationFrame',
+    'CompileScript',
+    'CacheScript',
+    'CompileCode',
+    'OptimizeCode',
+    'ParseScriptOnBackground',
+    'EventTiming',
+    'WebSocketCreate',
+    'WebSocketSendHandshakeRequest',
+    'WebSocketReceiveHandshakeResponse',
+    'v8.parseOnBackground',
+    'V8.ParseFunction',
+    'StreamingCompileScript',
     ...GC_NAMES,
 ]);
 
 put('rendering', [
-    'Layout', 'UpdateLayoutTree', 'RecalculateStyles', 'InvalidateLayout',
-    'ScheduleStyleRecalculation', 'HitTest', 'PrePaint', 'UpdateLayerTree',
-    'ComputeIntersections', 'ParseAuthorStyleSheet', 'Animation', 'BeginMainThreadFrame',
-    'RequestMainThreadFrame', 'LocalFrameView::RunStyleAndLayoutLifecyclePhases',
-    'LocalFrameView::performLayout', 'StyleRecalcInvalidationTracking',
+    'Layout',
+    'UpdateLayoutTree',
+    'RecalculateStyles',
+    'InvalidateLayout',
+    'ScheduleStyleRecalculation',
+    'HitTest',
+    'PrePaint',
+    'UpdateLayerTree',
+    'ComputeIntersections',
+    'ParseAuthorStyleSheet',
+    'Animation',
+    'BeginMainThreadFrame',
+    'RequestMainThreadFrame',
+    'LocalFrameView::RunStyleAndLayoutLifecyclePhases',
+    'LocalFrameView::performLayout',
+    'StyleRecalcInvalidationTracking',
 ]);
 
 put('painting', [
-    'Paint', 'PaintImage', 'PaintSetup', 'Layerize', 'Commit', 'RasterTask',
-    'DecodeImage', 'DecodeLazyPixelRef', 'ImageDecodeTask', 'ImageUploadTask',
-    'Decode Image', 'Draw LazyPixelRef', 'ResizeImage', 'GPUTask', 'CompositeLayers',
-    'UpdateLayer', 'RasterizeAndRecord',
+    'Paint',
+    'PaintImage',
+    'PaintSetup',
+    'Layerize',
+    'Commit',
+    'RasterTask',
+    'DecodeImage',
+    'DecodeLazyPixelRef',
+    'ImageDecodeTask',
+    'ImageUploadTask',
+    'Decode Image',
+    'Draw LazyPixelRef',
+    'ResizeImage',
+    'GPUTask',
+    'CompositeLayers',
+    'UpdateLayer',
+    'RasterizeAndRecord',
 ]);
 
 put('loading', [
-    'ParseHTML', 'ResourceWillSendRequest', 'ResourceSendRequest', 'ResourceReceiveResponse',
-    'ResourceReceivedData', 'ResourceFinish', 'ResourceMarkAsCached', 'XHRLoad',
-    'DecodeBodyData', 'ReceiveData', 'CommitLoad',
+    'ParseHTML',
+    'ResourceWillSendRequest',
+    'ResourceSendRequest',
+    'ResourceReceiveResponse',
+    'ResourceReceivedData',
+    'ResourceFinish',
+    'ResourceMarkAsCached',
+    'XHRLoad',
+    'DecodeBodyData',
+    'ReceiveData',
+    'CommitLoad',
 ]);
 
 put('toplevel', [
-    'RunTask', 'ThreadControllerImpl::RunTask', 'ThreadControllerImpl::DoWork',
-    'TaskQueueManager::ProcessTaskFromWorkQueue', 'MessageLoop::RunTask',
-    'SequenceManager::RunTask', 'ThreadProxy::BeginMainFrame',
+    'RunTask',
+    'ThreadControllerImpl::RunTask',
+    'ThreadControllerImpl::DoWork',
+    'TaskQueueManager::ProcessTaskFromWorkQueue',
+    'MessageLoop::RunTask',
+    'SequenceManager::RunTask',
+    'ThreadProxy::BeginMainFrame',
 ]);
 
 const RENDERING_CORE = new Set(['Layout', 'UpdateLayoutTree', 'RecalculateStyles', 'HitTest', 'PrePaint']);
 const PAINTING_OFFMAIN = new Set([
-    'RasterTask', 'DecodeImage', 'ImageDecodeTask', 'ImageUploadTask', 'DecodeLazyPixelRef',
-    'Decode Image', 'GPUTask', 'RasterizeAndRecord', 'ResizeImage',
+    'RasterTask',
+    'DecodeImage',
+    'ImageDecodeTask',
+    'ImageUploadTask',
+    'DecodeLazyPixelRef',
+    'Decode Image',
+    'GPUTask',
+    'RasterizeAndRecord',
+    'ResizeImage',
 ]);
 
 // Ancestors that mean "we are inside running JavaScript" (forced-layout detection).
 const JS_EXEC = new Set([
-    'FunctionCall', 'EvaluateScript', 'v8.run', 'v8.callFunction', 'V8.Execute',
-    'V8.CallFunction', 'RunMicrotasks', 'TimerFire', 'EventDispatch',
-    'XHRReadyStateChange', 'FireAnimationFrame', 'FireIdleCallback', 'EventTiming',
+    'FunctionCall',
+    'EvaluateScript',
+    'v8.run',
+    'v8.callFunction',
+    'V8.Execute',
+    'V8.CallFunction',
+    'RunMicrotasks',
+    'TimerFire',
+    'EventDispatch',
+    'XHRReadyStateChange',
+    'FireAnimationFrame',
+    'FireIdleCallback',
+    'EventTiming',
 ]);
 
 const TOPLEVEL_NAMES = new Set([...CAT.keys()].filter(k => CAT.get(k) === 'toplevel'));
@@ -337,7 +422,12 @@ const scanEvents = events => {
         const name = event.name;
         const cat = event.cat || '';
 
-        if (name === 'TracingStartedInBrowser' && event.args && event.args.data && Array.isArray(event.args.data.frames)) {
+        if (
+            name === 'TracingStartedInBrowser' &&
+            event.args &&
+            event.args.data &&
+            Array.isArray(event.args.data.frames)
+        ) {
             const main = event.args.data.frames.find(frame => !frame.parent) || event.args.data.frames[0];
             if (main) {
                 mainFrameId = main.frame || null;
@@ -346,8 +436,12 @@ const scanEvents = events => {
         }
 
         // --- navigation milestones -------------------------------------------
-        const frameOk = !mainFrameId || !event.args || !event.args.frame || event.args.frame === mainFrameId
-            || (event.args.data && event.args.data.frame === mainFrameId);
+        const frameOk =
+            !mainFrameId ||
+            !event.args ||
+            !event.args.frame ||
+            event.args.frame === mainFrameId ||
+            (event.args.data && event.args.data.frame === mainFrameId);
 
         if (frameOk) {
             if (NAV_NAMES.has(name) && milestonesUs.navigationStart === null) milestonesUs.navigationStart = event.ts;
@@ -361,7 +455,8 @@ const scanEvents = events => {
 
         // --- invalidation tracking -------------------------------------------
         if (name === 'LayoutInvalidationTracking' || name === 'InvalidateLayout') invalidation.layout.push(event.ts);
-        else if (name === 'ScheduleStyleRecalculation' || name === 'StyleRecalcInvalidationTracking') invalidation.style.push(event.ts);
+        else if (name === 'ScheduleStyleRecalculation' || name === 'StyleRecalcInvalidationTracking')
+            invalidation.style.push(event.ts);
 
         // --- frames ----------------------------------------------------------
         if (name === 'DrawFrame') frames.drawFrame.push(event.ts);
@@ -370,11 +465,16 @@ const scanEvents = events => {
         else if (name === 'BeginFrame') frames.beginFrame.push(event.ts);
 
         // --- user timing (X, async b/e pairs, marks) --------------------------
-        const isMilestoneName = NAV_NAMES.has(name) || DCL_NAMES.has(name) || LOAD_NAMES.has(name)
-            || FCP_NAMES.has(name) || FP_NAMES.has(name);
+        const isMilestoneName =
+            NAV_NAMES.has(name) ||
+            DCL_NAMES.has(name) ||
+            LOAD_NAMES.has(name) ||
+            FCP_NAMES.has(name) ||
+            FP_NAMES.has(name);
         if (has(cat, 'blink.user_timing') && !isMilestoneName) {
             const key = `ut|${name}|${event.id2 ? JSON.stringify(event.id2) : event.id}`;
-            if (ph === 'X' && typeof event.dur === 'number') measures.push({ name, startUs: event.ts, durUs: event.dur });
+            if (ph === 'X' && typeof event.dur === 'number')
+                measures.push({ name, startUs: event.ts, durUs: event.dur });
             else if (ph === 'b' || ph === 'S') openAsync.set(key, event.ts);
             else if (ph === 'e' || ph === 'F') {
                 const start = openAsync.get(key);
@@ -418,8 +518,17 @@ const scanEvents = events => {
     }
 
     return {
-        threadNames, processNames, milestonesUs, measures, marks, frames,
-        animationFrames, invalidation, profiles, mainPid, mainFrameId,
+        threadNames,
+        processNames,
+        milestonesUs,
+        measures,
+        marks,
+        frames,
+        animationFrames,
+        invalidation,
+        profiles,
+        mainPid,
+        mainFrameId,
         traceStartUs: minUs === Infinity ? 0 : minUs,
         traceEndUs: maxUs === -Infinity ? 0 : maxUs,
     };
@@ -520,8 +629,8 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
 
         const clippedDur = clip(start, rawEnd);
         const inWindow = clippedDur > 0 || (start >= winStartUs && start <= winEndUs);
-        const isToplevel = TOPLEVEL_NAMES.has(event.name)
-            || (has(event.cat, 'toplevel') && !has(event.cat, 'toplevel.flow'));
+        const isToplevel =
+            TOPLEVEL_NAMES.has(event.name) || (has(event.cat, 'toplevel') && !has(event.cat, 'toplevel.flow'));
         const depth = stack.length;
 
         if (inWindow) {
@@ -530,9 +639,12 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
             stat.durUs += clippedDur;
 
             if (kind === 'main' && RENDERING_CORE.has(event.name)) {
-                const bucket = event.name === 'Layout' ? acc.layout
-                    : (event.name === 'UpdateLayoutTree' || event.name === 'RecalculateStyles') ? acc.styleRecalc
-                        : null;
+                const bucket =
+                    event.name === 'Layout'
+                        ? acc.layout
+                        : event.name === 'UpdateLayoutTree' || event.name === 'RecalculateStyles'
+                          ? acc.styleRecalc
+                          : null;
                 const beginData = (event.args && (event.args.beginData || event.args.data)) || null;
                 if (bucket) {
                     bucket.count += 1;
@@ -594,7 +706,9 @@ const foldProfiles = (profiles, winStartUs, winEndUs) => {
     for (const profile of profiles.values()) {
         if (!profile.samples.length) continue;
         let cursor = typeof profile.startUs === 'number' ? profile.startUs : 0;
-        const count = profile.deltas.length ? Math.min(profile.samples.length, profile.deltas.length) : profile.samples.length;
+        const count = profile.deltas.length
+            ? Math.min(profile.samples.length, profile.deltas.length)
+            : profile.samples.length;
         for (let i = 0; i < count; i += 1) {
             const delta = profile.deltas.length ? profile.deltas[i] : 0;
             cursor += delta;
@@ -664,8 +778,9 @@ const analyze = (file, opts) => {
 
     if (!threads.some(thread => thread.kind === 'main')) {
         const byBusiest = (a, b) => b.list.length - a.list.length;
-        const pick = threads.filter(t => t.threadName === 'CrRendererMain').sort(byBusiest)[0]
-            || threads.slice().sort(byBusiest)[0];
+        const pick =
+            threads.filter(t => t.threadName === 'CrRendererMain').sort(byBusiest)[0] ||
+            threads.slice().sort(byBusiest)[0];
         if (pick) pick.kind = 'main';
     }
 
@@ -703,10 +818,10 @@ const analyze = (file, opts) => {
     };
 
     const tbtTotalMs = sumOfBlockingTime(acc.mainTasks, fromMs, toMs);
-    const tbtFromFcpMs = milestones.fcpMs === null ? null
-        : sumOfBlockingTime(acc.mainTasks, Math.max(milestones.fcpMs, fromMs), toMs);
-    const tbtFromNavMs = milestones.navigationStartMs === null ? null
-        : sumOfBlockingTime(acc.mainTasks, Math.max(0, fromMs), toMs);
+    const tbtFromFcpMs =
+        milestones.fcpMs === null ? null : sumOfBlockingTime(acc.mainTasks, Math.max(milestones.fcpMs, fromMs), toMs);
+    const tbtFromNavMs =
+        milestones.navigationStartMs === null ? null : sumOfBlockingTime(acc.mainTasks, Math.max(0, fromMs), toMs);
 
     const paintingMainMs = catMs('main', 'painting');
 
@@ -835,7 +950,11 @@ const analyze = (file, opts) => {
         metrics,
         details: {
             threads: threads
-                .map(thread => ({ thread: thread.threadName || thread.key, kind: thread.kind, events: thread.list.length }))
+                .map(thread => ({
+                    thread: thread.threadName || thread.key,
+                    kind: thread.kind,
+                    events: thread.list.length,
+                }))
                 .sort((a, b) => b.events - a.events)
                 .slice(0, 12),
             longTasks: acc.longTasks
@@ -864,16 +983,20 @@ const analyze = (file, opts) => {
 // Reporting
 // ---------------------------------------------------------------------------
 
-const num = value => (value === null || value === undefined ? '-' : (typeof value === 'number' ? value.toFixed(1) : String(value)));
+const num = value =>
+    value === null || value === undefined ? '-' : typeof value === 'number' ? value.toFixed(1) : String(value);
 const int = value => (value === null || value === undefined ? '-' : String(value));
 
 const renderTable = (headers, rows) => {
     const all = [headers, ...rows];
-    const widths = headers.map((_, i) => Math.max(...all.map(row => String(row[i] === undefined ? '' : row[i]).length)));
-    const line = row => row
-        .map((cell, i) => (i === 0 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i])))
-        .join('  ')
-        .trimEnd();
+    const widths = headers.map((_, i) =>
+        Math.max(...all.map(row => String(row[i] === undefined ? '' : row[i]).length)),
+    );
+    const line = row =>
+        row
+            .map((cell, i) => (i === 0 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i])))
+            .join('  ')
+            .trimEnd();
 
     return [line(headers), widths.map(width => '-'.repeat(width)).join('  '), ...rows.map(line)].join('\n');
 };
@@ -885,105 +1008,188 @@ const renderReport = result => {
     out.push('');
     out.push(`=== ${result.label} ===`);
     out.push(`file            ${result.file}`);
-    out.push(`origin          ${result.origin} (t=0); trace spans ${num(result.traceStartMs)} .. ${num(result.traceEndMs)} ms`);
+    out.push(
+        `origin          ${result.origin} (t=0); trace spans ${num(result.traceStartMs)} .. ${num(result.traceEndMs)} ms`,
+    );
     out.push(`window          ${num(m.windowFromMs)} .. ${num(m.windowToMs)} ms  (${num(m.windowDurationMs)} ms)`);
     out.push(`trace events    ${int(m.traceEventCount)}`);
     out.push('');
     out.push('-- main thread self time --------------------------------------------');
-    out.push(renderTable(['bucket', 'self ms', 'note'], [
-        ['scripting', num(m.scriptingSelfMs), `incl. GC ${num(m.gcSelfMs)} ms`],
-        ['rendering', num(m.renderingSelfMs), 'Layout + Style + HitTest + PrePaint'],
-        ['painting (main)', num(m.paintingSelfMainThreadMs), 'Paint / Commit / Layerize'],
-        ['loading', num(m.loadingSelfMs), 'ParseHTML / Resource*'],
-        ['task overhead', num(m.taskOverheadSelfMs), 'RunTask self'],
-        ['other', num(m.otherSelfMs), 'uncategorised (see event names below)'],
-        ['= task total', num(m.mainThreadTaskTotalMs), `${num(m.cpuUtilizationPct)}% of window, idle ${num(m.cpuIdleMs)} ms`],
-    ]));
+    out.push(
+        renderTable(
+            ['bucket', 'self ms', 'note'],
+            [
+                ['scripting', num(m.scriptingSelfMs), `incl. GC ${num(m.gcSelfMs)} ms`],
+                ['rendering', num(m.renderingSelfMs), 'Layout + Style + HitTest + PrePaint'],
+                ['painting (main)', num(m.paintingSelfMainThreadMs), 'Paint / Commit / Layerize'],
+                ['loading', num(m.loadingSelfMs), 'ParseHTML / Resource*'],
+                ['task overhead', num(m.taskOverheadSelfMs), 'RunTask self'],
+                ['other', num(m.otherSelfMs), 'uncategorised (see event names below)'],
+                [
+                    '= task total',
+                    num(m.mainThreadTaskTotalMs),
+                    `${num(m.cpuUtilizationPct)}% of window, idle ${num(m.cpuIdleMs)} ms`,
+                ],
+            ],
+        ),
+    );
     out.push('');
     out.push('-- off main thread --------------------------------------------------');
-    out.push(renderTable(['bucket', 'self ms'], [
-        ['raster / decode', num(m.rasterSelfMs)],
-        ['gpu', num(m.gpuSelfMs)],
-        ['worker scripting', num(m.workerScriptingSelfMs)],
-        ['painting (all threads)', num(m.paintingSelfMs)],
-    ]));
+    out.push(
+        renderTable(
+            ['bucket', 'self ms'],
+            [
+                ['raster / decode', num(m.rasterSelfMs)],
+                ['gpu', num(m.gpuSelfMs)],
+                ['worker scripting', num(m.workerScriptingSelfMs)],
+                ['painting (all threads)', num(m.paintingSelfMs)],
+            ],
+        ),
+    );
     out.push('');
     out.push('-- blocking ---------------------------------------------------------');
-    out.push(renderTable(['metric', 'value'], [
-        ['TBT (whole window)', `${num(m.tbtTotalMs)} ms`],
-        ['TBT (FCP .. end)', m.tbtFromFcpMs === null ? '- (no FCP in trace)' : `${num(m.tbtFromFcpMs)} ms`],
-        ['TBT (nav .. end)', m.tbtFromNavMs === null ? '-' : `${num(m.tbtFromNavMs)} ms`],
-        ['long tasks (> 50 ms)', `${int(m.longTaskCount)}, ${num(m.longTaskTotalMs)} ms total, longest ${num(m.longestTaskMs)} ms`],
-    ]));
+    out.push(
+        renderTable(
+            ['metric', 'value'],
+            [
+                ['TBT (whole window)', `${num(m.tbtTotalMs)} ms`],
+                ['TBT (FCP .. end)', m.tbtFromFcpMs === null ? '- (no FCP in trace)' : `${num(m.tbtFromFcpMs)} ms`],
+                ['TBT (nav .. end)', m.tbtFromNavMs === null ? '-' : `${num(m.tbtFromNavMs)} ms`],
+                [
+                    'long tasks (> 50 ms)',
+                    `${int(m.longTaskCount)}, ${num(m.longTaskTotalMs)} ms total, longest ${num(m.longestTaskMs)} ms`,
+                ],
+            ],
+        ),
+    );
     if (result.details.longTasks.length) {
         out.push('');
-        out.push(renderTable(['#', 'start ms', 'dur ms', 'direct children'], result.details.longTasks.map((task, i) => [
-            String(i + 1),
-            num(task.startMs),
-            num(task.durMs),
-            task.children.length ? task.children.map(child => `${child.name} ${num(child.durMs)}`).join(', ') : '-',
-        ])));
+        out.push(
+            renderTable(
+                ['#', 'start ms', 'dur ms', 'direct children'],
+                result.details.longTasks.map((task, i) => [
+                    String(i + 1),
+                    num(task.startMs),
+                    num(task.durMs),
+                    task.children.length
+                        ? task.children.map(child => `${child.name} ${num(child.durMs)}`).join(', ')
+                        : '-',
+                ]),
+            ),
+        );
     }
     out.push('');
     out.push('-- layout / style ---------------------------------------------------');
-    out.push(renderTable(['metric', 'count', 'total ms'], [
-        ['Layout', int(m.layoutCount), num(m.layoutTotalMs)],
-        ['  forced sync (inside JS)', int(m.forcedLayoutCount), num(m.forcedLayoutTotalMs)],
-        ['  forced with JS stack', int(m.forcedLayoutWithStackCount), '-'],
-        ['UpdateLayoutTree', int(m.updateLayoutTreeCount), num(m.updateLayoutTreeTotalMs)],
-        ['  forced sync (inside JS)', int(m.forcedStyleRecalcCount), num(m.forcedStyleRecalcTotalMs)],
-        ['HitTest', int(m.hitTestCount), num(m.hitTestMs)],
-        ['PrePaint', int(m.prePaintCount), num(m.prePaintMs)],
-        ['Paint', int(m.paintCount), num(m.paintMs)],
-        ['LayoutInvalidationTracking', int(m.layoutInvalidationCount), '-'],
-        ['ScheduleStyleRecalculation', int(m.styleRecalcInvalidationCount), '-'],
-        ['dirtyObjects (sum)', int(m.layoutDirtyObjectsTotal), '-'],
-    ]));
+    out.push(
+        renderTable(
+            ['metric', 'count', 'total ms'],
+            [
+                ['Layout', int(m.layoutCount), num(m.layoutTotalMs)],
+                ['  forced sync (inside JS)', int(m.forcedLayoutCount), num(m.forcedLayoutTotalMs)],
+                ['  forced with JS stack', int(m.forcedLayoutWithStackCount), '-'],
+                ['UpdateLayoutTree', int(m.updateLayoutTreeCount), num(m.updateLayoutTreeTotalMs)],
+                ['  forced sync (inside JS)', int(m.forcedStyleRecalcCount), num(m.forcedStyleRecalcTotalMs)],
+                ['HitTest', int(m.hitTestCount), num(m.hitTestMs)],
+                ['PrePaint', int(m.prePaintCount), num(m.prePaintMs)],
+                ['Paint', int(m.paintCount), num(m.paintMs)],
+                ['LayoutInvalidationTracking', int(m.layoutInvalidationCount), '-'],
+                ['ScheduleStyleRecalculation', int(m.styleRecalcInvalidationCount), '-'],
+                ['dirtyObjects (sum)', int(m.layoutDirtyObjectsTotal), '-'],
+            ],
+        ),
+    );
     out.push('');
     out.push('-- milestones -------------------------------------------------------');
-    out.push(renderTable(['milestone', 'ms'], [
-        ['navigationStart', num(m.navigationStartMs)],
-        ['firstPaint', num(m.firstPaintMs)],
-        ['FCP', num(m.fcpMs)],
-        ['LCP', num(m.lcpMs)],
-        ['DOMContentLoaded', num(m.dclMs)],
-        ['load', num(m.loadMs)],
-    ]));
+    out.push(
+        renderTable(
+            ['milestone', 'ms'],
+            [
+                ['navigationStart', num(m.navigationStartMs)],
+                ['firstPaint', num(m.firstPaintMs)],
+                ['FCP', num(m.fcpMs)],
+                ['LCP', num(m.lcpMs)],
+                ['DOMContentLoaded', num(m.dclMs)],
+                ['load', num(m.loadMs)],
+            ],
+        ),
+    );
     out.push('');
     out.push('-- frames -----------------------------------------------------------');
-    out.push(renderTable(['metric', 'value'], [
-        ['animation frames', int(m.animationFrameCount)],
-        ['long animation frames (> 50 ms)', `${int(m.longAnimationFrameCount)} (${num(m.longAnimationFrameTotalMs)} ms)`],
-        ['dropped frames', int(m.droppedFrameCount)],
-        ['partial dropped frames', int(m.partialDroppedFrameCount)],
-        ['drawn frames', int(m.drawFrameCount)],
-    ]));
+    out.push(
+        renderTable(
+            ['metric', 'value'],
+            [
+                ['animation frames', int(m.animationFrameCount)],
+                [
+                    'long animation frames (> 50 ms)',
+                    `${int(m.longAnimationFrameCount)} (${num(m.longAnimationFrameTotalMs)} ms)`,
+                ],
+                ['dropped frames', int(m.droppedFrameCount)],
+                ['partial dropped frames', int(m.partialDroppedFrameCount)],
+                ['drawn frames', int(m.drawFrameCount)],
+            ],
+        ),
+    );
     if (result.details.userTiming.length) {
         out.push('');
         out.push('-- blink.user_timing measures ---------------------------------------');
-        out.push(renderTable(['name', 'count', 'total ms', 'max ms'], result.details.userTiming
-            .map(group => [group.name, int(group.count), num(group.totalMs), num(group.maxMs)])));
-        out.push(`react/suite-matching: ${int(m.reactMeasureCount)} measures, ${num(m.reactMeasureTotalMs)} ms total, max ${num(m.reactMeasureMaxMs)} ms`);
+        out.push(
+            renderTable(
+                ['name', 'count', 'total ms', 'max ms'],
+                result.details.userTiming.map(group => [
+                    group.name,
+                    int(group.count),
+                    num(group.totalMs),
+                    num(group.maxMs),
+                ]),
+            ),
+        );
+        out.push(
+            `react/suite-matching: ${int(m.reactMeasureCount)} measures, ${num(m.reactMeasureTotalMs)} ms total, max ${num(m.reactMeasureMaxMs)} ms`,
+        );
     }
     if (result.details.marks.length) {
         out.push('');
-        out.push(renderTable(['mark', 'count'], result.details.marks.map(mark => [mark.name, int(mark.count)])));
+        out.push(
+            renderTable(
+                ['mark', 'count'],
+                result.details.marks.map(mark => [mark.name, int(mark.count)]),
+            ),
+        );
     }
     if (result.details.topJsFunctions.length) {
         out.push('');
         out.push('-- cpu profile (sampled JS self time) -------------------------------');
         out.push(`${int(m.jsSampleCount)} samples in window, ${num(m.jsSampledSelfMs)} ms attributed to JS frames`);
-        out.push(renderTable(['function', 'self ms', 'source'], result.details.topJsFunctions
-            .map(fn => [fn.fn, num(fn.selfMs), fn.url || '-'])));
+        out.push(
+            renderTable(
+                ['function', 'self ms', 'source'],
+                result.details.topJsFunctions.map(fn => [fn.fn, num(fn.selfMs), fn.url || '-']),
+            ),
+        );
     }
     out.push('');
     out.push('-- top self time by event name (main thread) ------------------------');
-    out.push(renderTable(['event', 'category', 'count', 'self ms', 'total ms'], result.details.topEventNames
-        .map(entry => [entry.name, entry.category, int(entry.count), num(entry.selfMs), num(entry.totalMs)])));
+    out.push(
+        renderTable(
+            ['event', 'category', 'count', 'self ms', 'total ms'],
+            result.details.topEventNames.map(entry => [
+                entry.name,
+                entry.category,
+                int(entry.count),
+                num(entry.selfMs),
+                num(entry.totalMs),
+            ]),
+        ),
+    );
     out.push('');
     out.push('-- threads ----------------------------------------------------------');
-    out.push(renderTable(['thread', 'kind', 'events'], result.details.threads
-        .map(thread => [thread.thread, thread.kind, int(thread.events)])));
+    out.push(
+        renderTable(
+            ['thread', 'kind', 'events'],
+            result.details.threads.map(thread => [thread.thread, thread.kind, int(thread.events)]),
+        ),
+    );
     out.push('');
 
     return out.join('\n');
@@ -1014,10 +1220,13 @@ const collect = results => {
     }
     const samples = new Map();
     for (const key of keys) {
-        samples.set(key, results
-            .map(result => result.metrics[key])
-            .filter(value => typeof value === 'number' && Number.isFinite(value))
-            .sort((a, b) => a - b));
+        samples.set(
+            key,
+            results
+                .map(result => result.metrics[key])
+                .filter(value => typeof value === 'number' && Number.isFinite(value))
+                .sort((a, b) => a - b),
+        );
     }
 
     return { keys, samples };
@@ -1057,13 +1266,14 @@ const renderCompare = (groupA, groupB, p) => {
         const bv = b.samples.get(key) || [];
         const ap = percentile(av, p);
         const bp = percentile(bv, p);
-        const delta = ap === null || bp === null ? null
-            : (ap === 0 ? (bp === 0 ? 0 : null) : ((bp - ap) / ap) * 100);
+        const delta = ap === null || bp === null ? null : ap === 0 ? (bp === 0 ? 0 : null) : ((bp - ap) / ap) * 100;
 
         return [
             key,
-            num(percentile(av, 50)), num(ap),
-            num(percentile(bv, 50)), num(bp),
+            num(percentile(av, 50)),
+            num(ap),
+            num(percentile(bv, 50)),
+            num(bp),
             delta === null ? '-' : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%`,
         ];
     });
@@ -1131,7 +1341,9 @@ const expand = pattern => {
     const base = abs.slice(0, abs.search(/[*?]/)).replace(/[^/]*$/, '') || '/';
     const re = globToRe(abs);
 
-    return walkDir(base, []).filter(file => re.test(file)).sort();
+    return walkDir(base, [])
+        .filter(file => re.test(file))
+        .sort();
 };
 
 // ---------------------------------------------------------------------------
@@ -1155,8 +1367,17 @@ const USAGE = `analyze-trace.mjs - hard numbers out of raw Chrome DevTools trace
 
 const parseArgs = argv => {
     const opts = {
-        files: [], json: false, from: null, to: null, label: null, top: 10, names: 12,
-        aggregate: false, compare: null, p: 75, help: false,
+        files: [],
+        json: false,
+        from: null,
+        to: null,
+        label: null,
+        top: 10,
+        names: 12,
+        aggregate: false,
+        compare: null,
+        p: 75,
+        help: false,
     };
     const rest = [];
     for (const arg of argv) {
@@ -1173,7 +1394,13 @@ const parseArgs = argv => {
         else if (arg.startsWith('--')) throw new Error(`unknown flag ${arg}`);
         else rest.push(arg);
     }
-    for (const [flag, value] of [['--from', opts.from], ['--to', opts.to], ['--p', opts.p], ['--top', opts.top], ['--names', opts.names]]) {
+    for (const [flag, value] of [
+        ['--from', opts.from],
+        ['--to', opts.to],
+        ['--p', opts.p],
+        ['--top', opts.top],
+        ['--names', opts.names],
+    ]) {
         if (value !== null && !Number.isFinite(value)) throw new Error(`${flag} needs a number`);
     }
     if (opts.compare) {
@@ -1225,11 +1452,17 @@ const main = () => {
                 return {
                     pattern: group.pattern,
                     files: group.results.map(result => result.file),
-                    p50: Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key), 50)])),
-                    [`p${opts.p}`]: Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key), opts.p)])),
+                    p50: Object.fromEntries(
+                        collected.keys.map(key => [key, percentile(collected.samples.get(key), 50)]),
+                    ),
+                    [`p${opts.p}`]: Object.fromEntries(
+                        collected.keys.map(key => [key, percentile(collected.samples.get(key), opts.p)]),
+                    ),
                 };
             };
-            process.stdout.write(`${JSON.stringify({ mode: 'compare', p: opts.p, a: toJson(groups[0]), b: toJson(groups[1]) }, null, 2)}\n`);
+            process.stdout.write(
+                `${JSON.stringify({ mode: 'compare', p: opts.p, a: toJson(groups[0]), b: toJson(groups[1]) }, null, 2)}\n`,
+            );
         } else {
             process.stdout.write(renderCompare(groups[0], groups[1], opts.p));
         }
@@ -1244,25 +1477,36 @@ const main = () => {
     if (opts.aggregate) {
         if (opts.json) {
             const collected = collect(results);
-            const pick = p => Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key), p)]));
-            process.stdout.write(`${JSON.stringify({
-                mode: 'aggregate',
-                p: opts.p,
-                files: results.map(result => result.file),
-                n: Object.fromEntries(collected.keys.map(key => [key, collected.samples.get(key).length])),
-                p50: pick(50),
-                [`p${opts.p}`]: pick(opts.p),
-                min: Object.fromEntries(collected.keys.map(key => {
-                    const values = collected.samples.get(key);
+            const pick = p =>
+                Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key), p)]));
+            process.stdout.write(
+                `${JSON.stringify(
+                    {
+                        mode: 'aggregate',
+                        p: opts.p,
+                        files: results.map(result => result.file),
+                        n: Object.fromEntries(collected.keys.map(key => [key, collected.samples.get(key).length])),
+                        p50: pick(50),
+                        [`p${opts.p}`]: pick(opts.p),
+                        min: Object.fromEntries(
+                            collected.keys.map(key => {
+                                const values = collected.samples.get(key);
 
-                    return [key, values.length ? values[0] : null];
-                })),
-                max: Object.fromEntries(collected.keys.map(key => {
-                    const values = collected.samples.get(key);
+                                return [key, values.length ? values[0] : null];
+                            }),
+                        ),
+                        max: Object.fromEntries(
+                            collected.keys.map(key => {
+                                const values = collected.samples.get(key);
 
-                    return [key, values.length ? values[values.length - 1] : null];
-                })),
-            }, null, 2)}\n`);
+                                return [key, values.length ? values[values.length - 1] : null];
+                            }),
+                        ),
+                    },
+                    null,
+                    2,
+                )}\n`,
+            );
         } else {
             process.stdout.write(renderAggregate(results, opts.p));
         }

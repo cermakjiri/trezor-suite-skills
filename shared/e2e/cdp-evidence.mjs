@@ -198,7 +198,7 @@ const record = async () => {
         try {
             await cdp.send('Page.stopScreenRecording');
             const out = fs.openSync(file('clip.mp4'), 'w');
-            for (let eof = false; !eof; ) {
+            for (let eof = false; !eof;) {
                 const chunk = await cdp.send('IO.read', { handle: stream });
                 eof = chunk.eof;
                 if (chunk.data) fs.writeSync(out, Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'binary'));

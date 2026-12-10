@@ -31,14 +31,19 @@ const consumerFor = url => {
     if (!m) return null;
     if (!(m[1] in consumers)) {
         const mapFile = path.join(buildDir, m[1] + '.map');
-        consumers[m[1]] = fs.existsSync(mapFile) ? new SourceMapConsumer(JSON.parse(fs.readFileSync(mapFile, 'utf8'))) : null;
+        consumers[m[1]] = fs.existsSync(mapFile)
+            ? new SourceMapConsumer(JSON.parse(fs.readFileSync(mapFile, 'utf8')))
+            : null;
     }
 
     return consumers[m[1]];
 };
 // collapse a source path to package + path inside it
 const norm = src => {
-    let s = src.replace(/^webpack:\/\/[^/]*\//, '').replace(/^\.\//, '').replace(/^(\.\.\/)+/, '');
+    let s = src
+        .replace(/^webpack:\/\/[^/]*\//, '')
+        .replace(/^\.\//, '')
+        .replace(/^(\.\.\/)+/, '');
     const nm = s.lastIndexOf('node_modules/');
     if (nm >= 0) s = 'npm:' + s.slice(nm + 13);
 
@@ -46,7 +51,14 @@ const norm = src => {
 };
 const label = node => {
     const cf = node.callFrame;
-    if (!cf.url) return { file: cf.functionName && cf.functionName.startsWith('(') ? cf.functionName : `(${cf.functionName || 'native'})`, fn: cf.functionName || '' };
+    if (!cf.url)
+        return {
+            file:
+                cf.functionName && cf.functionName.startsWith('(')
+                    ? cf.functionName
+                    : `(${cf.functionName || 'native'})`,
+            fn: cf.functionName || '',
+        };
     const c = consumerFor(cf.url);
     if (!c) return { file: cf.url.replace(/^[a-z]+:\/\/[^/]*\//, ''), fn: cf.functionName };
     const pos = c.originalPositionFor({ line: cf.lineNumber + 1, column: cf.columnNumber });
@@ -81,15 +93,28 @@ for (let i = 0; i < prof.samples.length; i++) {
         incl[f] = (incl[f] || 0) + dt;
     }
 }
-const top = (o, n) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => [k, +v.toFixed(1)]);
+const top = (o, n) =>
+    Object.entries(o)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, n)
+        .map(([k, v]) => [k, +v.toFixed(1)]);
 const out = {
-    profile: path.basename(profFile), build: buildDir, totalMs: +total.toFixed(1), busyMs: +(total - (special['(idle)'] || 0)).toFixed(1),
+    profile: path.basename(profFile),
+    build: buildDir,
+    totalMs: +total.toFixed(1),
+    busyMs: +(total - (special['(idle)'] || 0)).toFixed(1),
     special: Object.fromEntries(Object.entries(special).map(([k, v]) => [k, +v.toFixed(1)])),
-    selfByFile: top(self, TOP), selfByFunction: top(selfFn, TOP), inclusiveByFile: top(incl, TOP),
+    selfByFile: top(self, TOP),
+    selfByFunction: top(selfFn, TOP),
+    inclusiveByFile: top(incl, TOP),
 };
 if (args.json) fs.writeFileSync(args.json, JSON.stringify(out, null, 1));
 console.log(`${out.profile}: total ${out.totalMs} ms, busy (non-idle) ${out.busyMs} ms`, JSON.stringify(out.special));
-for (const [title, list] of [['self by file', out.selfByFile], ['self by function', out.selfByFunction], ['inclusive by file', out.inclusiveByFile]]) {
+for (const [title, list] of [
+    ['self by file', out.selfByFile],
+    ['self by function', out.selfByFunction],
+    ['inclusive by file', out.inclusiveByFile],
+]) {
     console.log(`\n${title}:`);
     for (const [k, v] of list) console.log(String(v).padStart(9), k);
 }

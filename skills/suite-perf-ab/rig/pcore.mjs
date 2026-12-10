@@ -80,9 +80,23 @@ const idleOf = pIndices => {
  * plus the watched thread's own P time (its share is not someone else's load), over the wall time.
  * The 10 ms ticks bound the error at 10 ms per core over the window: ±0.4 cores over 100 ms with 4.
  */
-const freeOf = (a, b) => (a && b && a.idleP !== undefined && b.idleP !== undefined && b.at > a.at ? (b.idleP - a.idleP + (b.p - a.p)) / (b.at - a.at) : null);
+const freeOf = (a, b) =>
+    a && b && a.idleP !== undefined && b.idleP !== undefined && b.at > a.at
+        ? (b.idleP - a.idleP + (b.p - a.p)) / (b.at - a.at)
+        : null;
 const priOf = s => (s && typeof s.pri === 'number' && s.pri >= 0 ? s.pri : null);
-const newTally = () => ({ e: 0, fe: 0, f: 0, min: Infinity, n: 0, counted: 0, contention: 0, cfe: 0, contentionFree: 0, demotion: 0 });
+const newTally = () => ({
+    e: 0,
+    fe: 0,
+    f: 0,
+    min: Infinity,
+    n: 0,
+    counted: 0,
+    contention: 0,
+    cfe: 0,
+    contentionFree: 0,
+    demotion: 0,
+});
 // judged sample intervals with E time: { e, interval, window, contended, demoted }
 const tally = (sum, list) => {
     for (const x of list) {
@@ -145,7 +159,9 @@ export class Judge {
             const window = freeOf(this.recent.findLast(r => b.at - r.at >= FREE_WINDOW_MS) || this.recent[0], b);
             const pris = [priOf(a), pri].filter(v => v !== null);
             x = {
-                e, interval: freeOf(a, b), window,
+                e,
+                interval: freeOf(a, b),
+                window,
                 contended: window !== null && window < FREE_MIN,
                 demoted: this.basePri !== null && pris.length > 0 && Math.min(...pris) < this.basePri,
             };
@@ -190,7 +206,9 @@ export class Judge {
     get freeP() {
         const t = this.current();
 
-        return t.e >= 1 && t.fe > 0 ? { mean: t.f / t.fe, min: Number.isFinite(t.min) ? t.min : null, samples: t.n } : null;
+        return t.e >= 1 && t.fe > 0
+            ? { mean: t.f / t.fe, min: Number.isFinite(t.min) ? t.min : null, samples: t.n }
+            : null;
     }
     /** Judged E ms that count against the limit: under contention (per sample, or the whole iteration) or demoted. */
     get countedMs() {
@@ -208,7 +226,9 @@ export class Judge {
         return {
             contentionMs: whole ? Math.max(t.contention, t.e - t.demotion) : t.contention,
             contentionFree: whole ? mean : t.cfe > 0 ? t.contentionFree / t.cfe : null,
-            demotionMs: t.demotion, basePri: this.basePri, minPri: this.minPri,
+            demotionMs: t.demotion,
+            basePri: this.basePri,
+            minPri: this.minPri,
         };
     }
     /** Efficiency-core ms judged: in work segments (an open one included), or all when throttled. */
@@ -227,7 +247,8 @@ let built = null;
 /** The helper binary: compiled on first use into $PERF_AB_HOME/bin/pcore-<source hash>, then cached. */
 export const helper = () => {
     if (built) return built;
-    if (!supported()) throw new Error(`${process.platform}/${process.arch}: core types are told apart on macOS arm64 only`);
+    if (!supported())
+        throw new Error(`${process.platform}/${process.arch}: core types are told apart on macOS arm64 only`);
     const src = fs.readFileSync(SOURCE);
     const bin = path.join(home(), 'bin', `pcore-${crypto.createHash('sha256').update(src).digest('hex').slice(0, 12)}`);
     if (!fs.existsSync(bin)) {
@@ -238,7 +259,13 @@ export const helper = () => {
             fs.renameSync(tmp, bin);
         } catch (e) {
             fs.rmSync(tmp, { force: true });
-            throw new Error(`cannot build ${SOURCE} with clang: ${String((e.stderr && e.stderr.toString()) || e.message).trim().split('\n')[0]}`);
+            throw new Error(
+                `cannot build ${SOURCE} with clang: ${
+                    String((e.stderr && e.stderr.toString()) || e.message)
+                        .trim()
+                        .split('\n')[0]
+                }`,
+            );
         }
     }
     built = bin;
@@ -263,7 +290,8 @@ export const machine = async () => {
     const id = `${os.cpus()[0].model} x${os.cpus().length} ${os.platform()} ${os.release()}`;
     const cached = tryJson(machineFile());
     const same = cached && cached.id === id;
-    if (same && cached.pIndices && (cached.verified !== false || Date.now() - Date.parse(cached.at) < RECHECK_MS)) return cached;
+    if (same && cached.pIndices && (cached.verified !== false || Date.now() - Date.parse(cached.at) < RECHECK_MS))
+        return cached;
     const c = call('cores');
     if (c.nperflevels < 2) throw new Error(`one perf level on ${id}: no efficiency cores to stay off`);
     const nP = c.levels[0].logical;
@@ -281,7 +309,14 @@ export const machine = async () => {
         const sum = idx => Math.round(idx.reduce((s, i) => s + lift[i], 0));
         for (const [order, p] of Object.entries(orders)) {
             const rest = range(0, nP + nE).filter(i => !p.includes(i));
-            check = { order, spinPms: Math.round(spin.p), spinEms: Math.round(spin.e), spinGHz: spin.pGHz, liftPms: sum(p), liftEms: sum(rest) };
+            check = {
+                order,
+                spinPms: Math.round(spin.p),
+                spinEms: Math.round(spin.e),
+                spinGHz: spin.pGHz,
+                liftPms: sum(p),
+                liftEms: sum(rest),
+            };
             if (sum(p) >= 0.5 * spin.p && sum(p) > 2 * Math.max(0, sum(rest))) {
                 found = order;
                 break;
@@ -290,17 +325,29 @@ export const machine = async () => {
     }
     const order = found || 'efficiency-first';
     const m = Object.assign({}, same ? cached : {}, {
-        id, levels: c.levels, threadCounts: c.threadCounts, threadCountsError: c.threadCountsError || null, order, verified: !!found, pIndices: orders[order],
-        check, spinGHz: check && check.spinGHz, ready: (same && cached.ready) || {}, pri: (same && cached.pri) || {}, at: new Date().toISOString(),
+        id,
+        levels: c.levels,
+        threadCounts: c.threadCounts,
+        threadCountsError: c.threadCountsError || null,
+        order,
+        verified: !!found,
+        pIndices: orders[order],
+        check,
+        spinGHz: check && check.spinGHz,
+        ready: (same && cached.ready) || {},
+        pri: (same && cached.pri) || {},
+        at: new Date().toISOString(),
     });
     writeJsonSafe(machineFile(), m);
 
     return m;
 };
 /** The reference P clock for a CPU rate: the median of its recent passing ready checks. */
-const refGHz = (m, rate) => (m.ready && m.ready[rate] && m.ready[rate].length >= REF_MIN ? median(m.ready[rate]) : null);
+const refGHz = (m, rate) =>
+    m.ready && m.ready[rate] && m.ready[rate].length >= REF_MIN ? median(m.ready[rate]) : null;
 /** The renderer's normal base priority for a target (web | desktop): the median of its passing ready checks. */
-const priFloor = (m, target) => (m.pri && m.pri[target] && m.pri[target].length >= REF_MIN ? median(m.pri[target]) : null);
+const priFloor = (m, target) =>
+    m.pri && m.pri[target] && m.pri[target].length >= REF_MIN ? median(m.pri[target]) : null;
 // read again before writing: other sessions keep adding to machine.json
 const learn = (m, key, sub, value) => {
     const now = tryJson(machineFile()) || m;
@@ -358,7 +405,17 @@ class CoreSampler {
  */
 class Watch {
     constructor({ pid, tid, scope, pIndices = null, intervalMs = 20 }) {
-        const argv = ['watch', '--pid', String(pid), '--tid', String(tid), '--interval-ms', String(intervalMs), '--scope', scope];
+        const argv = [
+            'watch',
+            '--pid',
+            String(pid),
+            '--tid',
+            String(tid),
+            '--interval-ms',
+            String(intervalMs),
+            '--scope',
+            scope,
+        ];
         this.child = fs.existsSync(TASKPOLICY)
             ? spawn(TASKPOLICY, ['-c', 'utility', helper(), ...argv], { stdio: ['pipe', 'pipe', 'ignore'] })
             : spawn(helper(), argv, { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -460,9 +517,28 @@ export class Pcore {
     constructor(o) {
         this.o = o;
         this.meta = {
-            enabled: false, reason: null, mode: o.mode, role: o.role, target: o.target, scope: null, watchdog: false, renderer: null,
-            thresholds: { need: o.need, maxWaitS: Math.round(o.maxWaitMs / 1000), maxEcoreMs: o.maxEcoreMs, maxEcorePct: o.maxEcorePct, retries: o.retries },
-            gateWaitMs: 0, readyAttempts: 0, timeouts: 0, priFloor: null, normalPri: null, discards: [], kept: [],
+            enabled: false,
+            reason: null,
+            mode: o.mode,
+            role: o.role,
+            target: o.target,
+            scope: null,
+            watchdog: false,
+            renderer: null,
+            thresholds: {
+                need: o.need,
+                maxWaitS: Math.round(o.maxWaitMs / 1000),
+                maxEcoreMs: o.maxEcoreMs,
+                maxEcorePct: o.maxEcorePct,
+                retries: o.retries,
+            },
+            gateWaitMs: 0,
+            readyAttempts: 0,
+            timeouts: 0,
+            priFloor: null,
+            normalPri: null,
+            discards: [],
+            kept: [],
         };
     }
     get on() {
@@ -485,21 +561,37 @@ export class Pcore {
             return off(e.message);
         }
         // a configuration this machine cannot meet is an error, not a reason to run ungated
-        if (this.machine.pIndices && this.o.need > this.machine.pIndices.length) throw new Error(`--pcore-free=${this.o.need}, but this machine has ${this.machine.pIndices.length} performance cores`);
+        if (this.machine.pIndices && this.o.need > this.machine.pIndices.length)
+            throw new Error(
+                `--pcore-free=${this.o.need}, but this machine has ${this.machine.pIndices.length} performance cores`,
+            );
         this.meta.scope = this.machine.threadCounts ? 'thread' : 'process';
         // process scope: GC, IO and compositor threads run on efficiency cores routinely, so a move of
         // the main thread cannot be told apart — the ready check stays, the watchdog does not
         this.meta.watchdog = this.meta.scope === 'thread';
-        if (!this.machine.threadCounts) this.o.log(`pcore: per-thread counters unavailable (${this.machine.threadCountsError || 'refused'}) — ready check on the renderer process; moves to efficiency cores during an iteration cannot be detected (no watchdog)`);
+        if (!this.machine.threadCounts)
+            this.o.log(
+                `pcore: per-thread counters unavailable (${this.machine.threadCountsError || 'refused'}) — ready check on the renderer process; moves to efficiency cores during an iteration cannot be detected (no watchdog)`,
+            );
         if (this.machine.pIndices) {
             this.sampler = new CoreSampler(this.machine.pIndices);
-            if (this.machine.verified === false) this.o.log(`pcore: the core-map check did not come out clear (${JSON.stringify(this.machine.check)}; a busy machine?) — assuming performance cores are os.cpus() ${this.machine.pIndices.join(',')} (efficiency-first), checked again later`);
+            if (this.machine.verified === false)
+                this.o.log(
+                    `pcore: the core-map check did not come out clear (${JSON.stringify(this.machine.check)}; a busy machine?) — assuming performance cores are os.cpus() ${this.machine.pIndices.join(',')} (efficiency-first), checked again later`,
+                );
         } else {
-            this.o.log('pcore: no core map — machine gate off, and contention cannot be judged: only demotions discard');
+            this.o.log(
+                'pcore: no core map — machine gate off, and contention cannot be judged: only demotions discard',
+            );
         }
         // anything below the renderer's normal priority for this target is a demotion, from the start
         this.meta.priFloor = priFloor(this.machine, this.o.target) ?? PRI_FLOOR;
-        this.meta.machine = { order: this.machine.order, verified: this.machine.verified !== false, pIndices: this.machine.pIndices, spinGHz: this.machine.spinGHz };
+        this.meta.machine = {
+            order: this.machine.order,
+            verified: this.machine.verified !== false,
+            pIndices: this.machine.pIndices,
+            spinGHz: this.machine.spinGHz,
+        };
         this.meta.enabled = true;
 
         return true;
@@ -525,11 +617,19 @@ export class Pcore {
             // a spare renderer or another window: the one that runs our spin is the page's
             await ev(n => window.__H.busy(n), READY_SPIN * 3);
             const after = call('find', '--root', String(this.o.root));
-            const grew = after.map(a => ({ a, d: cpu(a) - cpu(before.find(b => b.pid === a.pid && b.tid === a.tid) || {}) })).sort((x, y) => y.d - x.d);
-            if (!grew.length || grew[0].d < 5) throw new Error('no renderer main thread under this session ran the test spin');
+            const grew = after
+                .map(a => ({ a, d: cpu(a) - cpu(before.find(b => b.pid === a.pid && b.tid === a.tid) || {}) }))
+                .sort((x, y) => y.d - x.d);
+            if (!grew.length || grew[0].d < 5)
+                throw new Error('no renderer main thread under this session ran the test spin');
             chosen = grew[0].a;
         }
-        this.watch = new Watch({ pid: chosen.pid, tid: chosen.tid, scope: this.meta.scope, pIndices: this.machine.pIndices });
+        this.watch = new Watch({
+            pid: chosen.pid,
+            tid: chosen.tid,
+            scope: this.meta.scope,
+            pIndices: this.machine.pIndices,
+        });
         await this.watch.read();
         this.meta.renderer = { pid: chosen.pid, tid: chosen.tid, name: chosen.name, candidates: before.length };
     }
@@ -555,7 +655,18 @@ export class Pcore {
             }
         }
 
-        return { pass, onP, clockOk, demoted, pri, share: +share.toFixed(3), ghz: +ghz.toFixed(2), ref: ref && +ref.toFixed(2), cpuMs: +(p + e).toFixed(1), after };
+        return {
+            pass,
+            onP,
+            clockOk,
+            demoted,
+            pri,
+            share: +share.toFixed(3),
+            ghz: +ghz.toFixed(2),
+            ref: ref && +ref.toFixed(2),
+            cpuMs: +(p + e).toFixed(1),
+            after,
+        };
     }
     /**
      * Free performance cores (>= 90 % idle) over the last 0.5 s, this session's own renderer main
@@ -606,18 +717,26 @@ export class Pcore {
             attempts += 1;
             check = await this.readyCheck(ev, rate);
             if (check.cpuMs < 1) {
-                if (++lookedAgain > 2) throw new Error(`the watched renderer thread does not run the page (ready spin read ${check.cpuMs} ms after looking again twice)`);
-                this.o.log(`pcore: the watched thread (pid ${this.meta.renderer.pid}) did not run the ready spin — looking for the renderer again`);
+                if (++lookedAgain > 2)
+                    throw new Error(
+                        `the watched renderer thread does not run the page (ready spin read ${check.cpuMs} ms after looking again twice)`,
+                    );
+                this.o.log(
+                    `pcore: the watched thread (pid ${this.meta.renderer.pid}) did not run the ready spin — looking for the renderer again`,
+                );
                 await this.renderer(ev, true);
                 continue;
             }
             if (check.pass) break;
             const now = Date.now();
-            demotedSince = check.demoted ? demotedSince ?? now : null;
-            lowClockSince = check.onP && !check.clockOk ? lowClockSince ?? now : null;
-            if (demotedSince !== null && now - demotedSince >= DEMOTED_GRACE_MS) reason = `the renderer main thread is demoted (priority ${check.pri}, normal ${this.basePri()}) — a hidden or occluded window, App Nap or a background policy (taskpolicy -b)`;
-            else if (lowClockSince !== null && now - lowClockSince >= CLOCK_GRACE_MS) reason = `the performance-core clock stays low (${check.ghz} GHz, under ${Math.round(READY_CLOCK * 100)} % of this machine's ${check.ref} GHz) — Low Power Mode or thermal throttling?`;
-            else if (now - t0 >= budgetMs) reason = `the ready spin kept running on efficiency cores for ${dur(now - t0)} (last ${Math.round(check.share * 100)} % on P at priority ${check.pri ?? '?'})`;
+            demotedSince = check.demoted ? (demotedSince ?? now) : null;
+            lowClockSince = check.onP && !check.clockOk ? (lowClockSince ?? now) : null;
+            if (demotedSince !== null && now - demotedSince >= DEMOTED_GRACE_MS)
+                reason = `the renderer main thread is demoted (priority ${check.pri}, normal ${this.basePri()}) — a hidden or occluded window, App Nap or a background policy (taskpolicy -b)`;
+            else if (lowClockSince !== null && now - lowClockSince >= CLOCK_GRACE_MS)
+                reason = `the performance-core clock stays low (${check.ghz} GHz, under ${Math.round(READY_CLOCK * 100)} % of this machine's ${check.ref} GHz) — Low Power Mode or thermal throttling?`;
+            else if (now - t0 >= budgetMs)
+                reason = `the ready spin kept running on efficiency cores for ${dur(now - t0)} (last ${Math.round(check.share * 100)} % on P at priority ${check.pri ?? '?'})`;
             if (reason) break;
             onWait({ stage: 'ready', attempts, since: t0, share: check.share, ghz: check.ghz, ref: check.ref });
             await sleep(READY_EVERY_MS);
@@ -649,11 +768,25 @@ export class Pcore {
         const judged = j ? j.eMs : 0;
 
         return {
-            eMs: +eMs.toFixed(1), eJudgedMs: +judged.toFixed(1), eCountedMs: +(j ? j.countedMs : 0).toFixed(1), eHeadMs: +(j ? j.headMs : 0).toFixed(1), pMs: +pMs.toFixed(1), cpuMs: +cpuMs.toFixed(1),
-            eSharePct: cpuMs > 0 ? round2((100 * eMs) / cpuMs) : null, eJudgedSharePct: cpuMs > 0 ? round2((100 * judged) / cpuMs) : null,
-            eContentionMs: round1(why.contentionMs ?? 0), contentionFreeP: round2(why.contentionFree), eDemotionMs: round1(why.demotionMs ?? 0), basePri: why.basePri ?? null, minPri: why.minPri ?? null,
-            limit: Math.max(this.o.maxEcoreMs, (this.o.maxEcorePct / 100) * Math.max(cpuMs, expectedCpuMs || 0)), pGHz: pMs > 0 ? +((s.pc - base.pc) / pMs / 1e6).toFixed(2) : null,
-            freeP: round2(freeOf(base, s)), eFreeP: round2(free && free.mean), eFreeMinP: round2(free && free.min), eSamples: free ? free.samples : 0,
+            eMs: +eMs.toFixed(1),
+            eJudgedMs: +judged.toFixed(1),
+            eCountedMs: +(j ? j.countedMs : 0).toFixed(1),
+            eHeadMs: +(j ? j.headMs : 0).toFixed(1),
+            pMs: +pMs.toFixed(1),
+            cpuMs: +cpuMs.toFixed(1),
+            eSharePct: cpuMs > 0 ? round2((100 * eMs) / cpuMs) : null,
+            eJudgedSharePct: cpuMs > 0 ? round2((100 * judged) / cpuMs) : null,
+            eContentionMs: round1(why.contentionMs ?? 0),
+            contentionFreeP: round2(why.contentionFree),
+            eDemotionMs: round1(why.demotionMs ?? 0),
+            basePri: why.basePri ?? null,
+            minPri: why.minPri ?? null,
+            limit: Math.max(this.o.maxEcoreMs, (this.o.maxEcorePct / 100) * Math.max(cpuMs, expectedCpuMs || 0)),
+            pGHz: pMs > 0 ? +((s.pc - base.pc) / pMs / 1e6).toFixed(2) : null,
+            freeP: round2(freeOf(base, s)),
+            eFreeP: round2(free && free.mean),
+            eFreeMinP: round2(free && free.min),
+            eSamples: free ? free.samples : 0,
         };
     }
     /**
@@ -664,7 +797,11 @@ export class Pcore {
      */
     arm(base, rate, onBreach) {
         this.base = base;
-        this.judge = new Judge(rate > 1, this.basePri(), this.watch.recent.filter(s => s !== base && s.at <= base.at));
+        this.judge = new Judge(
+            rate > 1,
+            this.basePri(),
+            this.watch.recent.filter(s => s !== base && s.at <= base.at),
+        );
         const expected = median(this.meta.kept.filter(k => k.rate === rate).map(k => k.cpuMs)) ?? 0;
         let prev = base;
         const breach = x => {

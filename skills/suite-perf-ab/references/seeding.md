@@ -78,11 +78,11 @@ runs `updateTimestamp`, which looks the device up in `state.devices` by instance
 
 Miss one of these and the app renders something other than the wallet, usually with no error:
 
-| Gate | What clears it | Symptom if missed |
-| --- | --- | --- |
-| Onboarding | `suiteSettings.flags.initialRun = false` | App redirects to `/start` |
-| Analytics consent | `analytics.confirmed = true` | Consent screen instead of the app |
-| Device selected | `updateSelectedDevice` | Wallet layout renders empty |
+| Gate              | What clears it                           | Symptom if missed                 |
+| ----------------- | ---------------------------------------- | --------------------------------- |
+| Onboarding        | `suiteSettings.flags.initialRun = false` | App redirects to `/start`         |
+| Analytics consent | `analytics.confirmed = true`             | Consent screen instead of the app |
+| Device selected   | `updateSelectedDevice`                   | Wallet layout renders empty       |
 
 ## The selector chain accounts must survive
 

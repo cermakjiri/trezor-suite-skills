@@ -65,18 +65,31 @@
     // packages/coinjoin/src/__fixtures__/methods.fixture.ts SEGWIT_XPUB (regtest)
     const XPUB =
         'vpub5YX1yJFY8E236pH3iNvCpThsXLxoQoC4nwraaS5h4TZwaSp1Gg9SQoxCsrumxjh7nZRQQkNfH29TEDeMvAZVmD3rpmsDnFc5Sj4JgJG6m4b';
-    const checkpoint = () => ({ blockHash: SETTINGS.baseBlockHash, blockHeight: SIZE.T, receiveCount: SIZE.receive, changeCount: SIZE.change });
+    const checkpoint = () => ({
+        blockHash: SETTINGS.baseBlockHash,
+        blockHeight: SIZE.T,
+        receiveCount: SIZE.receive,
+        changeCount: SIZE.change,
+    });
     let prepared = null; // { receivePrederived, changePrederived }
 
     const prepare = async request => {
         const info = await request(METHOD, [XPUB, [], checkpoint()]);
         const strip = list => list.map(({ address, path }) => ({ address, path }));
-        prepared = { receivePrederived: strip(info.addresses.unused.concat(info.addresses.used)), changePrederived: strip(info.addresses.change) };
+        prepared = {
+            receivePrederived: strip(info.addresses.unused.concat(info.addresses.used)),
+            changePrederived: strip(info.addresses.change),
+        };
         if (prepared.receivePrederived.length !== SIZE.receive || prepared.changePrederived.length !== SIZE.change) {
-            throw new Error(`derived ${prepared.receivePrederived.length}/${prepared.changePrederived.length} addresses, expected ${SIZE.receive}/${SIZE.change}`);
+            throw new Error(
+                `derived ${prepared.receivePrederived.length}/${prepared.changePrederived.length} addresses, expected ${SIZE.receive}/${SIZE.change}`,
+            );
         }
 
-        return { addresses: SIZE.receive + SIZE.change, firstReceive: prepared.receivePrederived[0].address.slice(0, 12) };
+        return {
+            addresses: SIZE.receive + SIZE.change,
+            firstReceive: prepared.receivePrederived[0].address.slice(0, 12),
+        };
     };
 
     const rng = seed => () => {
@@ -92,7 +105,16 @@
         let foreign = 0;
         const foreignAddress = () => `bcrt1qforeign${n.toString(36)}x${(foreign++).toString(36).padStart(24, '0')}`;
         const vv = (i, address, value, owned, extra) =>
-            Object.assign({ n: i, addresses: [address], isAddress: true, isAccountOwned: owned || undefined, value: String(value) }, extra);
+            Object.assign(
+                {
+                    n: i,
+                    addresses: [address],
+                    isAddress: true,
+                    isAccountOwned: owned || undefined,
+                    value: String(value),
+                },
+                extra,
+            );
         const unspent = [];
         const txs = [];
         for (let t = 0; t < T; t++) {
@@ -113,7 +135,13 @@
                 vout.push(vv(0, a, 400000, true));
                 unspent.push({ txid, vout: 0, value: 400000, address: a });
             }
-            while (vin.length < nIn) vin.push(vv(vin.length, foreignAddress(), 100000 + Math.floor(rand() * 900000), false, { txid: 'e'.repeat(64), vout: vin.length }));
+            while (vin.length < nIn)
+                vin.push(
+                    vv(vin.length, foreignAddress(), 100000 + Math.floor(rand() * 900000), false, {
+                        txid: 'e'.repeat(64),
+                        vout: vin.length,
+                    }),
+                );
             const ownedOut = 2 + Math.floor(rand() * 3);
             let received = 0;
             for (let i = 0; i < ownedOut; i++) {
@@ -123,10 +151,18 @@
                 unspent.push({ txid, vout: vout.length, value, address: a });
                 vout.push(vv(vout.length, a, value, true));
             }
-            while (vout.length < V - nIn) vout.push(vv(vout.length, foreignAddress(), 50000 + Math.floor(rand() * 200000), false));
+            while (vout.length < V - nIn)
+                vout.push(vv(vout.length, foreignAddress(), 50000 + Math.floor(rand() * 200000), false));
             txs.push({
-                type: 'joint', txid, blockHeight: t + 1, blockTime: 1700000000 + t * 600, amount: String(received - sent), fee: '0',
-                targets: [], tokens: [], internalTransfers: [],
+                type: 'joint',
+                txid,
+                blockHeight: t + 1,
+                blockTime: 1700000000 + t * 600,
+                amount: String(received - sent),
+                fee: '0',
+                targets: [],
+                tokens: [],
+                internalTransfers: [],
                 details: { vin, vout, size: V * 60, totalInput: '0', totalOutput: '0' },
             });
         }
@@ -145,7 +181,12 @@
     const collect = () => (typeof globalThis.gc === 'function' ? globalThis.gc() : undefined);
     let instances = 0;
     const newId = () => `perfab${Date.now().toString(36)}${(instances++).toString(36)}`;
-    const dispose = id => (DISPOSE ? proxy().request(CHANNEL, id, DISPOSE, []).catch(() => undefined) : Promise.resolve());
+    const dispose = id =>
+        DISPOSE
+            ? proxy()
+                  .request(CHANNEL, id, DISPOSE, [])
+                  .catch(() => undefined)
+            : Promise.resolve();
     // JSON with sorted object keys (and the values JSON drops spelled out): equal results serialize
     // equally even when the new code builds them in another key order. Arrays keep their order.
     const canonical = value =>
@@ -157,7 +198,11 @@
             if (ArrayBuffer.isView(v)) return { $bytes: [...new Uint8Array(v.buffer, v.byteOffset, v.byteLength)] };
             if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
 
-            return Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]]));
+            return Object.fromEntries(
+                Object.keys(v)
+                    .sort()
+                    .map(key => [key, v[key]]),
+            );
         });
     // FNV-1a, as 8 hex digits: a string, so the aggregate does not average it as a metric
     const fnv = s => {
@@ -187,16 +232,55 @@
                 payload: {
                     supportedNetworks: ['btc'],
                     suiteSettings: {
-                        settings: { language: 'en-US', theme: { variant: 'light' }, autodetect: { language: false, theme: false } },
+                        settings: {
+                            language: 'en-US',
+                            theme: { variant: 'light' },
+                            autodetect: { language: false, theme: false },
+                        },
                         flags: { initialRun: false, discreetModeCompleted: true, securityStepsHidden: true },
-                        evmSettings: undefined, seenDisconnectNotificationForDeviceIds: [],
+                        evmSettings: undefined,
+                        seenDisconnectNotificationForDeviceIds: [],
                     },
-                    devices: [], thp: undefined, bluetooth: undefined, accounts: [], walletSettings: { enabledNetworks: ['btc'] },
-                    tradingTrades: [], historicRates: [], graph: [], analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
-                    metadata: undefined, txs: [], phishing: [], phishingMetadata: undefined, messageSystem: undefined, backendSettings: [], sendFormDrafts: [], receive: [],
-                    formDrafts: [], coinjoinAccounts: [], coinjoinDebugSettings: undefined, tokenManagement: [], stellarContractTokens: [], persistentDeviceData: [], connect: undefined, explorer: [],
-                    bioAuth: undefined, firmware: undefined, suiteSyncSettings: undefined, suiteSyncOwners: [], suiteSyncQuotaManager: undefined, featureFeedback: undefined,
-                    discreetMode: { isActive: false }, debug: undefined, earnOnboarding: [],
+                    devices: [],
+                    thp: undefined,
+                    bluetooth: undefined,
+                    accounts: [],
+                    walletSettings: { enabledNetworks: ['btc'] },
+                    tradingTrades: [],
+                    historicRates: [],
+                    graph: [],
+                    analytics: {
+                        enabled: false,
+                        confirmed: true,
+                        instanceId: 'perf',
+                        sessionId: 'perf',
+                        sessionStart: 1,
+                    },
+                    metadata: undefined,
+                    txs: [],
+                    phishing: [],
+                    phishingMetadata: undefined,
+                    messageSystem: undefined,
+                    backendSettings: [],
+                    sendFormDrafts: [],
+                    receive: [],
+                    formDrafts: [],
+                    coinjoinAccounts: [],
+                    coinjoinDebugSettings: undefined,
+                    tokenManagement: [],
+                    stellarContractTokens: [],
+                    persistentDeviceData: [],
+                    connect: undefined,
+                    explorer: [],
+                    bioAuth: undefined,
+                    firmware: undefined,
+                    suiteSyncSettings: undefined,
+                    suiteSyncOwners: [],
+                    suiteSyncQuotaManager: undefined,
+                    featureFeedback: undefined,
+                    discreetMode: { isActive: false },
+                    debug: undefined,
+                    earnOnboarding: [],
                 },
             });
 
@@ -204,7 +288,8 @@
         },
 
         async postInit() {
-            if (!proxy()) throw new Error('window.ipcProxy missing: not the desktop app (this scenario is desktop only)');
+            if (!proxy())
+                throw new Error('window.ipcProxy missing: not the desktop app (this scenario is desktop only)');
             const id = newId();
             await proxy().create(CHANNEL, id, [SETTINGS]);
             let prep;
@@ -215,7 +300,14 @@
             }
 
             // the size of what the renderer copies out per call, for reading call.taskMs
-            return { channel: CHANNEL, method: METHOD, size: CFG.size, ...SIZE, ...prep, argKiB: +(canonical(args(0)).length / 1024).toFixed(1) };
+            return {
+                channel: CHANNEL,
+                method: METHOD,
+                size: CFG.size,
+                ...SIZE,
+                ...prep,
+                argKiB: +(canonical(args(0)).length / 1024).toFixed(1),
+            };
         },
 
         async before(it) {
@@ -224,7 +316,8 @@
             // a warm backend: spawned here, then WARM calls on data no timed iteration uses
             await proxy().create(CHANNEL, current.id, [SETTINGS]);
             current.spawned = true;
-            for (let w = 1; w <= WARM; w++) await proxy().request(CHANNEL, current.id, METHOD, args(100000 + it.n * WARM + w));
+            for (let w = 1; w <= WARM; w++)
+                await proxy().request(CHANNEL, current.id, METHOD, args(100000 + it.n * WARM + w));
             collect();
         },
 

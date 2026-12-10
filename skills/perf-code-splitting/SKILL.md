@@ -97,19 +97,20 @@ With N sessions the last check can wait ~N × 35 min.
   - No hand-written `curl`, `docker`, `mv` / `cp` / `rm` in build output, `pgrep` / `kill` or `chmod` in steps 3
     and 8; the subcommands cover what earlier runs did by hand:
 
-    | Need | Subcommand |
-    |---|---|
-    | the bridge sees the device | `tenv.sh device` prints it; `tenv.sh enumerate` |
-    | firmware versions; one that is not the release | `tenv.sh firmwares [MODEL]`; `tenv.sh device MODEL 2-main` |
-    | press yes / no, the device screen | `tenv.sh yes`, `tenv.sh no`, `tenv.sh shot <file.png>` (or the MCP) |
-    | screenshot or video of the app | `web-e2e.sh shot <OUTW> <name>`; `web-e2e.sh record <OUTW> <name>` … `web-e2e.sh record-stop <OUTW>`; same on `desktop-e2e.sh` (files in `<OUT>/evidence/`) |
-    | Chrome / Electron version for Test results | printed by `web-e2e.sh wait` / `desktop-e2e.sh wait` |
-    | failed load | `web-e2e.sh hide <OUTW> <chunk id>` → `web-e2e.sh restore <OUTW>`; same on `desktop-e2e.sh` (`quit` restores too) |
-    | security headers | `web-e2e.sh headers <OUTW> [path]` |
-    | CDP targets (raw CDP client fallback) | `web-e2e.sh cdp <OUTW>`, `desktop-e2e.sh cdp <OUT>` |
-    | container state | `tenv.sh status` |
+    | Need                                           | Subcommand                                                                                                                                                  |
+    | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | the bridge sees the device                     | `tenv.sh device` prints it; `tenv.sh enumerate`                                                                                                             |
+    | firmware versions; one that is not the release | `tenv.sh firmwares [MODEL]`; `tenv.sh device MODEL 2-main`                                                                                                  |
+    | press yes / no, the device screen              | `tenv.sh yes`, `tenv.sh no`, `tenv.sh shot <file.png>` (or the MCP)                                                                                         |
+    | screenshot or video of the app                 | `web-e2e.sh shot <OUTW> <name>`; `web-e2e.sh record <OUTW> <name>` … `web-e2e.sh record-stop <OUTW>`; same on `desktop-e2e.sh` (files in `<OUT>/evidence/`) |
+    | Chrome / Electron version for Test results     | printed by `web-e2e.sh wait` / `desktop-e2e.sh wait`                                                                                                        |
+    | failed load                                    | `web-e2e.sh hide <OUTW> <chunk id>` → `web-e2e.sh restore <OUTW>`; same on `desktop-e2e.sh` (`quit` restores too)                                           |
+    | security headers                               | `web-e2e.sh headers <OUTW> [path]`                                                                                                                          |
+    | CDP targets (raw CDP client fallback)          | `web-e2e.sh cdp <OUTW>`, `desktop-e2e.sh cdp <OUT>`                                                                                                         |
+    | container state                                | `tenv.sh status`                                                                                                                                            |
 
     Need something else? Add a subcommand to the script (with Edit) instead of running the raw command.
+
   - Fold fixups with `git -c core.fsmonitor=false rebase --autosquash <BASE>`: no `-i`, no `GIT_SEQUENCE_EDITOR`
     (git ≥ 2.44 autosquashes non-interactively). Write commit messages to a file with Write, then `git commit -F`.
   - Change skill files only with Edit/Write, never from Bash (`chmod`, `mv`, `cp` under `~/.claude` prompt). The
@@ -193,7 +194,7 @@ place and say what changed.
 
 - **Positive control:** the report's module/area lists show the library's modules left the boot set into
   an on-demand chunk.
-- **Decision:** the boot set *decreased* when it shrinks by ≥ 1 KB (gzip or raw) on at least one platform
+- **Decision:** the boot set _decreased_ when it shrinks by ≥ 1 KB (gzip or raw) on at least one platform
   and grows by ≥ 1 KB on neither. Two builds of one revision differ by a few bytes; that is noise.
 - Not decreased → find the static path still pulling the library in (the report's "Modules added/removed" and
   "Source bytes by area"), fix it, `git commit --amend`, measure again (`-2`). Still not decreased → stop:
@@ -245,6 +246,7 @@ place and say what changed.
 
    ## Screenshots:
    ```
+
 3. `gh pr view <n> --json url,isDraft,assignees,labels,title` and fix what does not match. Then
    `mcp__ccd_pr__get_status`; if it does not report this PR, `mcp__ccd_pr__bind_pr` with its URL so Auto-fix
    watches it from this session.

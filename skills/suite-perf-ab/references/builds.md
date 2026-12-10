@@ -24,10 +24,10 @@ So `revs.mjs` stops there (exit 3), prints what moved on the target (commit coun
 both sides touched, whether `yarn.lock` moved, the newest commits) and the advice: **rebase first**,
 then pin again. Only on an explicit choice by the user:
 
-| `--accept-behind=` | A | B | Says |
-| --- | --- | --- | --- |
-| `merge-base` | the fork point | the PR head | the branch's own commits, on its old base; the report carries the caveat |
-| `merge-ref` | the merge's first parent | GitHub's `refs/pull/<n>/merge` | the PR applied to its target, as CI tests it. Not for a conflicting PR. GitHub recomputes the ref lazily: PR #32496's was 21 commits behind the tip — the report says so |
+| `--accept-behind=` | A                        | B                              | Says                                                                                                                                                                     |
+| ------------------ | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `merge-base`       | the fork point           | the PR head                    | the branch's own commits, on its old base; the report carries the caveat                                                                                                 |
+| `merge-ref`        | the merge's first parent | GitHub's `refs/pull/<n>/merge` | the PR applied to its target, as CI tests it. Not for a conflicting PR. GitHub recomputes the ref lazily: PR #32496's was 21 commits behind the tip — the report says so |
 
 `run.json` keeps the check (`base`: branch, tip, merge-base, behind, ahead, mode, state, the files both
 sides touched), `build.mjs` refuses to build a branch recorded as behind, `preflight.mjs` repeats the
@@ -44,15 +44,15 @@ written by hand (an A/A run, two arbitrary SHAs) skip the check; `build.mjs` say
 Per side, in `$PERF_AB_HOME/clones/<sha12>[-<variant>].<profile>` (cached: a second run against the
 same commit and profile reuses the build):
 
-| Step | What | Took |
-| --- | --- | --- |
-| clone | `clone.py`: APFS `clonefile` of the main checkout, `.claude` worktrees skipped | 21 s |
-| checkout | `git checkout --force --detach <sha>`; a variant's `patch` applied and committed (below); `.env.local` set aside | < 5 s |
-| yarn install | `--immutable --mode=skip-build`, offline first | 3-4 s |
-| prep | what CI regenerates before every build: `message-system` `sign-config` (development key), `@suite/app-assets` `browser-detection` + `favicon`, for desktop `@trezor/transport-bridge build:lib` | 9-10 s; +10 s for desktop |
-| web | `yarn workspace @suite/web-app build` (`@suite-app/web-app` from 2026-11; `@trezor/suite-web` in `packages/suite-web` before the per-app layout of 2026-09-20, where the assets prep runs in `packages/suite-data` and desktop is `@trezor/suite-desktop`) | 36 s; 63 s compiled (PR #32496) |
-| desktop | `clean` (3 s), `build:ui` (renderer, 44 s), `build:app` (main + preload, 25 s) | ~70 s |
-| fingerprint | below: the bundle must carry the clone's commit and the profile's flag, and no coverage | < 1 s |
+| Step         | What                                                                                                                                                                                                                                                       | Took                            |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| clone        | `clone.py`: APFS `clonefile` of the main checkout, `.claude` worktrees skipped                                                                                                                                                                             | 21 s                            |
+| checkout     | `git checkout --force --detach <sha>`; a variant's `patch` applied and committed (below); `.env.local` set aside                                                                                                                                           | < 5 s                           |
+| yarn install | `--immutable --mode=skip-build`, offline first                                                                                                                                                                                                             | 3-4 s                           |
+| prep         | what CI regenerates before every build: `message-system` `sign-config` (development key), `@suite/app-assets` `browser-detection` + `favicon`, for desktop `@trezor/transport-bridge build:lib`                                                            | 9-10 s; +10 s for desktop       |
+| web          | `yarn workspace @suite/web-app build` (`@suite-app/web-app` from 2026-11; `@trezor/suite-web` in `packages/suite-web` before the per-app layout of 2026-09-20, where the assets prep runs in `packages/suite-data` and desktop is `@trezor/suite-desktop`) | 36 s; 63 s compiled (PR #32496) |
+| desktop      | `clean` (3 s), `build:ui` (renderer, 44 s), `build:app` (main + preload, 25 s)                                                                                                                                                                             | ~70 s                           |
+| fingerprint  | below: the bundle must carry the clone's commit and the profile's flag, and no coverage                                                                                                                                                                    | < 1 s                           |
 
 **Why the prep steps.** A clone copies the checkout's untracked files too, so without them a build
 bundles whatever generated files the checkout had when it was cloned: the message-system config
@@ -97,16 +97,16 @@ from its base without a marker too.
 `run.json` `"build": { "profile": … }` (or `build.mjs --profile`), the same for every side; each
 profile builds in its own clone.
 
-| | `release` (default) | `preview` |
-| --- | --- | --- |
-| `IS_CODESIGN_BUILD` | `true` | unset |
-| Is what | users install: suite.trezor.io and the desktop releases | CI previews on dev.suite.sldev.cz and the e2e builds |
-| redux-logger | off | **on**: `createLogger` in `packages/suite/src/reducers/store.ts` logs every dispatch (`!isCodesignBuild()`) |
-| endpoints (message system, earn, quota manager, Solana/Stellar env) | production | develop |
-| analytics / logger `isDev` | false | true |
-| message-system config | the bundled config is signed with the development key (the production key never leaves CI), which a codesign build rejects: no message-system banners, one console error at boot — on both sides | accepted |
-| desktop main | DevTools menu off, app name without "Dev" | on |
-| release string | `<version>.web.codesign.<sha>` | `<version>.web.<sha>` |
+|                                                                     | `release` (default)                                                                                                                                                                              | `preview`                                                                                                   |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `IS_CODESIGN_BUILD`                                                 | `true`                                                                                                                                                                                           | unset                                                                                                       |
+| Is what                                                             | users install: suite.trezor.io and the desktop releases                                                                                                                                          | CI previews on dev.suite.sldev.cz and the e2e builds                                                        |
+| redux-logger                                                        | off                                                                                                                                                                                              | **on**: `createLogger` in `packages/suite/src/reducers/store.ts` logs every dispatch (`!isCodesignBuild()`) |
+| endpoints (message system, earn, quota manager, Solana/Stellar env) | production                                                                                                                                                                                       | develop                                                                                                     |
+| analytics / logger `isDev`                                          | false                                                                                                                                                                                            | true                                                                                                        |
+| message-system config                                               | the bundled config is signed with the development key (the production key never leaves CI), which a codesign build rejects: no message-system banners, one console error at boot — on both sides | accepted                                                                                                    |
+| desktop main                                                        | DevTools menu off, app name without "Dev"                                                                                                                                                        | on                                                                                                          |
+| release string                                                      | `<version>.web.codesign.<sha>`                                                                                                                                                                   | `<version>.web.<sha>`                                                                                       |
 
 **Why `release` is the default.** redux-logger is per-dispatch work that users never pay. With CDP's
 Runtime domain on — Playwright always has it on — every logged action and state is serialized into
@@ -134,8 +134,7 @@ and releases alike — the Sentry plugin (which only `build-suite-web.yml` runs,
 and connect-popup entries; on desktop in the renderer's `main.<hash>.js` and in `dist/app.js` (main).
 
 - **After every build** `fingerprint.mjs` reads the bundle: the commit must be the clone's HEAD (a
-  stale build, or one from another tree, fails the build), the codesign flag the profile's, coverage
-  0. `preflight.mjs` fingerprints again from disk before a plan.
+  stale build, or one from another tree, fails the build), the codesign flag the profile's, coverage 0. `preflight.mjs` fingerprints again from disk before a plan.
 - **In every session** the env check scans the loaded modules once for this side's commit and every
   other side's. Another side's commit, or a release string naming another commit, fails the session;
   this side's commit present is `env.build.verified: true`. If the module carrying it has not loaded
@@ -164,13 +163,13 @@ the utility-process threads live).
 Plain checksums cannot answer it: two builds of different commits differ byte for byte in most
 chunks even when no code changed. What differs between any two builds is masked first:
 
-| Masked | Why it differs |
-| --- | --- |
-| content-hashed names (`main.1a2b3c4d.js`): chunks pair by name with the 8-hex hash stripped | the hash covers the inlined commit |
-| both sides' commits, full and short (any hex run starting with the first 7 characters) | `COMMITHASH`, the release string |
-| quoted 8-hex chunk-hash maps (`"1a2b3c4d"`) and `.<hash>.js` references | the runtime's chunk table |
-| `eyJ…` JWT-like tokens | the message-system config is signed at build time |
-| identifiers of 1–3 characters not after a dot (`(?<![\w$.])[A-Za-z_$][\w$]{0,2}(?![\w$])` → one placeholder) | the minifier renames them when modules shift |
+| Masked                                                                                                       | Why it differs                                    |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| content-hashed names (`main.1a2b3c4d.js`): chunks pair by name with the 8-hex hash stripped                  | the hash covers the inlined commit                |
+| both sides' commits, full and short (any hex run starting with the first 7 characters)                       | `COMMITHASH`, the release string                  |
+| quoted 8-hex chunk-hash maps (`"1a2b3c4d"`) and `.<hash>.js` references                                      | the runtime's chunk table                         |
+| `eyJ…` JWT-like tokens                                                                                       | the message-system config is signed at build time |
+| identifiers of 1–3 characters not after a dot (`(?<![\w$.])[A-Za-z_$][\w$]{0,2}(?![\w$])` → one placeholder) | the minifier renames them when modules shift      |
 
 Strings, numbers, property names and longer identifiers are never masked, so a code change still
 shows. Measured on the coinjoin-address-stats pair (04caace736 vs 9ae5eeea9b, the one-pass
@@ -216,13 +215,13 @@ rollout to show in the counting pass (`fibersRendered` down where subtrees bail 
 
 Several runs can share the machine — several agents, several PRs, web and desktop of one PR:
 
-| Shared | Guarded by | So |
-| --- | --- | --- |
-| the CPU, for measuring | the **machine slot** (`$PERF_AB_HOME/locks/machine`): every page session, any role, and every yarn step of a build | one at a time per machine, first come first served; sessions of several plans interleave, a build step slots in between two sessions; a session waiting shows stage `queued` (status, plan heartbeat), and its wait is left out of the ETA's overhead |
-| a clone | `locks/clone-<name>` while building it; `<clone>/.perf-ab-users/` while a session or exploration serves it | a run needing the same commit waits, then finds it built; `--rebuild` and `cleanup.mjs` refuse a clone in use |
-| the emulator (trezor-user-env) | `locks/emulator`, taken before the machine slot | sessions take turns; an exploration holds it while open; `tenv.mjs down/prepare` refuse while someone else holds it |
-| CDP port 9222 | `open.mjs` takes the first free port from 9222 | a second exploration gets 9223… (the MCPs as configured attach to 9222 only) |
-| run state | one folder per run; desktop profiles `apps/<run>-<side>`, web exploration profiles `profiles/<run>-web-<side>`, `<run>/open-<side>.json` | nothing per-run is shared |
+| Shared                         | Guarded by                                                                                                                               | So                                                                                                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the CPU, for measuring         | the **machine slot** (`$PERF_AB_HOME/locks/machine`): every page session, any role, and every yarn step of a build                       | one at a time per machine, first come first served; sessions of several plans interleave, a build step slots in between two sessions; a session waiting shows stage `queued` (status, plan heartbeat), and its wait is left out of the ETA's overhead |
+| a clone                        | `locks/clone-<name>` while building it; `<clone>/.perf-ab-users/` while a session or exploration serves it                               | a run needing the same commit waits, then finds it built; `--rebuild` and `cleanup.mjs` refuse a clone in use                                                                                                                                         |
+| the emulator (trezor-user-env) | `locks/emulator`, taken before the machine slot                                                                                          | sessions take turns; an exploration holds it while open; `tenv.mjs down/prepare` refuse while someone else holds it                                                                                                                                   |
+| CDP port 9222                  | `open.mjs` takes the first free port from 9222                                                                                           | a second exploration gets 9223… (the MCPs as configured attach to 9222 only)                                                                                                                                                                          |
+| run state                      | one folder per run; desktop profiles `apps/<run>-<side>`, web exploration profiles `profiles/<run>-web-<side>`, `<run>/open-<side>.json` | nothing per-run is shared                                                                                                                                                                                                                             |
 
 A lock is a queue of ticket files; a ticket whose process died or froze (no heartbeat for 3 min) is
 dropped by whoever finds it, so a killed run never wedges the others. `status.mjs` shows who has the
@@ -252,16 +251,16 @@ everything earlier in its conversation on every model call.
 
 Owning the build makes the build itself a lever. What was weighed:
 
-| Change | Gives | Verdict |
-| --- | --- | --- |
-| `IS_CODESIGN_BUILD=true` (the `release` profile) | the build users run; no redux-logger cost per dispatch or retained states | **adopted, the default** |
-| CI's prep steps (message system, app assets, transport bridge) | builds that do not depend on when the clone was made | **adopted** |
-| Shared yarn cache for packages newer than the checkout | the second side and later runs install offline | **adopted** |
-| React's profiling build (`react-dom` → `react-dom/profiling`): `actualDuration` per fiber, per commit | per-component render time in counting passes — the question a compiler rollout asks | not built yet: it needs a webpack config wrapped per revision (the app's config is TypeScript loaded through ts-node, so a wrapper has to live in the clone) and adds a timer per rendered fiber, so it can only be a third, non-timing profile with its own clones. `attr.mjs` (CPU profile through source maps) already says which files the time went to. Worth adding when a rollout needs per-component cost |
-| Terser `keep_fnames` / `keep_classnames` | readable component names in fiber walks and profiles | rejected for timing builds (changes the bundle that is parsed and run); source maps already give names to `attr.mjs`. Would ride along with a profiling profile |
-| Exporting thunks on desktop (`concatenateModules: false`, or an injected entry module) | desktop scenarios could dispatch `@router/goto` or `fetchAllTransactionsForAccount` like web | rejected: changes code shape and chunking on both sides — scenarios drive the desktop UI instead (`examples/account-switch`) |
-| Switching Sentry or analytics off at build time | less background work | rejected: part of what users run; the rig answers them locally instead |
-| Building the sides in parallel | about a minute per run | rejected: heavy build steps hold the machine slot anyway, so parallel runs keep their timing clean |
+| Change                                                                                                | Gives                                                                                        | Verdict                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IS_CODESIGN_BUILD=true` (the `release` profile)                                                      | the build users run; no redux-logger cost per dispatch or retained states                    | **adopted, the default**                                                                                                                                                                                                                                                                                                                                                                                          |
+| CI's prep steps (message system, app assets, transport bridge)                                        | builds that do not depend on when the clone was made                                         | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Shared yarn cache for packages newer than the checkout                                                | the second side and later runs install offline                                               | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                       |
+| React's profiling build (`react-dom` → `react-dom/profiling`): `actualDuration` per fiber, per commit | per-component render time in counting passes — the question a compiler rollout asks          | not built yet: it needs a webpack config wrapped per revision (the app's config is TypeScript loaded through ts-node, so a wrapper has to live in the clone) and adds a timer per rendered fiber, so it can only be a third, non-timing profile with its own clones. `attr.mjs` (CPU profile through source maps) already says which files the time went to. Worth adding when a rollout needs per-component cost |
+| Terser `keep_fnames` / `keep_classnames`                                                              | readable component names in fiber walks and profiles                                         | rejected for timing builds (changes the bundle that is parsed and run); source maps already give names to `attr.mjs`. Would ride along with a profiling profile                                                                                                                                                                                                                                                   |
+| Exporting thunks on desktop (`concatenateModules: false`, or an injected entry module)                | desktop scenarios could dispatch `@router/goto` or `fetchAllTransactionsForAccount` like web | rejected: changes code shape and chunking on both sides — scenarios drive the desktop UI instead (`examples/account-switch`)                                                                                                                                                                                                                                                                                      |
+| Switching Sentry or analytics off at build time                                                       | less background work                                                                         | rejected: part of what users run; the rig answers them locally instead                                                                                                                                                                                                                                                                                                                                            |
+| Building the sides in parallel                                                                        | about a minute per run                                                                       | rejected: heavy build steps hold the machine slot anyway, so parallel runs keep their timing clean                                                                                                                                                                                                                                                                                                                |
 
 Session overhead (launch, seed, a 10 s idle window and a calibration loop per CPU rate) is ~25-30 s a
 session and does not depend on the build; `--idle-ms` is the knob.

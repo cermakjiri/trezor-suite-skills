@@ -13,7 +13,8 @@
  */
 export default {
     name: 'emulator-history-load',
-    description: 'Real device, real data: full transaction-history load of the emulator wallet account with the most history through the real fetchAllTransactionsForAccountThunk and live backends, then IndexedDB catching up (txs rows and the historicRates row).',
+    description:
+        'Real device, real data: full transaction-history load of the emulator wallet account with the most history through the real fetchAllTransactionsForAccountThunk and live backends, then IndexedDB catching up (txs rows and the historicRates row).',
     page: 'page.js',
     cfg: { networks: ['btc'], maxTxs: 1000, remember: true, countIdb: false },
     phases: ['load', 'drain'],
@@ -32,12 +33,14 @@ export default {
         { key: 'drain.taskCorrMs', label: 'CPU while persisting (idle-corrected)', unit: 'ms', dir: 'lower' },
         { key: 'total.taskMs', label: 'Main-thread CPU, whole window', unit: 'ms', dir: 'lower' },
     ],
-    check: env => (env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status'),
+    check: env =>
+        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
     valid(rec) {
         const load = rec.phases.load || {};
         const drain = rec.phases.drain || {};
         if (load.loadError) return `load error: ${load.loadError}`;
-        if (load.firstLoad !== 1) return 'not a first load: the account was fully loaded already (a retried iteration?)';
+        if (load.firstLoad !== 1)
+            return 'not a first load: the account was fully loaded already (a retried iteration?)';
         if (!drain.persisted) return `persisted ${drain.rows}/${drain.expected}`;
 
         return true;

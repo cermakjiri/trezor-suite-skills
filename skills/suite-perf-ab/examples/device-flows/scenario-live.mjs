@@ -18,7 +18,8 @@ const T = id => `[data-testid="${id}"]`;
 
 export default {
     name: 'device-live',
-    description: 'With a Trezor emulator connected and the production servers: offers for a purchase, the staking page of an Ethereum account, the Earn section, after the first sync of an Ethereum wallet at session start.',
+    description:
+        'With a Trezor emulator connected and the production servers: offers for a purchase, the staking page of an Ethereum account, the Earn section, after the first sync of an Ethereum wallet at session start.',
     page: 'page.js',
     cfg: { networks: ['eth'], symbol: 'eth', stableMs: 3000 },
     k: 4,
@@ -108,7 +109,8 @@ export default {
         { key: 'staking.ms', label: 'Open Staking of an Ethereum account', unit: 'ms', dir: 'lower' },
         { key: 'earn.ms', label: 'Open Earn', unit: 'ms', dir: 'lower' },
     ],
-    check: env => (env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status'),
+    check: env =>
+        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
     valid: rec => {
         const p = rec.phases;
         if (!(p.quote && p.quote.quotes > 0)) return 'no offers arrived';
@@ -116,5 +118,6 @@ export default {
 
         return true;
     },
-    line: rec => `quotes ${rec.phases.quote && rec.phases.quote.quotes} rate ${rec.phases.earn && rec.phases.earn.rate}`,
+    line: rec =>
+        `quotes ${rec.phases.quote && rec.phases.quote.quotes} rate ${rec.phases.earn && rec.phases.earn.rate}`,
 };

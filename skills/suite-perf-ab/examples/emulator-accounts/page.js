@@ -19,17 +19,49 @@
         suiteSettings: {
             settings: { language: 'en-US', theme: { variant: 'light' }, autodetect: { language: false, theme: false } },
             flags: { initialRun: false, discreetModeCompleted: true, securityStepsHidden: true },
-            evmSettings: undefined, seenDisconnectNotificationForDeviceIds: [],
+            evmSettings: undefined,
+            seenDisconnectNotificationForDeviceIds: [],
         },
-        devices: [], thp: undefined, bluetooth: undefined, accounts: [], walletSettings: { enabledNetworks: CFG.networks },
-        tradingTrades: [], historicRates: [], graph: [], analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
-        metadata: undefined, txs: [], phishing: [], phishingMetadata: undefined, messageSystem: undefined, backendSettings: [], sendFormDrafts: [], receive: [],
-        formDrafts: [], coinjoinAccounts: [], coinjoinDebugSettings: undefined, tokenManagement: [], stellarContractTokens: [], persistentDeviceData: [], connect: undefined, explorer: [],
-        bioAuth: undefined, firmware: undefined, suiteSyncSettings: undefined, suiteSyncOwners: [], suiteSyncQuotaManager: undefined, featureFeedback: undefined,
-        discreetMode: { isActive: false }, debug: undefined, earnOnboarding: [],
+        devices: [],
+        thp: undefined,
+        bluetooth: undefined,
+        accounts: [],
+        walletSettings: { enabledNetworks: CFG.networks },
+        tradingTrades: [],
+        historicRates: [],
+        graph: [],
+        analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
+        metadata: undefined,
+        txs: [],
+        phishing: [],
+        phishingMetadata: undefined,
+        messageSystem: undefined,
+        backendSettings: [],
+        sendFormDrafts: [],
+        receive: [],
+        formDrafts: [],
+        coinjoinAccounts: [],
+        coinjoinDebugSettings: undefined,
+        tokenManagement: [],
+        stellarContractTokens: [],
+        persistentDeviceData: [],
+        connect: undefined,
+        explorer: [],
+        bioAuth: undefined,
+        firmware: undefined,
+        suiteSyncSettings: undefined,
+        suiteSyncOwners: [],
+        suiteSyncQuotaManager: undefined,
+        featureFeedback: undefined,
+        discreetMode: { isActive: false },
+        debug: undefined,
+        earnOnboarding: [],
     });
     // accounts that have history and sit in the always-expanded "normal" group of the account menu
-    const withHistory = () => st().wallet.accounts.filter(a => CFG.networks.includes(a.symbol) && a.accountType === 'normal' && a.history && a.history.total > 0);
+    const withHistory = () =>
+        st().wallet.accounts.filter(
+            a => CFG.networks.includes(a.symbol) && a.accountType === 'normal' && a.history && a.history.total > 0,
+        );
     let stable = { count: -1, since: 0 };
     let readyAt = null;
 
@@ -39,7 +71,12 @@
 
         async seed() {
             dispatch({ type: '@storage/load', payload: settingsPayload() });
-            for (const t of ['suiteSettings/toggleFirmwareHashCheck', 'suiteSettings/toggleFirmwareRevisionCheck', 'suiteSettings/toggleDeviceAuthenticityCheck']) dispatch({ type: t, payload: false });
+            for (const t of [
+                'suiteSettings/toggleFirmwareHashCheck',
+                'suiteSettings/toggleFirmwareRevisionCheck',
+                'suiteSettings/toggleDeviceAuthenticityCheck',
+            ])
+                dispatch({ type: t, payload: false });
 
             return { networks: CFG.networks };
         },
@@ -68,7 +105,10 @@
 
             return {
                 device: d && d.features && d.features.internal_model,
-                firmware: d && d.features && [d.features.major_version, d.features.minor_version, d.features.patch_version].join('.'),
+                firmware:
+                    d &&
+                    d.features &&
+                    [d.features.major_version, d.features.minor_version, d.features.patch_version].join('.'),
                 accounts: st().wallet.accounts.length,
                 withHistory: withHistory().map(a => `${a.index}:${a.history.total}`),
                 discovery: disc.map(x => ({ status: x.status, loaded: x.loaded, total: x.total })),
@@ -85,17 +125,33 @@
             const list = withHistory().sort((x, y) => y.history.total - x.history.total);
             const a = CFG.cycle ? list[n % list.length] : list[0];
 
-            return { testid: `@account-menu/${a.symbol}/${a.accountType}/${a.index}`, index: a.index, symbol: a.symbol, txs: a.history.total };
+            return {
+                testid: `@account-menu/${a.symbol}/${a.accountType}/${a.index}`,
+                index: a.index,
+                symbol: a.symbol,
+                txs: a.history.total,
+            };
         },
 
         async accountShown(p) {
-            const rows = await H.waitFor(() => {
-                const r = st().router;
-                const q = r && r.params;
-                if (!(r && r.route && r.route.name === 'wallet-index' && q && Number(q.accountIndex) === p.index && q.symbol === p.symbol)) return 0;
+            const rows = await H.waitFor(
+                () => {
+                    const r = st().router;
+                    const q = r && r.params;
+                    if (!(
+                        r &&
+                        r.route &&
+                        r.route.name === 'wallet-index' &&
+                        q &&
+                        Number(q.accountIndex) === p.index &&
+                        q.symbol === p.symbol
+                    ))
+                        return 0;
 
-                return document.querySelectorAll('[data-testid="@wallet/transaction-item"]').length;
-            }, { timeout: 30000, label: `account ${p.index} transactions` });
+                    return document.querySelectorAll('[data-testid="@wallet/transaction-item"]').length;
+                },
+                { timeout: 30000, label: `account ${p.index} transactions` },
+            );
             await H.settle(0);
 
             return { rows, historyTotal: p.txs };
@@ -119,7 +175,12 @@
         verify() {
             const d = st().device.selectedDevice;
 
-            return { device: d && d.features && d.features.internal_model, connected: !!(d && d.connected), accounts: st().wallet.accounts.length, route: H.routeName() };
+            return {
+                device: d && d.features && d.features.internal_model,
+                connected: !!(d && d.connected),
+                accounts: st().wallet.accounts.length,
+                route: H.routeName(),
+            };
         },
     };
 })();

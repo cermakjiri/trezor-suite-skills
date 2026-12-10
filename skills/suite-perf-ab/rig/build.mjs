@@ -65,7 +65,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { RIG, parseArgs, list, loadRun, updateRun, resolveIn, readJson, writeJson, writeJsonSafe, tryJson, exists, home, git, mainCheckout, repoRoot, log, nvmrcNode, median, dur, clock, PROFILES, profileOf } from './lib.mjs';
+import {
+    RIG,
+    parseArgs,
+    list,
+    loadRun,
+    updateRun,
+    resolveIn,
+    readJson,
+    writeJson,
+    writeJsonSafe,
+    tryJson,
+    exists,
+    home,
+    git,
+    mainCheckout,
+    repoRoot,
+    log,
+    nvmrcNode,
+    median,
+    dur,
+    clock,
+    PROFILES,
+    profileOf,
+} from './lib.mjs';
 import { acquire, holderText, slotOff, cloneUsers } from './locks.mjs';
 import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.mjs';
 import { compareRun } from './bundlediff.mjs';
@@ -86,13 +109,32 @@ const short = s => (s ? String(s).slice(0, 10) : '–');
 // A step: [name, yarn argv, env overrides (null deletes), workspace dir whose package.json must have the script].
 const PREP = {
     // the production signing key never leaves CI: always the development key (sign-config throws on IS_CODESIGN_BUILD without it)
-    'message-system': [['prep message-system config', ['workspace', '@suite-common/message-system', 'sign-config'], { IS_CODESIGN_BUILD: null }, 'suite-common/message-system']],
+    'message-system': [
+        [
+            'prep message-system config',
+            ['workspace', '@suite-common/message-system', 'sign-config'],
+            { IS_CODESIGN_BUILD: null },
+            'suite-common/message-system',
+        ],
+    ],
     // build:lib minus guide-pull-content, which clones the guide repo over the network
     'app-assets': [
-        ['prep app-assets browser-detection', ['workspace', '@app/app-assets', 'browser-detection'], {}, '@app/app-assets'],
+        [
+            'prep app-assets browser-detection',
+            ['workspace', '@app/app-assets', 'browser-detection'],
+            {},
+            '@app/app-assets',
+        ],
         ['prep app-assets favicon', ['workspace', '@app/app-assets', 'favicon'], {}, '@app/app-assets'],
     ],
-    'transport-bridge': [['prep transport-bridge', ['workspace', '@trezor/transport-bridge', 'build:lib'], {}, 'packages/transport-bridge']],
+    'transport-bridge': [
+        [
+            'prep transport-bridge',
+            ['workspace', '@trezor/transport-bridge', 'build:lib'],
+            {},
+            'packages/transport-bridge',
+        ],
+    ],
 };
 const jsFiles = dir => {
     const out = [];
@@ -115,9 +157,14 @@ const jsFiles = dir => {
  */
 const LEGACY_APP = { 'web-app': 'suite-web', 'desktop-app': 'suite-desktop', 'app-assets': 'suite-data' };
 const appPackage = (clone, app) => {
-    if (exists(path.join(clone, 'suite-app', app, 'package.json'))) return { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) };
+    if (exists(path.join(clone, 'suite-app', app, 'package.json')))
+        return { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) };
     const legacy = LEGACY_APP[app];
-    if (legacy && !exists(path.join(clone, 'suite', app, 'package.json')) && exists(path.join(clone, 'packages', legacy, 'package.json'))) {
+    if (
+        legacy &&
+        !exists(path.join(clone, 'suite', app, 'package.json')) &&
+        exists(path.join(clone, 'packages', legacy, 'package.json'))
+    ) {
         return { name: `@trezor/${legacy}`, dir: path.join(clone, 'packages', legacy) };
     }
 
@@ -125,7 +172,8 @@ const appPackage = (clone, app) => {
 };
 const resolveAppArgv = (clone, argv) => argv.map(a => (a.startsWith('@app/') ? appPackage(clone, a.slice(5)).name : a));
 /** A step's workspace dir, relative to the clone: `@app/<app>` follows the revision's layout. */
-const resolveAppDir = (clone, dir) => (dir && dir.startsWith('@app/') ? path.relative(clone, appPackage(clone, dir.slice(5)).dir) : dir);
+const resolveAppDir = (clone, dir) =>
+    dir && dir.startsWith('@app/') ? path.relative(clone, appPackage(clone, dir.slice(5)).dir) : dir;
 const TARGET = {
     web: {
         prep: ['message-system', 'app-assets'],
@@ -133,7 +181,8 @@ const TARGET = {
         out: clone => path.join(appPackage(clone, 'web-app').dir, 'build'),
         check: dir => {
             const js = jsFiles(path.join(dir, 'js'));
-            if (!js.some(f => /\/main\.[0-9a-f]{8,}\.js$/.test(f))) throw new Error(`web build in ${dir} has no hashed js/main.<hash>.js — a dev build?`);
+            if (!js.some(f => /\/main\.[0-9a-f]{8,}\.js$/.test(f)))
+                throw new Error(`web build in ${dir} has no hashed js/main.<hash>.js — a dev build?`);
 
             return js.length;
         },
@@ -148,7 +197,8 @@ const TARGET = {
         ],
         out: clone => appPackage(clone, 'desktop-app').dir,
         check: dir => {
-            if (!exists(path.join(dir, 'dist', 'app.js')) || !exists(path.join(dir, 'build', 'index.html'))) throw new Error(`desktop build in ${dir} lacks dist/app.js or build/index.html`);
+            if (!exists(path.join(dir, 'dist', 'app.js')) || !exists(path.join(dir, 'build', 'index.html')))
+                throw new Error(`desktop build in ${dir} lacks dist/app.js or build/index.html`);
 
             return jsFiles(path.join(dir, 'build')).length;
         },
@@ -160,28 +210,33 @@ const BUILD_OWNED = ['sha', 'buildSha', 'profile', 'clone', ...Object.keys(TARGE
 
 // a child's output goes to its log file, or is collected when it has none — never to stdout
 let current = null;
-const sh = (cmd, argv, opts = {}) => new Promise(resolve => {
-    const t0 = Date.now();
-    const fd = opts.logFile ? fs.openSync(opts.logFile, 'w') : null;
-    let buf = '';
-    let settled = false;
-    const child = spawn(cmd, argv, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', fd ?? 'pipe', fd ?? 'pipe'] });
-    current = child;
-    if (fd === null) for (const st of [child.stdout, child.stderr]) st.on('data', d => { buf += d; });
-    const done = code => {
-        if (settled) return;
-        settled = true;
-        current = null;
-        if (fd !== null) fs.closeSync(fd);
-        const out = fd === null ? buf : `${fs.readFileSync(opts.logFile, 'utf8')}${buf}`;
-        resolve({ code, out, s: Math.round((Date.now() - t0) / 100) / 10 });
-    };
-    child.on('error', e => {
-        buf += String(e);
-        done(-1);
+const sh = (cmd, argv, opts = {}) =>
+    new Promise(resolve => {
+        const t0 = Date.now();
+        const fd = opts.logFile ? fs.openSync(opts.logFile, 'w') : null;
+        let buf = '';
+        let settled = false;
+        const child = spawn(cmd, argv, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', fd ?? 'pipe', fd ?? 'pipe'] });
+        current = child;
+        if (fd === null)
+            for (const st of [child.stdout, child.stderr])
+                st.on('data', d => {
+                    buf += d;
+                });
+        const done = code => {
+            if (settled) return;
+            settled = true;
+            current = null;
+            if (fd !== null) fs.closeSync(fd);
+            const out = fd === null ? buf : `${fs.readFileSync(opts.logFile, 'utf8')}${buf}`;
+            resolve({ code, out, s: Math.round((Date.now() - t0) / 100) / 10 });
+        };
+        child.on('error', e => {
+            buf += String(e);
+            done(-1);
+        });
+        child.on('close', done);
     });
-    child.on('close', done);
-});
 const yarnOf = dir => {
     const rc = fs.readFileSync(path.join(dir, '.yarnrc.yml'), 'utf8');
     const m = rc.match(/^yarnPath:\s*(\S+)/m);
@@ -190,7 +245,19 @@ const yarnOf = dir => {
     return path.join(dir, m[1]);
 };
 // knobs a developer shell or .env.local can carry that change what gets built
-const SCRUB = ['INSTRUMENT_CODE', 'NODE_ENV', 'IS_CODESIGN_BUILD', 'TANSTACK_REACT_QUERY_DEV_TOOLS', 'TRANSPORT_BROWSER_PING', 'ASSET_PREFIX', 'TEST_BUILD', 'LAUNCH_ELECTRON', 'ANALYZE', 'JWS_PRIVATE_KEY_ENV', 'DESKTOP_APP_NAME'];
+const SCRUB = [
+    'INSTRUMENT_CODE',
+    'NODE_ENV',
+    'IS_CODESIGN_BUILD',
+    'TANSTACK_REACT_QUERY_DEV_TOOLS',
+    'TRANSPORT_BROWSER_PING',
+    'ASSET_PREFIX',
+    'TEST_BUILD',
+    'LAUNCH_ELECTRON',
+    'ANALYZE',
+    'JWS_PRIVATE_KEY_ENV',
+    'DESKTOP_APP_NAME',
+];
 const buildEnv = (...extras) => {
     const env = Object.assign({}, process.env, { SENTRY_AUTH_TOKEN: '' });
     for (const k of SCRUB) delete env[k];
@@ -208,7 +275,8 @@ const hasScript = (clone, dir, argv) => {
 
     return !!(pkg && pkg.scripts && pkg.scripts[argv.at(-1)]);
 };
-const fileHash = f => (exists(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 12) : null);
+const fileHash = f =>
+    exists(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 12) : null;
 // Packages a revision locks that the checkout's offline cache lacks (the target branch moved on since
 // the checkout's last install) are fetched once and kept in $PERF_AB_HOME/yarn-cache: yarn's cache
 // files are content-addressed (name + checksum), so any clone can take them. Copies are APFS clones.
@@ -235,7 +303,11 @@ const keepFetched = clone => {
     let n = 0;
     for (const f of zips(path.join(clone, '.yarn', 'cache'))) {
         if (base.has(f) || shared.has(f)) continue;
-        fs.copyFileSync(path.join(clone, '.yarn', 'cache', f), path.join(SHARED_CACHE, f), fs.constants.COPYFILE_FICLONE);
+        fs.copyFileSync(
+            path.join(clone, '.yarn', 'cache', f),
+            path.join(SHARED_CACHE, f),
+            fs.constants.COPYFILE_FICLONE,
+        );
         n += 1;
     }
 
@@ -243,19 +315,40 @@ const keepFetched = clone => {
 };
 // what run.json keeps of a fingerprint (the clone's state file has all of it)
 const compact = fp => ({
-    v: fp.v, commit: fp.commit, verified: fp.verified, release: fp.release, files: fp.files, coverageFiles: fp.coverageFiles, mixed: fp.mixed, at: fp.at,
-    compiler: Object.assign({}, fp.compiler, { areas: fp.compiler.areas.slice(0, 15), moreAreas: Math.max(0, fp.compiler.areas.length - 15) }),
-    parts: Object.fromEntries(Object.entries(fp.parts).map(([k, p]) => [k, { commit: p.commit, files: p.files, bytes: p.bytes, sentinels: p.sentinels }])),
+    v: fp.v,
+    commit: fp.commit,
+    verified: fp.verified,
+    release: fp.release,
+    files: fp.files,
+    coverageFiles: fp.coverageFiles,
+    mixed: fp.mixed,
+    at: fp.at,
+    compiler: Object.assign({}, fp.compiler, {
+        areas: fp.compiler.areas.slice(0, 15),
+        moreAreas: Math.max(0, fp.compiler.areas.length - 15),
+    }),
+    parts: Object.fromEntries(
+        Object.entries(fp.parts).map(([k, p]) => [
+            k,
+            { commit: p.commit, files: p.files, bytes: p.bytes, sentinels: p.sentinels },
+        ]),
+    ),
 });
 
 // ------------------------------------------------------------------ the revisions
 const b = run.base;
 if (!b) {
-    log('note: the revisions were not pinned by revs.mjs — no up-to-date check (fine for an A/A run or hand-picked SHAs)');
+    log(
+        'note: the revisions were not pinned by revs.mjs — no up-to-date check (fine for an A/A run or hand-picked SHAs)',
+    );
 } else if (b.state === 'behind') {
-    throw new Error(`the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.mjs, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=merge-base|merge-ref`);
+    throw new Error(
+        `the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.mjs, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=merge-base|merge-ref`,
+    );
 } else {
-    log(`revisions: ${b.state === 'up-to-date' ? `B up to date with origin/${b.branch}` : `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode}`} (pinned ${String(b.checkedAt).slice(0, 16).replace('T', ' ')})`);
+    log(
+        `revisions: ${b.state === 'up-to-date' ? `B up to date with origin/${b.branch}` : `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode}`} (pinned ${String(b.checkedAt).slice(0, 16).replace('T', ' ')})`,
+    );
 }
 
 // ------------------------------------------------------------------ progress
@@ -271,16 +364,35 @@ const record = (name, ms) => {
     // timings and status never fail a build
     writeJsonSafe(TIMINGS, { steps, updatedAt: new Date().toISOString() });
 };
-const status = { pid: process.pid, state: 'running', startedAt: new Date().toISOString(), updatedAt: null, targets: TARGETS, profile: PROFILE, sides: {}, side: null, step: null, waiting: null, etaMs: null, etaAt: null, error: null };
+const status = {
+    pid: process.pid,
+    state: 'running',
+    startedAt: new Date().toISOString(),
+    updatedAt: null,
+    targets: TARGETS,
+    profile: PROFILE,
+    sides: {},
+    side: null,
+    step: null,
+    waiting: null,
+    etaMs: null,
+    etaAt: null,
+    error: null,
+};
 const saveStatus = () => {
     status.updatedAt = new Date().toISOString();
     writeJsonSafe(path.join(run.dir, 'build-status.json'), status);
 };
-for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+for (const [sig, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+]) {
     process.once(sig, () => {
         Object.assign(status, { state: 'interrupted', error: sig });
         saveStatus();
-        log(`build interrupted by ${sig}${status.step ? ` in [${status.side} ${status.step.i}/${status.step.n}] ${status.step.name}` : ''} — run it again; finished targets are cached`);
+        log(
+            `build interrupted by ${sig}${status.step ? ` in [${status.side} ${status.step.i}/${status.step.n}] ${status.step.name}` : ''} — run it again; finished targets are cached`,
+        );
         if (current) current.kill(sig);
         // the exit handlers drop this process's lock tickets
         process.exit(code);
@@ -291,11 +403,19 @@ const waitFor = async (lock, info, what) => {
     let next = 0;
     const h = await acquire(lock, Object.assign({ kind: 'build', run: RUN_ID }, info), {
         onWait: w => {
-            status.waiting = { lock, what, holder: holderText(w.holder), ahead: w.ahead, since: new Date(Date.now() - w.waitedMs).toISOString() };
+            status.waiting = {
+                lock,
+                what,
+                holder: holderText(w.holder),
+                ahead: w.ahead,
+                since: new Date(Date.now() - w.waitedMs).toISOString(),
+            };
             if (Date.now() >= next) {
                 next = Date.now() + 30000;
                 saveStatus();
-                log(`${what}: waiting for ${lock === 'machine' ? 'the machine' : 'the clone'} · ${holderText(w.holder)}${w.ahead > 1 ? ` · ${w.ahead} ahead` : ''} · ${dur(w.waitedMs)}`);
+                log(
+                    `${what}: waiting for ${lock === 'machine' ? 'the machine' : 'the clone'} · ${holderText(w.holder)}${w.ahead > 1 ? ` · ${w.ahead} ahead` : ''} · ${dur(w.waitedMs)}`,
+                );
             }
         },
     });
@@ -315,38 +435,76 @@ const jobOf = key => {
     const side = run.sides[key];
     if (!side) throw new Error(`run.json has no side ${key}`);
     if (side.url && !side.rev) return { key, side, steps: [] };
-    if (!side.rev || String(side.rev).startsWith('<')) throw new Error(`side ${key} has no revision yet — pin the sides with revs.mjs first`);
+    if (!side.rev || String(side.rev).startsWith('<'))
+        throw new Error(`side ${key} has no revision yet — pin the sides with revs.mjs first`);
     let sha;
     try {
         sha = git(['rev-parse', '--verify', `${side.rev}^{commit}`], repo);
     } catch {
-        throw new Error(`side ${key}: ${side.rev} is not in ${repo} — pin it with revs.mjs (or git fetch origin <branch> / pull/<n>/head)`);
+        throw new Error(
+            `side ${key}: ${side.rev} is not in ${repo} — pin it with revs.mjs (or git fetch origin <branch> / pull/<n>/head)`,
+        );
     }
     const patch = side.patch ? resolveIn(run.dir, side.patch) : null;
-    const patchHash = patch ? crypto.createHash('sha256').update(fs.readFileSync(patch)).digest('hex').slice(0, 8) : null;
+    const patchHash = patch
+        ? crypto.createHash('sha256').update(fs.readFileSync(patch)).digest('hex').slice(0, 8)
+        : null;
     const variant = side.variant || (patch ? `patch-${patchHash}` : null);
     const name = `${sha.slice(0, 12)}${variant ? `-${variant}` : ''}.${PROFILE}`;
     const clone = path.join(home(), 'clones', name);
     const stateFile = path.join(clone, '.perf-ab-build.json');
-    const state = Object.assign({ sha, variant, patch, patchHash, profile: PROFILE, prep: {}, targets: {} }, exists(stateFile) ? readJson(stateFile) : {});
+    const state = Object.assign(
+        { sha, variant, patch, patchHash, profile: PROFILE, prep: {}, targets: {} },
+        exists(stateFile) ? readJson(stateFile) : {},
+    );
     state.prep ||= {};
-    const todo = TARGETS.filter(t => !builtNow.has(`${clone}:${t}`) && (args.rebuild || !(state.targets[t] && state.targets[t].ok)));
-    const prep = [...new Set(todo.flatMap(t => TARGET[t].prep))].filter(p => !builtNow.has(`${clone}:prep:${p}`) && (args.rebuild || !(state.prep[p] && state.prep[p].ok)));
+    const todo = TARGETS.filter(
+        t => !builtNow.has(`${clone}:${t}`) && (args.rebuild || !(state.targets[t] && state.targets[t].ok)),
+    );
+    const prep = [...new Set(todo.flatMap(t => TARGET[t].prep))].filter(
+        p => !builtNow.has(`${clone}:prep:${p}`) && (args.rebuild || !(state.prep[p] && state.prep[p].ok)),
+    );
     const steps = todo.length
-        ? [...(exists(clone) ? [] : ['clone']), 'checkout', 'yarn install', ...prep.flatMap(p => PREP[p].map(s => s[0])), ...todo.flatMap(t => TARGET[t].steps.map(s => s[0]))]
+        ? [
+              ...(exists(clone) ? [] : ['clone']),
+              'checkout',
+              'yarn install',
+              ...prep.flatMap(p => PREP[p].map(s => s[0])),
+              ...todo.flatMap(t => TARGET[t].steps.map(s => s[0])),
+          ]
         : [];
 
-    return { key, side, sha, patch, patchHash, variant, name, clone, stateFile, logs: path.join(clone, '.perf-ab-logs'), state, todo, prep, steps };
+    return {
+        key,
+        side,
+        sha,
+        patch,
+        patchHash,
+        variant,
+        name,
+        clone,
+        stateFile,
+        logs: path.join(clone, '.perf-ab-logs'),
+        state,
+        todo,
+        prep,
+        steps,
+    };
 };
 
 const buildSide = async (job, later) => {
     const { key, side, sha, patch, variant, name, clone, stateFile, logs, state, todo, prep } = job;
-    log(`${key} ${short(side.rev)} = ${sha.slice(0, 12)}${variant ? ` + ${variant}` : ''} · ${PROFILE}: ${todo.length ? `build ${todo.join(', ')}` : 'cached'} (${clone})`);
+    log(
+        `${key} ${short(side.rev)} = ${sha.slice(0, 12)}${variant ? ` + ${variant}` : ''} · ${PROFILE}: ${todo.length ? `build ${todo.join(', ')}` : 'cached'} (${clone})`,
+    );
     status.sides[key] = todo.length ? 'building' : 'cached';
     if (todo.length) {
         if (args.rebuild) {
             const users = cloneUsers(clone);
-            if (users.length) throw new Error(`--rebuild: ${name} is being served by ${users.map(u => `${u.label || u.kind || 'a session'}${u.run ? ` of ${u.run}` : ''} (pid ${u.pid})`).join(', ')} — wait for it, or build under another variant`);
+            if (users.length)
+                throw new Error(
+                    `--rebuild: ${name} is being served by ${users.map(u => `${u.label || u.kind || 'a session'}${u.run ? ` of ${u.run}` : ''} (pid ${u.pid})`).join(', ')} — wait for it, or build under another variant`,
+                );
         }
         let i = 0;
         // one numbered step: "[A 2/7] yarn install … (last 0:03)" … "[A 2/7] yarn install done in 0:03"
@@ -358,17 +516,25 @@ const buildSide = async (job, later) => {
             const rest = estOf(job.steps.slice(i).concat(later));
             const eta = () => {
                 const left = est === null || rest === null ? null : Math.max(0, est - (Date.now() - t0)) + rest;
-                Object.assign(status, { etaMs: left, etaAt: left === null ? null : new Date(Date.now() + left).toISOString() });
+                Object.assign(status, {
+                    etaMs: left,
+                    etaAt: left === null ? null : new Date(Date.now() + left).toISOString(),
+                });
                 saveStatus();
 
                 return left;
             };
-            Object.assign(status, { side: key, step: { i, n: job.steps.length, name: stepName, startedAt: new Date(t0).toISOString(), estMs: est } });
+            Object.assign(status, {
+                side: key,
+                step: { i, n: job.steps.length, name: stepName, startedAt: new Date(t0).toISOString(), estMs: est },
+            });
             eta();
             log(`${tag} ${stepName} …${timings[stepName] ? ` (last ${dur(timings[stepName].at(-1))})` : ''}`);
             const beat = setInterval(() => {
                 const left = eta();
-                log(`${tag} ${stepName} · ${dur(Date.now() - t0)}${est === null ? '' : ` of ≈ ${dur(est)}`}${left === null ? '' : ` · build ETA ${dur(left)} ≈ ${clock(Date.now() + left)}`}`);
+                log(
+                    `${tag} ${stepName} · ${dur(Date.now() - t0)}${est === null ? '' : ` of ≈ ${dur(est)}`}${left === null ? '' : ` · build ETA ${dur(left)} ≈ ${clock(Date.now() + left)}`}`,
+                );
             }, 30000);
             try {
                 const r = await fn();
@@ -394,37 +560,85 @@ const buildSide = async (job, later) => {
         fs.mkdirSync(logs, { recursive: true });
         await step('checkout', async () => {
             git(['-c', 'core.fsmonitor=false', 'checkout', '--quiet', '--force', '--detach', sha], clone);
-            if (git(['rev-parse', 'HEAD'], clone) !== sha) throw new Error(`checkout of ${sha} did not land in ${clone}`);
+            if (git(['rev-parse', 'HEAD'], clone) !== sha)
+                throw new Error(`checkout of ${sha} did not land in ${clone}`);
             // the clone copies the main checkout's untracked files too: a stray workspace (package.json)
             // breaks the locked install and stray sources can reach the bundle. Ignored files stay
             // (node_modules, caches, the rig's own .perf-ab-* files).
-            const stray = git(['-c', 'core.fsmonitor=false', 'clean', '-fd', '-e', '.perf-ab-*', '-e', '.env.local*'], clone).split('\n').filter(Boolean);
-            if (stray.length) log(`   removed ${stray.length} untracked path${stray.length === 1 ? '' : 's'} inherited from the checkout (${stray.slice(0, 3).map(l => l.replace(/^Removing /, '')).join(', ')}${stray.length > 3 ? ', …' : ''})`);
+            const stray = git(
+                ['-c', 'core.fsmonitor=false', 'clean', '-fd', '-e', '.perf-ab-*', '-e', '.env.local*'],
+                clone,
+            )
+                .split('\n')
+                .filter(Boolean);
+            if (stray.length)
+                log(
+                    `   removed ${stray.length} untracked path${stray.length === 1 ? '' : 's'} inherited from the checkout (${stray
+                        .slice(0, 3)
+                        .map(l => l.replace(/^Removing /, ''))
+                        .join(', ')}${stray.length > 3 ? ', …' : ''})`,
+                );
             if (patch) {
                 // the variant gets its own commit: deterministic (fixed identity, the base's date), and inlined in its bundle
-                const a = await sh('git', ['-c', 'core.fsmonitor=false', 'apply', '--index', '--whitespace=nowarn', patch], { cwd: clone });
+                const a = await sh(
+                    'git',
+                    ['-c', 'core.fsmonitor=false', 'apply', '--index', '--whitespace=nowarn', patch],
+                    { cwd: clone },
+                );
                 if (a.code !== 0) throw new Error(`patch ${patch} does not apply on ${sha.slice(0, 12)}: ${a.out}`);
                 const date = git(['show', '-s', '--format=%cI', sha], clone);
-                const who = { GIT_AUTHOR_NAME: 'suite-perf-ab', GIT_AUTHOR_EMAIL: 'perf-ab@localhost', GIT_COMMITTER_NAME: 'suite-perf-ab', GIT_COMMITTER_EMAIL: 'perf-ab@localhost', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
-                const c = await sh('git', ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify', '--allow-empty', '-m', `suite-perf-ab variant ${variant}`], { cwd: clone, env: Object.assign({}, process.env, who) });
+                const who = {
+                    GIT_AUTHOR_NAME: 'suite-perf-ab',
+                    GIT_AUTHOR_EMAIL: 'perf-ab@localhost',
+                    GIT_COMMITTER_NAME: 'suite-perf-ab',
+                    GIT_COMMITTER_EMAIL: 'perf-ab@localhost',
+                    GIT_AUTHOR_DATE: date,
+                    GIT_COMMITTER_DATE: date,
+                };
+                const c = await sh(
+                    'git',
+                    [
+                        '-c',
+                        'core.fsmonitor=false',
+                        '-c',
+                        'core.hooksPath=/dev/null',
+                        '-c',
+                        'commit.gpgsign=false',
+                        'commit',
+                        '--quiet',
+                        '--no-verify',
+                        '--allow-empty',
+                        '-m',
+                        `suite-perf-ab variant ${variant}`,
+                    ],
+                    { cwd: clone, env: Object.assign({}, process.env, who) },
+                );
                 if (c.code !== 0) throw new Error(`committing the variant ${variant} failed: ${c.out}`);
             }
             state.buildSha = git(['rev-parse', 'HEAD'], clone);
-            const dirt = git(['-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=no'], clone).split('\n').filter(Boolean);
-            log(`   tree: ${dirt.length ? `${dirt.length} changed — ${dirt.slice(0, 4).join(', ')}` : 'clean'}${patch ? ` · variant commit ${short(state.buildSha)}` : ''}`);
+            const dirt = git(['-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=no'], clone)
+                .split('\n')
+                .filter(Boolean);
+            log(
+                `   tree: ${dirt.length ? `${dirt.length} changed — ${dirt.slice(0, 4).join(', ')}` : 'clean'}${patch ? ` · variant commit ${short(state.buildSha)}` : ''}`,
+            );
             // dotenv in the webpack config reads <repo>/.env.local: the developer's settings must not reach a build
             const envLocal = path.join(clone, '.env.local');
             if (exists(envLocal)) {
                 fs.renameSync(envLocal, `${envLocal}.perf-ab-ignored`);
                 state.envLocalIgnored = true;
-                log('   .env.local inherited from the checkout: set aside (.env.local.perf-ab-ignored) — builds see the rig\'s environment only');
+                log(
+                    "   .env.local inherited from the checkout: set aside (.env.local.perf-ab-ignored) — builds see the rig's environment only",
+                );
             }
         });
         const yarn = yarnOf(clone);
         // the revision's own .nvmrc (a PR can bump Node), the same binary for install and build
         const node = args.node ? { version: 'from --node', bin: String(args.node), exact: true } : nvmrcNode(clone);
         state.node = node.version;
-        log(`   node ${node.version} (${node.bin})${node.exact ? '' : ` — .nvmrc wants ${node.want}, not installed (nvm install ${node.want}); both sides use this one`}`);
+        log(
+            `   node ${node.version} (${node.bin})${node.exact ? '' : ` — .nvmrc wants ${node.want}, not installed (nvm install ${node.want}); both sides use this one`}`,
+        );
         log(`   profile ${PROFILE}: ${PROFILES[PROFILE].about}`);
         await step('yarn install', async () => {
             // packages another clone fetched (a target branch newer than the checkout's cache): no network for them
@@ -435,20 +649,39 @@ const buildSide = async (job, later) => {
             // request"). The mirror stays on, moved from ~/.yarn (not writable from the sandbox) to
             // $PERF_AB_HOME/yarn-global: with the mirror off yarn names cache files by cache key
             // (`<pkg>-10.zip`) instead of checksum, finds none of the checkout's zips and fetches all ~3,600 again
-            const proxy = Object.fromEntries([['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy], ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy]].filter(([k, v]) => v && !process.env[k]));
-            const online = Object.assign({ YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(home(), 'yarn-global'), YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8' }, proxy);
-            const install = network => sh(node.bin, [yarn, 'install', '--immutable', '--mode=skip-build'], {
-                cwd: clone, env: buildEnv(network ? online : { YARN_ENABLE_NETWORK: '0' }), logFile: path.join(logs, network ? 'install-network.log' : 'install.log'),
-            });
+            const proxy = Object.fromEntries(
+                [
+                    ['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy],
+                    ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy],
+                ].filter(([k, v]) => v && !process.env[k]),
+            );
+            const online = Object.assign(
+                {
+                    YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(home(), 'yarn-global'),
+                    YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
+                },
+                proxy,
+            );
+            const install = network =>
+                sh(node.bin, [yarn, 'install', '--immutable', '--mode=skip-build'], {
+                    cwd: clone,
+                    env: buildEnv(network ? online : { YARN_ENABLE_NETWORK: '0' }),
+                    logFile: path.join(logs, network ? 'install-network.log' : 'install.log'),
+                });
             let network = !!args.networkInstall;
             let inst = await install(network);
             // a target branch newer than the checkout needs packages its offline cache never saw (YN0080: fetch blocked)
             if (inst.code !== 0 && !network && /YN0080/.test(inst.out)) {
-                log('   the offline cache lacks packages this revision locks — installing again with the network (registry.yarnpkg.com)');
+                log(
+                    '   the offline cache lacks packages this revision locks — installing again with the network (registry.yarnpkg.com)',
+                );
                 network = true;
                 inst = await install(true);
             }
-            if (inst.code !== 0) throw new Error(`yarn install failed (exit ${inst.code}, see ${logs}/${network ? 'install-network.log' : 'install.log'})${network ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`);
+            if (inst.code !== 0)
+                throw new Error(
+                    `yarn install failed (exit ${inst.code}, see ${logs}/${network ? 'install-network.log' : 'install.log'})${network ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`,
+                );
             if (network) {
                 const kept = keepFetched(clone);
                 if (kept) log(`   kept ${kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
@@ -463,12 +696,21 @@ const buildSide = async (job, later) => {
 
                 return 0;
             }
-            const slot = SLOT ? await waitFor('machine', { label: `build ${key} · ${stepName}` }, `[${key}] ${stepName}`) : null;
+            const slot = SLOT
+                ? await waitFor('machine', { label: `build ${key} · ${stepName}` }, `[${key}] ${stepName}`)
+                : null;
             try {
                 return await step(stepName, async () => {
                     const logFile = path.join(logs, `${stepName.replace(/[^\w.-]+/g, '-')}.log`);
-                    const r = await sh(node.bin, [yarn, ...resolveAppArgv(clone, argv)], { cwd: clone, env: buildEnv(env), logFile });
-                    if (r.code !== 0) throw new Error(`${stepName} failed (exit ${r.code}, see ${logFile}):\n${r.out.split('\n').slice(-25).join('\n')}`);
+                    const r = await sh(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
+                        cwd: clone,
+                        env: buildEnv(env),
+                        logFile,
+                    });
+                    if (r.code !== 0)
+                        throw new Error(
+                            `${stepName} failed (exit ${r.code}, see ${logFile}):\n${r.out.split('\n').slice(-25).join('\n')}`,
+                        );
 
                     return r.s;
                 });
@@ -490,10 +732,26 @@ const buildSide = async (job, later) => {
             // the bundle proves the build: its commit is the clone's HEAD, its release string the profile's
             const fp = await fingerprint({ target: t, dir, expect: state.buildSha, repo: clone, rev: state.buildSha });
             log(`   ${t} fingerprint: ${fingerprintText(fp)}`);
-            if (fp.verified !== true) throw new Error(`${t} bundle carries ${fp.mixed ? `several commits (${fp.mixed.map(short).join(', ')})` : short(fp.commit) || 'no commit'}, but the clone is at ${short(state.buildSha)} — not this revision's build`);
-            if (!fp.release || fp.release.codesign !== PROFILES[PROFILE].codesign) throw new Error(`${t} bundle is ${fp.release && fp.release.codesign ? '' : 'not '}a codesign build, the ${PROFILE} profile wants ${PROFILES[PROFILE].codesign ? 'one' : 'none'} — the build did not get its environment`);
-            if (fp.coverageFiles) throw new Error(`${t} bundle is coverage-instrumented (${fp.coverageFiles} files) — INSTRUMENT_CODE leaked into the build`);
-            state.targets[t] = { ok: true, dir, s: +s.toFixed(1), jsFiles: files, at: new Date().toISOString(), fingerprint: fp };
+            if (fp.verified !== true)
+                throw new Error(
+                    `${t} bundle carries ${fp.mixed ? `several commits (${fp.mixed.map(short).join(', ')})` : short(fp.commit) || 'no commit'}, but the clone is at ${short(state.buildSha)} — not this revision's build`,
+                );
+            if (!fp.release || fp.release.codesign !== PROFILES[PROFILE].codesign)
+                throw new Error(
+                    `${t} bundle is ${fp.release && fp.release.codesign ? '' : 'not '}a codesign build, the ${PROFILE} profile wants ${PROFILES[PROFILE].codesign ? 'one' : 'none'} — the build did not get its environment`,
+                );
+            if (fp.coverageFiles)
+                throw new Error(
+                    `${t} bundle is coverage-instrumented (${fp.coverageFiles} files) — INSTRUMENT_CODE leaked into the build`,
+                );
+            state.targets[t] = {
+                ok: true,
+                dir,
+                s: +s.toFixed(1),
+                jsFiles: files,
+                at: new Date().toISOString(),
+                fingerprint: fp,
+            };
             writeJson(stateFile, state);
             builtNow.add(`${clone}:${t}`);
         }
@@ -503,7 +761,13 @@ const buildSide = async (job, later) => {
     for (const t of Object.keys(TARGET)) {
         const st = state.targets[t];
         if (!st || !st.ok || (st.fingerprint && st.fingerprint.v === FP_VERSION) || !exists(st.dir)) continue;
-        st.fingerprint = await fingerprint({ target: t, dir: st.dir, expect: state.buildSha || sha, repo: clone, rev: state.buildSha || sha });
+        st.fingerprint = await fingerprint({
+            target: t,
+            dir: st.dir,
+            expect: state.buildSha || sha,
+            repo: clone,
+            rev: state.buildSha || sha,
+        });
         log(`   ${t} fingerprint refreshed: ${fingerprintText(st.fingerprint)}`);
         writeJson(stateFile, state);
     }
@@ -526,7 +790,9 @@ const buildSide = async (job, later) => {
     const fresh = updateRun(run, r => {
         const s = r.sides && r.sides[key];
         if (!s || s.rev !== side.rev) {
-            skipped = !s ? `side ${key} is no longer in run.json` : `side ${key} was re-pinned while it built (${short(side.rev)} → ${short(s.rev)})`;
+            skipped = !s
+                ? `side ${key} is no longer in run.json`
+                : `side ${key} was re-pinned while it built (${short(side.rev)} → ${short(s.rev)})`;
 
             return false;
         }
@@ -536,7 +802,8 @@ const buildSide = async (job, later) => {
         }
         if (setProfile) r.build = Object.assign({}, r.build, { profile: PROFILE });
     });
-    if (skipped) log(`   ${skipped} — this build is not recorded in run.json; run build.mjs again for the new revision`);
+    if (skipped)
+        log(`   ${skipped} — this build is not recorded in run.json; run build.mjs again for the new revision`);
     // later sides and the last line read the file as it is now
     for (const k of Object.keys(run)) if (!['dir', 'file'].includes(k)) delete run[k];
     Object.assign(run, fresh);
@@ -546,7 +813,9 @@ try {
     const jobs = sides.map(jobOf);
     const all = jobs.flatMap(j => j.steps);
     const total = estOf(all);
-    log(`build ${TARGETS.join(',')} · ${PROFILE} · ${jobs.map(j => `${j.key} ${j.side.url && !j.side.rev ? 'preview' : j.steps.length ? `${j.steps.length} steps` : 'cached'}`).join(', ')}${all.length ? ` · ${total === null ? 'no estimate yet (a step has never run here)' : `est ${dur(total)}, ≈ ${clock(Date.now() + total)}`}` : ''}${SLOT ? '' : ' · machine slot off'}`);
+    log(
+        `build ${TARGETS.join(',')} · ${PROFILE} · ${jobs.map(j => `${j.key} ${j.side.url && !j.side.rev ? 'preview' : j.steps.length ? `${j.steps.length} steps` : 'cached'}`).join(', ')}${all.length ? ` · ${total === null ? 'no estimate yet (a step has never run here)' : `est ${dur(total)}, ≈ ${clock(Date.now() + total)}`}` : ''}${SLOT ? '' : ' · machine slot off'}`,
+    );
     saveStatus();
     for (const [ji, planned] of jobs.entries()) {
         if (planned.side.url && !planned.side.rev) {
@@ -555,10 +824,17 @@ try {
             continue;
         }
         // one build per clone: a parallel run that needs the same commit waits here, then finds it built
-        const lock = await waitFor(`clone-${planned.name}`, { label: `build ${planned.key} ${planned.name}` }, `[${planned.key}] ${planned.name}`);
+        const lock = await waitFor(
+            `clone-${planned.name}`,
+            { label: `build ${planned.key} ${planned.name}` },
+            `[${planned.key}] ${planned.name}`,
+        );
         try {
             // read again: an earlier job (an A/A run) or another run may have built this very clone
-            await buildSide(jobOf(planned.key), jobs.slice(ji + 1).flatMap(j => j.steps));
+            await buildSide(
+                jobOf(planned.key),
+                jobs.slice(ji + 1).flatMap(j => j.steps),
+            );
         } finally {
             lock.release();
         }
@@ -569,12 +845,27 @@ try {
     const t0 = Date.now();
     const compared = compareRun(run, TARGETS);
     for (const l of compared) log(l);
-    if (compared.length) log(`   bundle comparison in ${dur(Date.now() - t0)} → run.json bundles${compared.some(l => / code-identical between sides/.test(l)) ? ' · a code-identical target is unaffected by the change: report it so, do not time it' : ''}`);
-    Object.assign(status, { state: 'finished', side: null, step: null, waiting: null, etaMs: 0, etaAt: new Date().toISOString() });
+    if (compared.length)
+        log(
+            `   bundle comparison in ${dur(Date.now() - t0)} → run.json bundles${compared.some(l => / code-identical between sides/.test(l)) ? ' · a code-identical target is unaffected by the change: report it so, do not time it' : ''}`,
+        );
+    Object.assign(status, {
+        state: 'finished',
+        side: null,
+        step: null,
+        waiting: null,
+        etaMs: 0,
+        etaAt: new Date().toISOString(),
+    });
     saveStatus();
 } catch (e) {
     Object.assign(status, { state: 'failed', error: String(e?.message ?? e).slice(0, 2000) });
     saveStatus();
     throw e;
 }
-log('run.json updated:', Object.entries(run.sides).map(([k, s]) => `${k}=${short(s.buildSha || s.sha)}${s.web ? ' web' : ''}${s.desktop ? ' desktop' : ''}`).join(', '));
+log(
+    'run.json updated:',
+    Object.entries(run.sides)
+        .map(([k, s]) => `${k}=${short(s.buildSha || s.sha)}${s.web ? ' web' : ''}${s.desktop ? ' desktop' : ''}`)
+        .join(', '),
+);

@@ -39,22 +39,26 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { cli, rig, loadDir, profileDir } from './lib.mjs';
 
-const USAGE = 'node plan.mjs --out <dir> [--platform web|desktop|both] [--passes cold,thr,warm,ctl|all] [--extra-routes /settings] [--route /] [--blocks 2] [--a old] [--b new] [--only <pass,…>] [--dry] [--port 8000] [--host localhost] [--repo <checkout>]';
-const a = cli({
-    out: { required: true },
-    platform: { default: 'web' },
-    passes: {},
-    'extra-routes': { default: '' },
-    route: { default: '/' },
-    blocks: { default: '2', number: true },
-    a: { default: 'old' },
-    b: { default: 'new' },
-    only: {},
-    dry: { type: 'boolean', default: false },
-    port: { default: '8000', number: true },
-    host: { default: 'localhost' },
-    repo: {},
-}, USAGE);
+const USAGE =
+    'node plan.mjs --out <dir> [--platform web|desktop|both] [--passes cold,thr,warm,ctl|all] [--extra-routes /settings] [--route /] [--blocks 2] [--a old] [--b new] [--only <pass,…>] [--dry] [--port 8000] [--host localhost] [--repo <checkout>]';
+const a = cli(
+    {
+        out: { required: true },
+        platform: { default: 'web' },
+        passes: {},
+        'extra-routes': { default: '' },
+        route: { default: '/' },
+        blocks: { default: '2', number: true },
+        a: { default: 'old' },
+        b: { default: 'new' },
+        only: {},
+        dry: { type: 'boolean', default: false },
+        port: { default: '8000', number: true },
+        host: { default: 'localhost' },
+        repo: {},
+    },
+    USAGE,
+);
 const LOAD = loadDir(a.out);
 const SESSIONS = path.join(LOAD, 'sessions');
 fs.mkdirSync(SESSIONS, { recursive: true });
@@ -70,13 +74,47 @@ const TABLE = {
     cold: { args: ['--case=cold'], k: 5, blocks: B, label: 'cold cache, unthrottled, 1x' },
     thr: { args: ['--case=throttled'], k: 4, blocks: B, label: 'cold cache, Fast 4G, 1x' },
     warm: { args: ['--case=warm'], k: 3, blocks: B, label: 'warm cache (3rd visit), unthrottled, 1x' },
-    ctl: { args: ['--case=cold', '--inject-ms=6000'], k: 8, blocks: 1, label: 'control: page chunk held 6000 ms on boots 1, 2 of every 4, cold, 1x' },
+    ctl: {
+        args: ['--case=cold', '--inject-ms=6000'],
+        k: 8,
+        blocks: 1,
+        label: 'control: page chunk held 6000 ms on boots 1, 2 of every 4, cold, 1x',
+    },
     cold4x: { args: ['--case=cold', '--rate=4'], k: 4, blocks: B, label: 'cold cache, unthrottled, 4x CPU' },
-    connect: { args: ['--case=throttled', '--profile=consent', '--content=@connect-device-prompt'], k: 4, blocks: B, label: 'no remembered wallet (connect screen), cold, Fast 4G, 1x' },
-    device: { args: ['--case=cold', '--device'], k: 5, blocks: B, label: 'cold cache, unthrottled, 1x, emulator connected through the Bridge', emulator: true },
-    dcold: { platform: 'desktop', args: ['--case=cold'], k: 5, blocks: B, label: 'desktop, cold launch (fresh profile copy)' },
-    dwarm: { platform: 'desktop', args: ['--case=warm'], k: 3, blocks: B, label: 'desktop, warm launch (3rd on the same profile)' },
-    dctl: { platform: 'desktop', args: ['--case=cold', '--inject-ms=3000'], k: 8, blocks: 1, label: 'desktop control: renderer entry chunk held 3000 ms on launches 1, 2 of every 4, cold' },
+    connect: {
+        args: ['--case=throttled', '--profile=consent', '--content=@connect-device-prompt'],
+        k: 4,
+        blocks: B,
+        label: 'no remembered wallet (connect screen), cold, Fast 4G, 1x',
+    },
+    device: {
+        args: ['--case=cold', '--device'],
+        k: 5,
+        blocks: B,
+        label: 'cold cache, unthrottled, 1x, emulator connected through the Bridge',
+        emulator: true,
+    },
+    dcold: {
+        platform: 'desktop',
+        args: ['--case=cold'],
+        k: 5,
+        blocks: B,
+        label: 'desktop, cold launch (fresh profile copy)',
+    },
+    dwarm: {
+        platform: 'desktop',
+        args: ['--case=warm'],
+        k: 3,
+        blocks: B,
+        label: 'desktop, warm launch (3rd on the same profile)',
+    },
+    dctl: {
+        platform: 'desktop',
+        args: ['--case=cold', '--inject-ms=3000'],
+        k: 8,
+        blocks: 1,
+        label: 'desktop control: renderer entry chunk held 3000 ms on launches 1, 2 of every 4, cold',
+    },
 };
 const platformOf = n => TABLE[n]?.platform || 'web';
 if (!['web', 'desktop', 'both'].includes(a.platform)) throw new Error('--platform is web, desktop or both');
@@ -86,25 +124,47 @@ const names = !a.passes
     ? platforms.flatMap(p => DEFAULTS[p])
     : a.passes === 'all'
       ? Object.keys(TABLE).filter(n => !TABLE[n].emulator && platforms.includes(platformOf(n)))
-      : a.passes.split(',').map(s => s.trim()).filter(Boolean);
+      : a.passes
+            .split(',')
+            .map(s => s.trim())
+            .filter(Boolean);
 const passes = [];
 for (const n of names) {
     if (!TABLE[n]) throw new Error(`unknown pass ${n} (${Object.keys(TABLE).join(', ')})`);
     passes.push({ name: n, platform: 'web', ...TABLE[n], route: a.route });
 }
-for (const r of a.extraRoutes.split(',').map(s => s.trim()).filter(Boolean)) {
-    const slug = r.replace(/^\/+|\/+$/g, '').replace(/[^a-z0-9]+/gi, '_').toLowerCase() || 'root';
-    passes.push({ name: `route_${slug}`, platform: 'web', args: ['--case=cold'], k: 3, blocks: B, label: `cold cache, unthrottled, 1x, ${r}`, route: r });
+for (const r of a.extraRoutes
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)) {
+    const slug =
+        r
+            .replace(/^\/+|\/+$/g, '')
+            .replace(/[^a-z0-9]+/gi, '_')
+            .toLowerCase() || 'root';
+    passes.push({
+        name: `route_${slug}`,
+        platform: 'web',
+        args: ['--case=cold'],
+        k: 3,
+        blocks: B,
+        label: `cold cache, unthrottled, 1x, ${r}`,
+        route: r,
+    });
 }
 const only = a.only ? a.only.split(',') : null;
 
 // every profile a pass needs must be prepared before anything is timed
 for (const p of passes) {
     const desktop = p.platform === 'desktop';
-    const prof = (p.args.find(x => x.startsWith('--profile=')) || `--profile=${desktop ? 'desktop-wallet' : 'wallet'}`).slice(10);
+    const prof = (
+        p.args.find(x => x.startsWith('--profile=')) || `--profile=${desktop ? 'desktop-wallet' : 'wallet'}`
+    ).slice(10);
     const dir = profileDir(a.out, prof);
     if (!fs.existsSync(desktop ? `${dir}.json` : path.join(dir, 'Default'))) {
-        throw new Error(`pass ${p.name} needs the "${prof}" profile: node ${path.join(import.meta.dirname, 'prep.mjs')} --out ${a.out}${desktop ? ' --platform desktop' : ''}${/wallet/.test(prof) ? ' --device' : ''}`);
+        throw new Error(
+            `pass ${p.name} needs the "${prof}" profile: node ${path.join(import.meta.dirname, 'prep.mjs')} --out ${a.out}${desktop ? ' --platform desktop' : ''}${/wallet/.test(prof) ? ' --device' : ''}`,
+        );
     }
 }
 // the Bridge the desktop app will find, once for the whole plan
@@ -112,7 +172,10 @@ let desktopTransport = null;
 if (!a.dry && passes.some(p => p.platform === 'desktop' && (!only || only.includes(p.name)))) {
     const { bridgeState } = await import('./desktop.mjs');
     const found = await bridgeState();
-    if (!['own', 'emulator', 'held'].includes(found.state)) throw new Error(`127.0.0.1:21328 is ${found.state} (${JSON.stringify(found.probe)}): another Trezor Bridge (an installed Trezor Suite, trezord?) would serve the desktop boots — quit it`);
+    if (!['own', 'emulator', 'held'].includes(found.state))
+        throw new Error(
+            `127.0.0.1:21328 is ${found.state} (${JSON.stringify(found.probe)}): another Trezor Bridge (an installed Trezor Suite, trezord?) would serve the desktop boots — quit it`,
+        );
     desktopTransport = found.state === 'held' ? 'emulator' : found.state;
 }
 
@@ -131,17 +194,44 @@ const done = s => {
         return false;
     }
 };
-log(`plan: ${sessions.length} sessions (${a.a} = A, ${a.b} = B), ${sessions.filter(done).length} already complete${desktopTransport ? ` · desktop boots find ${desktopTransport === 'own' ? 'no Bridge on 127.0.0.1:21328 (the app starts its own)' : "the rig's emulator Bridge on 127.0.0.1:21328 (emulator connected)"}` : ''}`);
+log(
+    `plan: ${sessions.length} sessions (${a.a} = A, ${a.b} = B), ${sessions.filter(done).length} already complete${desktopTransport ? ` · desktop boots find ${desktopTransport === 'own' ? 'no Bridge on 127.0.0.1:21328 (the app starts its own)' : "the rig's emulator Bridge on 127.0.0.1:21328 (emulator connected)"}` : ''}`,
+);
 if (a.dry) {
     for (const s of sessions) console.log(`${s.pass.name}-${s.n}-${s.side}${done(s) ? ' done' : ''} · ${s.pass.label}`);
     process.exit(0);
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const common = [`--out=${a.out}`, `--a=${a.a}`, `--b=${a.b}`, `--port=${a.port}`, `--host=${a.host}`, ...(a.repo ? [`--repo=${a.repo}`] : [])];
+const common = [
+    `--out=${a.out}`,
+    `--a=${a.a}`,
+    `--b=${a.b}`,
+    `--port=${a.port}`,
+    `--host=${a.host}`,
+    ...(a.repo ? [`--repo=${a.repo}`] : []),
+];
 const argvOf = s =>
     s.pass.platform === 'desktop'
-        ? [path.join(import.meta.dirname, 'boot-desktop.mjs'), `--out=${a.out}`, `--a=${a.a}`, `--b=${a.b}`, `--side=${s.side}`, `--k=${s.pass.k}`, `--session=${fileOf(s)}`, `--transport=${desktopTransport}`, ...s.pass.args]
-        : [path.join(import.meta.dirname, 'boot.mjs'), ...common, `--side=${s.side}`, `--k=${s.pass.k}`, `--route=${s.pass.route}`, `--session=${fileOf(s)}`, ...s.pass.args];
+        ? [
+              path.join(import.meta.dirname, 'boot-desktop.mjs'),
+              `--out=${a.out}`,
+              `--a=${a.a}`,
+              `--b=${a.b}`,
+              `--side=${s.side}`,
+              `--k=${s.pass.k}`,
+              `--session=${fileOf(s)}`,
+              `--transport=${desktopTransport}`,
+              ...s.pass.args,
+          ]
+        : [
+              path.join(import.meta.dirname, 'boot.mjs'),
+              ...common,
+              `--side=${s.side}`,
+              `--k=${s.pass.k}`,
+              `--route=${s.pass.route}`,
+              `--session=${fileOf(s)}`,
+              ...s.pass.args,
+          ];
 let i = 0;
 let failed = 0;
 for (const s of sessions) {

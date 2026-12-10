@@ -6,7 +6,8 @@
  */
 export default {
     name: 'emulator-accounts',
-    description: 'Real device, real data: discovery of the emulator wallet against live backends, then open accounts with history from the account menu (trusted clicks) and go back to the dashboard.',
+    description:
+        'Real device, real data: discovery of the emulator wallet against live backends, then open accounts with history from the account menu (trusted clicks) and go back to the dashboard.',
     page: 'page.js',
     cfg: { networks: ['btc'], stableMs: 3000, cycle: false },
     k: 8,
@@ -39,7 +40,8 @@ export default {
         { key: 'open.ms', label: 'Open account until its list is on screen (incl. backend)', unit: 'ms', dir: 'lower' },
         { key: 'back.taskMs', label: 'Main-thread CPU, back', unit: 'ms', dir: 'lower' },
     ],
-    check: env => (env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status'),
+    check: env =>
+        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
     valid: rec => (rec.phases.open && rec.phases.open.rows > 0 ? true : 'transaction list did not render'),
     line: rec => `rows ${rec.phases.open && rec.phases.open.rows} inp ${rec.phases.open && rec.phases.open.inpMs}`,
 };

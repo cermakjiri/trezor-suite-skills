@@ -43,7 +43,13 @@ export const parseArgs = (args = process.argv.slice(2)) => {
 
     return out;
 };
-export const list = v => (v === undefined || v === null || v === '' ? [] : String(v).split(',').map(s => s.trim()).filter(Boolean));
+export const list = v =>
+    v === undefined || v === null || v === ''
+        ? []
+        : String(v)
+              .split(',')
+              .map(s => s.trim())
+              .filter(Boolean);
 export const numbers = v => list(v).map(Number);
 
 // ------------------------------------------------------------------ files
@@ -101,7 +107,8 @@ export const runDir = ref => {
 export const loadRun = ref => {
     const dir = runDir(ref);
     const file = path.join(dir, 'run.json');
-    if (!exists(file)) throw new Error(`no run.json in ${dir} — copy ${path.join(RIG, 'templates', 'run.json')} there first`);
+    if (!exists(file))
+        throw new Error(`no run.json in ${dir} — copy ${path.join(RIG, 'templates', 'run.json')} there first`);
 
     return Object.assign(readJson(file), { dir, file });
 };
@@ -134,7 +141,8 @@ export const resolveIn = (dir, p) => {
 export const importScenario = async file => (await import(pathToFileURL(file).href)).default;
 
 // ------------------------------------------------------------------ the checkout
-export const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+export const git = (args, cwd) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const hasPlaywright = dir => !!dir && exists(path.join(dir, 'node_modules', 'playwright-core', 'package.json'));
 // the main checkout behind a worktree: parent of the common .git dir
 export const mainCheckout = cwd => {
@@ -158,7 +166,9 @@ export const repoRoot = (explicit, cwd = process.cwd()) => {
     }
     candidates.push(mainCheckout(cwd));
     for (const c of candidates) if (hasPlaywright(c)) return path.resolve(c);
-    throw new Error(`no trezor-suite checkout with node_modules/playwright-core (tried ${candidates.filter(Boolean).join(', ') || 'nothing'}); pass --repo or set SUITE_REPO`);
+    throw new Error(
+        `no trezor-suite checkout with node_modules/playwright-core (tried ${candidates.filter(Boolean).join(', ') || 'nothing'}); pass --repo or set SUITE_REPO`,
+    );
 };
 /** Resolve a package file from the checkout's node_modules (resolution only, nothing is executed). */
 export const resolveFromRepo = (repo, specifier) => createRequire(path.join(repo, 'package.json')).resolve(specifier);
@@ -176,7 +186,16 @@ export const playwright = repo => importFromRepo(repo, 'playwright-core');
 export const nvmrcNode = dir => {
     const want = fs.readFileSync(path.join(dir, '.nvmrc'), 'utf8').match(/^\s*v?(\d+\.\d+\.\d+)/m)?.[1] ?? null;
     if (want && process.version === `v${want}`) return { version: want, bin: process.execPath, exact: true, want };
-    const bin = want && path.join(process.env.NVM_DIR || path.join(os.homedir(), '.nvm'), 'versions', 'node', `v${want}`, 'bin', 'node');
+    const bin =
+        want &&
+        path.join(
+            process.env.NVM_DIR || path.join(os.homedir(), '.nvm'),
+            'versions',
+            'node',
+            `v${want}`,
+            'bin',
+            'node',
+        );
     if (bin && exists(bin)) return { version: want, bin, exact: true, want };
 
     return { version: process.versions.node, bin: process.execPath, exact: false, want };
@@ -195,8 +214,16 @@ export const nvmrcNode = dir => {
  *   preview  IS_CODESIGN_BUILD unset — what CI previews (dev.suite.sldev.cz) and the e2e builds are.
  */
 export const PROFILES = {
-    release: { env: { IS_CODESIGN_BUILD: 'true' }, codesign: true, about: 'IS_CODESIGN_BUILD=true, as released: no redux-logger, production endpoints' },
-    preview: { env: {}, codesign: false, about: 'IS_CODESIGN_BUILD unset, as CI previews: redux-logger on every dispatch, develop endpoints' },
+    release: {
+        env: { IS_CODESIGN_BUILD: 'true' },
+        codesign: true,
+        about: 'IS_CODESIGN_BUILD=true, as released: no redux-logger, production endpoints',
+    },
+    preview: {
+        env: {},
+        codesign: false,
+        about: 'IS_CODESIGN_BUILD unset, as CI previews: redux-logger on every dispatch, develop endpoints',
+    },
 };
 export const DEFAULT_PROFILE = 'release';
 /** The run's build profile: --profile, run.json build.profile, else release. */
@@ -224,17 +251,27 @@ export const sideOf = (run, key) => {
 /** The commit a side's bundle carries: build.mjs's buildSha (a variant's own commit) or sha; null for a preview. */
 export const sideCommit = s => (s && (s.buildSha || s.sha)) || null;
 /** The commit a session ran: what the page reported (env.build), else what the runner was told. */
-export const sessionCommit = d => (d && d.env && d.env.build && d.env.build.commit) || (d && d.meta && (d.meta.buildSha || d.meta.sha)) || null;
+export const sessionCommit = d =>
+    (d && d.env && d.env.build && d.env.build.commit) || (d && d.meta && (d.meta.buildSha || d.meta.sha)) || null;
 
 // ------------------------------------------------------------------ statistics
 export const finite = a => a.filter(x => typeof x === 'number' && Number.isFinite(x));
-const nearestRank = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
+const nearestRank = (sorted, p) =>
+    sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
 export const summarize = values => {
     const v = finite(values).toSorted((a, b) => a - b);
     if (!v.length) return null;
     const mean = v.reduce((s, x) => s + x, 0) / v.length;
 
-    return { n: v.length, p50: nearestRank(v, 50), p75: nearestRank(v, 75), p90: nearestRank(v, 90), min: v[0], max: v.at(-1), mean: +mean.toFixed(3) };
+    return {
+        n: v.length,
+        p50: nearestRank(v, 50),
+        p75: nearestRank(v, 75),
+        p90: nearestRank(v, 90),
+        min: v[0],
+        max: v.at(-1),
+        mean: +mean.toFixed(3),
+    };
 };
 export const median = values => {
     const v = finite(values).toSorted((a, b) => a - b);
@@ -328,9 +365,16 @@ export const separated = (a, b) => {
 // a direction is called only when every session separates and that is unlikely by chance
 // (p <= 0.1 needs at least 5 sessions in total: 2 v 3 reaches 0.1, 4 v 4 separated is p 0.029)
 export const CALL_P = 0.1;
-export const called = d => !!d && !!d.separated && d.separated !== 'overlap' && d.p !== null && d.p !== undefined && d.p <= CALL_P;
+export const called = d =>
+    !!d && !!d.separated && d.separated !== 'overlap' && d.p !== null && d.p !== undefined && d.p <= CALL_P;
 /** The smallest p permutationP can give these session counts (2 v 2: 0.333, 2 v 3: 0.1, 4 v 4: 0.029). */
-export const minP = (nA, nB) => (nA < 2 || nB < 2 ? 1 : permutationP(Array.from({ length: nA }, (_, i) => i), Array.from({ length: nB }, (_, i) => 1e6 + i)));
+export const minP = (nA, nB) =>
+    nA < 2 || nB < 2
+        ? 1
+        : permutationP(
+              Array.from({ length: nA }, (_, i) => i),
+              Array.from({ length: nB }, (_, i) => 1e6 + i),
+          );
 // a paired control lands when the metric moves by roughly this share of the injected cost
 export const LANDED_PCT = [70, 110];
 /** A session's naive landing: the % of the injected cost its total.taskMs moved (median inject − median plain). */
@@ -342,7 +386,8 @@ const has = (c, k) => !!(c[k] && Number.isFinite(c[k].landedPct));
  * else against the plain iterations' trend (`trend`, the cross-check); else the naive one (records
  * aggregated before either existed).
  */
-export const controlLanding = c => (has(c, 'neighbour') ? c.neighbour.landedPct : has(c, 'trend') ? c.trend.landedPct : naiveLanding(c));
+export const controlLanding = c =>
+    has(c, 'neighbour') ? c.neighbour.landedPct : has(c, 'trend') ? c.trend.landedPct : naiveLanding(c);
 const rangeOf = pcts => ({ range: [Math.min(...pcts), Math.max(...pcts)], median: Math.round(median(pcts)) });
 /**
  * A paired control's verdict over its sessions (R.control of a pass x rate; a session's landing is
@@ -363,7 +408,11 @@ export const controlVerdict = control => {
     if (!pcts.length) return null;
     const [lo, hi] = LANDED_PCT;
     const pairs = finite(rows.map(r => r.pairs));
-    const v = Object.assign(rangeOf(pcts), { sessions: pcts.length, pairs: pairs.length ? Math.min(...pairs) : null, basis });
+    const v = Object.assign(rangeOf(pcts), {
+        sessions: pcts.length,
+        pairs: pairs.length ? Math.min(...pairs) : null,
+        basis,
+    });
     const trend = finite(all.map(c => (has(c, 'trend') ? c.trend.landedPct : null)));
     if (basis === 'neighbour' && trend.length) v.trend = rangeOf(trend);
     const naive = finite(all.map(naiveLanding));
@@ -393,7 +442,15 @@ export const controlText = (v, where = '') => {
 // ------------------------------------------------------------------ metrics
 export const isMs = k => /(Ms|\.ms)$/.test(k) || /lag|frame(P|Max)/.test(k);
 // probe counts that follow timing, so not deterministic
-const TIMING_COUNTS = new Set(['frames', 'framesOver50', 'framesOver100', 'lagOver50', 'longTasks', 'loafs', 'interactions']);
+const TIMING_COUNTS = new Set([
+    'frames',
+    'framesOver50',
+    'framesOver100',
+    'lagOver50',
+    'longTasks',
+    'loafs',
+    'interactions',
+]);
 /** Deterministic counts: commits, layouts, fibers, the scenario's own numbers. */
 export const isCount = k => !isMs(k) && !/MiB$|\.cls$/.test(k) && !TIMING_COUNTS.has(k.split('.').at(-1));
 /** The headline metrics the report's automatic verdict cards use. */
@@ -414,11 +471,17 @@ export const passRole = (name, meta, planPass) => {
     return 'timing';
 };
 /** Role lookup for a run's file passes, explicit roles from the plan's passes first. */
-export const roleResolver = planPasses => (name, meta) => passRole(name, meta, (planPasses || []).find(p => p.name === name && !p.extends));
+export const roleResolver = planPasses => (name, meta) =>
+    passRole(
+        name,
+        meta,
+        (planPasses || []).find(p => p.name === name && !p.extends),
+    );
 /** Rows for a counting pass: the headline's counts, then any other count whose sides differ. */
 export const countKeys = (R, headline) => {
     const sides = Object.keys(R.sides);
-    const differs = k => new Set(sides.map(s => (R.metrics[k][s] && R.metrics[k][s].stats ? R.metrics[k][s].stats.p50 : null))).size > 1;
+    const differs = k =>
+        new Set(sides.map(s => (R.metrics[k][s] && R.metrics[k][s].stats ? R.metrics[k][s].stats.p50 : null))).size > 1;
     const head = (headline || []).map(h => h.key).filter(k => R.metrics[k] && isCount(k));
 
     return head.concat(Object.keys(R.metrics).filter(k => !head.includes(k) && isCount(k) && differs(k))).slice(0, 20);
@@ -455,10 +518,16 @@ export const progressText = (p, now = Date.now()) => {
     const iter = perRate && Number.isInteger(p.iteration) ? `it ${p.iteration + 1}/${p.k}` : null;
     const g = p.gate;
     const waited = g && g.since ? dur(now - Date.parse(g.since)) : null;
-    const gate = p.stage === 'pcore-wait' && g ? `· waiting for a performance core · ${g.free ?? '–'} of ${g.total} free · ${waited}`
-        : p.stage === 'ready' && g ? `· ready check, attempt ${g.attempts + 1} (last ${Math.round((g.share || 0) * 100)} % on P, ${g.ghz} GHz${g.ref ? ` of ${g.ref}` : ''}) · ${waited}` : null;
+    const gate =
+        p.stage === 'pcore-wait' && g
+            ? `· waiting for a performance core · ${g.free ?? '–'} of ${g.total} free · ${waited}`
+            : p.stage === 'ready' && g
+              ? `· ready check, attempt ${g.attempts + 1} (last ${Math.round((g.share || 0) * 100)} % on P, ${g.ghz} GHz${g.ref ? ` of ${g.ref}` : ''}) · ${waited}`
+              : null;
 
-    return [p.stage, perRate && p.rate ? `${p.rate}x` : null, iter, iter && !gate && p.phase, gate].filter(Boolean).join(' ');
+    return [p.stage, perRate && p.rate ? `${p.rate}x` : null, iter, iter && !gate && p.phase, gate]
+        .filter(Boolean)
+        .join(' ');
 };
 /**
  * A plan's sessions per pass name: [{ id, base, side, n }], numbered per side inside the file pass
@@ -480,7 +549,12 @@ export const planSessions = passes => {
     return out;
 };
 /** A cfg as a comparable string (key order does not matter). */
-export const cfgKey = cfg => JSON.stringify(Object.keys(cfg || {}).sort().map(k => [k, cfg[k]]));
+export const cfgKey = cfg =>
+    JSON.stringify(
+        Object.keys(cfg || {})
+            .sort()
+            .map(k => [k, cfg[k]]),
+    );
 /**
  * meta.timing of every complete session in out/ (run.mjs writes it): what the ETA learns from.
  * `pass` is the file's pass, so a pass that extends main counts as main; `roleOf(name, meta)`
@@ -492,7 +566,19 @@ export const timingHistory = (outDir, roleOf = passRole) => {
         const m = f.match(SESSION_FILE);
         const d = m && tryJson(path.join(outDir, f));
         const t = d && d.complete === true && d.meta && d.meta.timing;
-        if (t && Number.isFinite(t.durationMs)) out.push({ id: f.slice(0, -5), pass: m[1], role: roleOf(m[1], d.meta), cfg: d.meta.cfg, target: d.meta.target || 'web', side: m[3], k: d.meta.k, rates: d.meta.rates, finished: d.meta.finished, ...t });
+        if (t && Number.isFinite(t.durationMs))
+            out.push({
+                id: f.slice(0, -5),
+                pass: m[1],
+                role: roleOf(m[1], d.meta),
+                cfg: d.meta.cfg,
+                target: d.meta.target || 'web',
+                side: m[3],
+                k: d.meta.k,
+                rates: d.meta.rates,
+                finished: d.meta.finished,
+                ...t,
+            });
     }
 
     return out;
@@ -524,7 +610,11 @@ export const etaModel = history => {
     const samples = (pool, rate) => pool.flatMap(h => (h.iterMs && h.iterMs[rate]) || []);
     // per-iteration time at rate a / at rate b, from sessions that ran both
     const ratio = (a, b) => {
-        const r = finite(history.filter(h => h.iterMs && (h.iterMs[a] || []).length && (h.iterMs[b] || []).length).map(h => median(h.iterMs[a]) / median(h.iterMs[b])));
+        const r = finite(
+            history
+                .filter(h => h.iterMs && (h.iterMs[a] || []).length && (h.iterMs[b] || []).length)
+                .map(h => median(h.iterMs[a]) / median(h.iterMs[b])),
+        );
 
         return r.length ? { x: median(r), known: true } : { x: 1, known: false };
     };
@@ -532,7 +622,9 @@ export const etaModel = history => {
         for (const [i, pool] of pools(s).entries()) {
             const v = samples(pool, rate);
             if (v.length) return { ms: median(v), rough: i >= ROUGH_POOL };
-            const seen = [...new Set(pool.flatMap(h => Object.keys(h.iterMs || {}).filter(r => h.iterMs[r].length)))].map(Number);
+            const seen = [
+                ...new Set(pool.flatMap(h => Object.keys(h.iterMs || {}).filter(r => h.iterMs[r].length))),
+            ].map(Number);
             if (!seen.length) continue;
             const near = seen.toSorted((a, b) => Math.abs(Math.log(a / rate)) - Math.abs(Math.log(b / rate)))[0];
             const r = ratio(rate, near);
@@ -546,8 +638,13 @@ export const etaModel = history => {
     // rates; with one rate count only, all of it is per rate
     const overheadAt = s => {
         for (const [i, pool] of pools(s).entries()) {
-            const by = Object.groupBy(pool.filter(h => Number.isFinite(h.overheadMs) && h.rates && h.rates.length), h => h.rates.length);
-            const ns = Object.keys(by).map(Number).sort((a, b) => a - b);
+            const by = Object.groupBy(
+                pool.filter(h => Number.isFinite(h.overheadMs) && h.rates && h.rates.length),
+                h => h.rates.length,
+            );
+            const ns = Object.keys(by)
+                .map(Number)
+                .sort((a, b) => a - b);
             if (!ns.length) continue;
             const med = n => median(by[n].map(h => h.overheadMs));
             const [n1, n2] = [ns[0], ns.at(-1)];
@@ -603,7 +700,10 @@ export const etaModel = history => {
         for (const pool of pools(s).slice(0, ROUGH_POOL)) {
             const v = samples(pool, rate);
             if (v.length) return median(v);
-            const other = [...new Set(pool.flatMap(h => Object.keys(h.iterMs || {})))].map(r => samples(pool, r)).filter(x => x.length).map(median);
+            const other = [...new Set(pool.flatMap(h => Object.keys(h.iterMs || {})))]
+                .map(r => samples(pool, r))
+                .filter(x => x.length)
+                .map(median);
             if (other.length) return Math.max(...other);
         }
 
@@ -638,9 +738,17 @@ export const powerState = () => {
         lowPower = forced === 'lowpower';
     } else if (process.platform === 'darwin') {
         try {
-            const batt = execFileSync('pmset', ['-g', 'batt'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+            const batt = execFileSync('pmset', ['-g', 'batt'], {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+                timeout: 5000,
+            });
             source = /'AC Power'/.test(batt) ? 'ac' : /'Battery Power'/.test(batt) ? 'battery' : 'unknown';
-            const g = execFileSync('pmset', ['-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+            const g = execFileSync('pmset', ['-g'], {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'ignore'],
+                timeout: 5000,
+            });
             // powermode: 0 automatic, 1 low power, 2 high power
             const m = g.match(/^\s*lowpowermode\s+(\d)/m) || g.match(/^\s*powermode\s+(\d)/m);
             if (m) lowPower = m[1] === '1';
@@ -654,7 +762,8 @@ export const powerState = () => {
     return { source, lowPower, ok, text, at: new Date().toISOString() };
 };
 /** A session's power record as one comparable word: 'ac', 'battery', 'ac+lowpower', … or null when unknown. */
-export const powerKey = p => (p && p.source && p.source !== 'unknown' ? `${p.source}${p.lowPower ? '+lowpower' : ''}` : null);
+export const powerKey = p =>
+    p && p.source && p.source !== 'unknown' ? `${p.source}${p.lowPower ? '+lowpower' : ''}` : null;
 /** A duration as m:ss, h:mm:ss from an hour on (or always with `hours`); '–' when unknown. */
 export const dur = (ms, hours = false) => {
     if (typeof ms !== 'number' || !Number.isFinite(ms)) return '–';

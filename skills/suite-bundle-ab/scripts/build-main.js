@@ -39,7 +39,10 @@ const fail = message => {
 const profile = process.env.CODESIGN ? 'release' : 'preview';
 const allowDirty = !!process.env.ALLOW_DIRTY;
 
-const git = args => execSync(`git ${args}`, { cwd: repoRoot, maxBuffer: 1 << 28 }).toString().trim();
+const git = args =>
+    execSync(`git ${args}`, { cwd: repoRoot, maxBuffer: 1 << 28 })
+        .toString()
+        .trim();
 // ALLOW_DIRTY (ab.sh --worktree): the uncommitted tree is the side, it must only not change
 const treeState = () => git('diff HEAD --binary');
 const treeAtStart = allowDirty ? treeState() : null;
@@ -62,9 +65,14 @@ const appRoot = ['suite-app', 'suite'].find(root =>
 // into packages/suite-desktop/dist, with the same config shape.
 const legacyMainDir = path.join(repoRoot, 'packages', 'suite-desktop-core');
 const isLegacyLayout = !appRoot && fs.existsSync(path.join(legacyMainDir, 'webpack', 'core.webpack.config.ts'));
-if (!appRoot && !isLegacyLayout) fail('no desktop-app-main/webpack/core.webpack.config.ts under suite-app/ or suite/, and no packages/suite-desktop-core/webpack/core.webpack.config.ts');
+if (!appRoot && !isLegacyLayout)
+    fail(
+        'no desktop-app-main/webpack/core.webpack.config.ts under suite-app/ or suite/, and no packages/suite-desktop-core/webpack/core.webpack.config.ts',
+    );
 const mainDir = isLegacyLayout ? legacyMainDir : path.join(repoRoot, appRoot, 'desktop-app-main');
-const appDir = isLegacyLayout ? path.join(repoRoot, 'packages', 'suite-desktop') : path.join(repoRoot, appRoot, 'desktop-app');
+const appDir = isLegacyLayout
+    ? path.join(repoRoot, 'packages', 'suite-desktop')
+    : path.join(repoRoot, appRoot, 'desktop-app');
 const distDir = path.join(appDir, 'dist');
 
 // The config reads these when it loads, and `git rev-parse HEAD` from the cwd.
@@ -85,7 +93,9 @@ if (path.resolve(config.output.path) !== distDir) fail(`output.path ${config.out
 config.plugins = config.plugins.filter(p => !(p instanceof webpack.ProgressPlugin));
 
 const appPkg = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8'));
-const suiteVersion = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages', 'suite', 'package.json'), 'utf8')).suiteVersion;
+const suiteVersion = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'packages', 'suite', 'package.json'), 'utf8'),
+).suiteVersion;
 const appRequire = createRequire(path.join(appDir, 'package.json'));
 const electronVersion = (() => {
     try {
@@ -106,7 +116,8 @@ webpack(config).run((err, stats) => {
     }
     const buildSeconds = (Date.now() - t0) / 1000;
     if (!stats.compilation.options.optimization.minimize) fail('not minified: not a production build');
-    if (!fs.existsSync(path.join(distDir, 'app.js')) || !fs.existsSync(path.join(distDir, 'preload.js'))) fail('dist lacks app.js or preload.js');
+    if (!fs.existsSync(path.join(distDir, 'app.js')) || !fs.existsSync(path.join(distDir, 'preload.js')))
+        fail('dist lacks app.js or preload.js');
     assertRevision('after build');
 
     const files = [];
@@ -123,7 +134,13 @@ webpack(config).run((err, stats) => {
         const buf = fs.readFileSync(path.join(distDir, f));
         return { file: f, raw: buf.length, gzip: f.endsWith('.js') ? zlib.gzipSync(buf, { level: 9 }).length : null };
     });
-    const commitIn = sized.filter(f => f.file.endsWith('.js') && fs.readFileSync(path.join(distDir, f.file), 'utf8').includes(expectedSha.slice(0, 10))).map(f => f.file);
+    const commitIn = sized
+        .filter(
+            f =>
+                f.file.endsWith('.js') &&
+                fs.readFileSync(path.join(distDir, f.file), 'utf8').includes(expectedSha.slice(0, 10)),
+        )
+        .map(f => f.file);
     if (!commitIn.includes('app.js')) fail(`dist/app.js does not carry ${expectedSha.slice(0, 10)}`);
 
     const keep = path.join(outDir, `${label}-desktop-main`);
@@ -163,16 +180,29 @@ webpack(config).run((err, stats) => {
             if (fs.existsSync(dest)) return null;
         }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.cpSync(real, dest, { recursive: true, dereference: true, mode: fs.constants.COPYFILE_FICLONE, filter: src => !src.slice(real.length).includes(`${path.sep}node_modules${path.sep}`) && path.basename(src) !== 'node_modules' });
+        fs.cpSync(real, dest, {
+            recursive: true,
+            dereference: true,
+            mode: fs.constants.COPYFILE_FICLONE,
+            filter: src =>
+                !src.slice(real.length).includes(`${path.sep}node_modules${path.sep}`) &&
+                path.basename(src) !== 'node_modules',
+        });
         externals.push({ name, version: pkg.version, nested: dest !== path.join(keep, 'node_modules', name) });
-        for (const dep of Object.keys({ ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) })) copyPackage(dep, real, dest);
+        for (const dep of Object.keys({ ...(pkg.dependencies || {}), ...(pkg.optionalDependencies || {}) }))
+            copyPackage(dep, real, dest);
         return dest;
     };
     for (const dep of Object.keys(appPkg.dependencies || {})) {
-        if (!copyPackage(dep, appDir, keep) && !placed.has(dep)) fail(`runtime dependency ${dep} is not installed for ${path.relative(repoRoot, appDir)}`);
+        if (!copyPackage(dep, appDir, keep) && !placed.has(dep))
+            fail(`runtime dependency ${dep} is not installed for ${path.relative(repoRoot, appDir)}`);
     }
     // electron-builder's extraMetadata: the packaged app's version and on-disk identity
-    const pkgOut = { ...appPkg, version: suiteVersion, name: `@trezor/suite-desktop${profile === 'release' ? '' : '-dev'}` };
+    const pkgOut = {
+        ...appPkg,
+        version: suiteVersion,
+        name: `@trezor/suite-desktop${profile === 'release' ? '' : '-dev'}`,
+    };
     delete pkgOut.devDependencies;
     delete pkgOut.scripts;
     fs.writeFileSync(path.join(keep, 'package.json'), `${JSON.stringify(pkgOut, null, 2)}\n`);

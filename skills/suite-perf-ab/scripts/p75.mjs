@@ -29,8 +29,7 @@ if (!files.length) {
     process.exit(1);
 }
 
-const pick = (sorted, p) =>
-    sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
+const pick = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))];
 
 const load = f => {
     let j = JSON.parse(fs.readFileSync(f, 'utf8'));

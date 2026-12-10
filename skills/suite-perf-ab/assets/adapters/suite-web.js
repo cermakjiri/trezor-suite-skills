@@ -16,35 +16,91 @@
     const DS = '1stTestnetAddress@device_id:0';
 
     const features = {
-        vendor: 'trezor.io', major_version: 2, minor_version: 8, patch_version: 7,
-        bootloader_mode: null, device_id: 'device_id', pin_protection: true,
-        passphrase_protection: false, language: 'en-US', label: 'Perf Trezor',
-        initialized: true, revision: 'df0963ec', bootloader_hash: null, imported: null,
-        unlocked: true, firmware_present: null, backup_availability: 'NotAvailable', flags: 0,
-        model: 'T', internal_model: 'T2T1', fw_major: null, fw_minor: null, fw_patch: null,
-        fw_vendor: null, unfinished_backup: false, no_backup: false, recovery_status: 'Nothing',
-        capabilities: ['Capability_Bitcoin', 'Capability_Bitcoin_like', 'Capability_Binance',
-            'Capability_Cardano', 'Capability_Crypto', 'Capability_EOS', 'Capability_Ethereum',
-            'Capability_Monero', 'Capability_NEM', 'Capability_Ripple', 'Capability_Stellar',
-            'Capability_Tezos', 'Capability_U2F', 'Capability_Shamir', 'Capability_ShamirGroups',
-            'Capability_PassphraseEntry', 'Capability_Solana', 'Capability_Translations'],
-        backup_type: 'Bip39', sd_card_present: false, sd_protection: false,
-        wipe_code_protection: false, session_id: 'session_id',
-        passphrase_always_on_device: false, safety_checks: 'Strict',
-        auto_lock_delay_ms: 60000, display_rotation: 'North', experimental_features: false,
+        vendor: 'trezor.io',
+        major_version: 2,
+        minor_version: 8,
+        patch_version: 7,
+        bootloader_mode: null,
+        device_id: 'device_id',
+        pin_protection: true,
+        passphrase_protection: false,
+        language: 'en-US',
+        label: 'Perf Trezor',
+        initialized: true,
+        revision: 'df0963ec',
+        bootloader_hash: null,
+        imported: null,
+        unlocked: true,
+        firmware_present: null,
+        backup_availability: 'NotAvailable',
+        flags: 0,
+        model: 'T',
+        internal_model: 'T2T1',
+        fw_major: null,
+        fw_minor: null,
+        fw_patch: null,
+        fw_vendor: null,
+        unfinished_backup: false,
+        no_backup: false,
+        recovery_status: 'Nothing',
+        capabilities: [
+            'Capability_Bitcoin',
+            'Capability_Bitcoin_like',
+            'Capability_Binance',
+            'Capability_Cardano',
+            'Capability_Crypto',
+            'Capability_EOS',
+            'Capability_Ethereum',
+            'Capability_Monero',
+            'Capability_NEM',
+            'Capability_Ripple',
+            'Capability_Stellar',
+            'Capability_Tezos',
+            'Capability_U2F',
+            'Capability_Shamir',
+            'Capability_ShamirGroups',
+            'Capability_PassphraseEntry',
+            'Capability_Solana',
+            'Capability_Translations',
+        ],
+        backup_type: 'Bip39',
+        sd_card_present: false,
+        sd_protection: false,
+        wipe_code_protection: false,
+        session_id: 'session_id',
+        passphrase_always_on_device: false,
+        safety_checks: 'Strict',
+        auto_lock_delay_ms: 60000,
+        display_rotation: 'North',
+        experimental_features: false,
     };
 
     const device = {
         descriptor: { apiType: 'usb', id: 'device_id' },
-        id: 'device_id', path: '', label: 'Perf Trezor', firmware: 'valid',
-        status: 'available', mode: 'normal', type: 'acquired',
+        id: 'device_id',
+        path: '',
+        label: 'Perf Trezor',
+        firmware: 'valid',
+        status: 'available',
+        mode: 'normal',
+        type: 'acquired',
         state: { staticSessionId: DS, sessionId: 'session_id', useEmptyPassphrase: true },
-        features, unavailableCapabilities: {}, firmwareType: 'Universal',
-        name: 'Trezor Model T', availableTranslations: [], useEmptyPassphrase: true,
-        remember: true, connected: false, available: false, instance: undefined, ts: 1,
-        buttonRequests: [], metadata: { status: 'disabled' },
+        features,
+        unavailableCapabilities: {},
+        firmwareType: 'Universal',
+        name: 'Trezor Model T',
+        availableTranslations: [],
+        useEmptyPassphrase: true,
+        remember: true,
+        connected: false,
+        available: false,
+        instance: undefined,
+        ts: 1,
+        buttonRequests: [],
+        metadata: { status: 'disabled' },
         authenticityChecks: { firmwareRevision: { success: true }, firmwareHash: { success: true } },
-        error: undefined, passwords: {},
+        error: undefined,
+        passwords: {},
     };
 
     const SPECS = [
@@ -64,21 +120,38 @@
         const b = 100000 + i * 137 + (bump || 0);
 
         return {
-            deviceState: DS, key: d + '-' + symbol + '-' + DS, index: i,
-            path: pathPrefix + i + "'", descriptor: d, accountType, symbol,
-            empty: false, visible: true,
-            balance: String(b), availableBalance: String(b),
+            deviceState: DS,
+            key: d + '-' + symbol + '-' + DS,
+            index: i,
+            path: pathPrefix + i + "'",
+            descriptor: d,
+            accountType,
+            symbol,
+            empty: false,
+            visible: true,
+            balance: String(b),
+            availableBalance: String(b),
             formattedBalance: (0.001 + i / 1000 + (bump || 0) / 1e8).toFixed(8),
-            tokens: withTokens ? [0, 1, 2].map(t => ({
-                type: 'ERC20', contract: '0xToken' + t + i, name: 'Token ' + t + '-' + i,
-                symbol: 'TK' + t, decimals: 18, balance: String((t + 1) * 1000 * (i + 1)),
-            })) : [],
-            addresses: undefined, utxo: [],
+            tokens: withTokens
+                ? [0, 1, 2].map(t => ({
+                      type: 'ERC20',
+                      contract: '0xToken' + t + i,
+                      name: 'Token ' + t + '-' + i,
+                      symbol: 'TK' + t,
+                      decimals: 18,
+                      balance: String((t + 1) * 1000 * (i + 1)),
+                  }))
+                : [],
+            addresses: undefined,
+            utxo: [],
             history: { total: 3 + (i % 7), unconfirmed: 0, tokens: 0 },
-            metadata: { key: d }, page: { index: 1, size: 25, total: 1 },
-            marker: undefined, stellarCursor: undefined,
+            metadata: { key: d },
+            page: { index: 1, size: 25, total: 1 },
+            marker: undefined,
+            stellarCursor: undefined,
             misc: networkType === 'ethereum' ? { nonce: '3' } : undefined,
-            networkType, accountLabel: undefined,
+            networkType,
+            accountLabel: undefined,
         };
     };
 
@@ -103,31 +176,57 @@
         suiteSettings: {
             settings: { language: 'en' },
             flags: { initialRun: false, discreetModeCompleted: true, securityStepsHidden: true },
-            evmSettings: undefined, seenDisconnectNotificationForDeviceIds: [],
+            evmSettings: undefined,
+            seenDisconnectNotificationForDeviceIds: [],
         },
-        devices: [device], thp: undefined, bluetooth: undefined, accounts,
+        devices: [device],
+        thp: undefined,
+        bluetooth: undefined,
+        accounts,
         walletSettings: { enabledNetworks: ['btc', 'eth', 'ltc', 'bch'] },
-        tradingTrades: [], historicRates: [], graph: [],
+        tradingTrades: [],
+        historicRates: [],
+        graph: [],
         analytics: { enabled: false, confirmed: true, instanceId: 'perf', sessionId: 'perf', sessionStart: 1 },
-        metadata: undefined, txs: [], phishing: [], phishingMetadata: undefined,
-        messageSystem: undefined, backendSettings: [], sendFormDrafts: [], receive: [],
-        formDrafts: [], coinjoinAccounts: [], coinjoinDebugSettings: undefined,
-        tokenManagement: [], persistentDeviceData: [], connect: undefined, explorer: [],
-        bioAuth: undefined, firmware: undefined, suiteSyncSettings: undefined,
-        suiteSyncOwners: [], suiteSyncQuotaManager: undefined, featureFeedback: undefined,
-        discreetMode: undefined, debug: undefined,
+        metadata: undefined,
+        txs: [],
+        phishing: [],
+        phishingMetadata: undefined,
+        messageSystem: undefined,
+        backendSettings: [],
+        sendFormDrafts: [],
+        receive: [],
+        formDrafts: [],
+        coinjoinAccounts: [],
+        coinjoinDebugSettings: undefined,
+        tokenManagement: [],
+        persistentDeviceData: [],
+        connect: undefined,
+        explorer: [],
+        bioAuth: undefined,
+        firmware: undefined,
+        suiteSyncSettings: undefined,
+        suiteSyncOwners: [],
+        suiteSyncQuotaManager: undefined,
+        featureFeedback: undefined,
+        discreetMode: undefined,
+        debug: undefined,
     });
 
     const A = {
         name: 'suite-web',
         seeded: false,
-        device, makeAccounts, basePayload,
+        device,
+        makeAccounts,
+        basePayload,
         sizes: { small: 60, large: 200 },
         cache: null,
 
         // usePlaywright only exposes the store when window.Playwright was truthy at mount time,
         // which is why the core must be an init script.
-        ready() { return !!window.store; },
+        ready() {
+            return !!window.store;
+        },
 
         seed() {
             A.set([]);
@@ -144,27 +243,39 @@
             window.store.dispatch({ type: '@storage/load', payload: basePayload(accounts) });
         },
 
-        prepare(n, withTokens, bump) { A.cache = makeAccounts(n, withTokens, bump); return A.cache.length; },
+        prepare(n, withTokens, bump) {
+            A.cache = makeAccounts(n, withTokens, bump);
+            return A.cache.length;
+        },
 
         selectors: {
-            rows() { return document.querySelectorAll('[data-testid^="@account-menu/"]').length; },
+            rows() {
+                return document.querySelectorAll('[data-testid^="@account-menu/"]').length;
+            },
             // Innermost scroller holding account rows: develop scrolls the AccountsMenu container,
             // a virtualized branch scrolls the list's own container.
             scroller() {
                 const cands = [];
                 document.querySelectorAll('div').forEach(el => {
                     const cs = getComputedStyle(el);
-                    if (/auto|scroll/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 20
-                        && el.querySelector('[data-testid^="@account-menu/"]')) cands.push(el);
+                    if (
+                        /auto|scroll/.test(cs.overflowY) &&
+                        el.scrollHeight > el.clientHeight + 20 &&
+                        el.querySelector('[data-testid^="@account-menu/"]')
+                    )
+                        cands.push(el);
                 });
 
                 return cands.length ? cands[cands.length - 1] : null;
             },
             searchInput() {
-                return document.querySelector('input[data-testid="@account-menu/search-input"]')
-                    || document.querySelector('[data-testid^="@account-menu/search-input"] input')
-                    || Array.from(document.querySelectorAll('input'))
-                        .find(i => /search/i.test(i.getAttribute('data-testid') || ''));
+                return (
+                    document.querySelector('input[data-testid="@account-menu/search-input"]') ||
+                    document.querySelector('[data-testid^="@account-menu/search-input"] input') ||
+                    Array.from(document.querySelectorAll('input')).find(i =>
+                        /search/i.test(i.getAttribute('data-testid') || ''),
+                    )
+                );
             },
         },
 
@@ -185,7 +296,10 @@
                 return H.repeat('S1', {
                     k,
                     reset: () => A.set([]),
-                    act: () => { A.set(A.cache); return { rows: A.selectors.rows() }; },
+                    act: () => {
+                        A.set(A.cache);
+                        return { rows: A.selectors.rows() };
+                    },
                 });
             },
 
@@ -237,8 +351,13 @@
                 A.prepare(n, tokens);
 
                 return H.scroll('S2', {
-                    k, frames, oneWay,
-                    setup: async () => { A.set(A.cache); await H.settle(500); },
+                    k,
+                    frames,
+                    oneWay,
+                    setup: async () => {
+                        A.set(A.cache);
+                        await H.settle(500);
+                    },
                     el: A.selectors.scroller,
                 });
             },
@@ -265,10 +384,11 @@
                     route: { name: 'settings-index', pattern: '/settings', app: 'settings', params: undefined },
                     params: undefined,
                 };
-                const go = where => window.store.dispatch({
-                    type: 'router/routerLocationChange',
-                    payload: where,
-                });
+                const go = where =>
+                    window.store.dispatch({
+                        type: 'router/routerLocationChange',
+                        payload: where,
+                    });
 
                 // Prove the toggle actually moves the app before measuring it, so a route change
                 // that no-ops reports an error instead of a suspiciously fast zero.
@@ -286,7 +406,10 @@
                     k,
                     reset: () => go(settings),
                     resetSettleMs: 200,
-                    act: () => { go(wallet); return { rows: A.selectors.rows() }; },
+                    act: () => {
+                        go(wallet);
+                        return { rows: A.selectors.rows() };
+                    },
                 });
             },
 

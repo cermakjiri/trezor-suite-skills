@@ -68,20 +68,20 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 
 ## The rig
 
-| `node <skill>/rig/…` | Does | Sandbox |
-| --- | --- | --- |
-| `revs.mjs --run=<id> --pr=<n>` / `--branch=<b>` | pin A and B, up-to-date check | on |
-| `preflight.mjs [--run=<id>]` | machine, power, builds, bundles | either |
-| `build.mjs --run=<id> --targets=web[,desktop]` | build both sides, compare bundles | on |
-| `fingerprint.mjs` · `bundlediff.mjs --run=<id>` | what a build is · do the sides differ | on |
-| `open.mjs --run=<id> --side=B` | one side open for the MCPs | **off**, bg |
-| `run.mjs --run=<id> --side=A --out=<f>` | one page session | **off** |
-| `plan.mjs --run=<id> [--only=counts,pilot]` | the plan, resumable | **off**, bg |
-| `status.mjs --run=<id> [--watch \| --events]` | where it stands · Monitor events | on |
-| `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report | on |
-| `attr.mjs <x.cpuprofile> --run=<id> --side=A` | CPU profile → source | on |
-| `fnbench.mjs --config=<file> [--run=<id>] [--dry]` | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg |
-| `tenv.mjs up \| prepare \| down` · `cleanup.mjs` | emulator · disk | **off** · on |
+| `node <skill>/rig/…`                                                  | Does                                                                                  | Sandbox      |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------ |
+| `revs.mjs --run=<id> --pr=<n>` / `--branch=<b>`                       | pin A and B, up-to-date check                                                         | on           |
+| `preflight.mjs [--run=<id>]`                                          | machine, power, builds, bundles                                                       | either       |
+| `build.mjs --run=<id> --targets=web[,desktop]`                        | build both sides, compare bundles                                                     | on           |
+| `fingerprint.mjs` · `bundlediff.mjs --run=<id>`                       | what a build is · do the sides differ                                                 | on           |
+| `open.mjs --run=<id> --side=B`                                        | one side open for the MCPs                                                            | **off**, bg  |
+| `run.mjs --run=<id> --side=A --out=<f>`                               | one page session                                                                      | **off**      |
+| `plan.mjs --run=<id> [--only=counts,pilot]`                           | the plan, resumable                                                                   | **off**, bg  |
+| `status.mjs --run=<id> [--watch \| --events]`                         | where it stands · Monitor events                                                      | on           |
+| `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report                                                                   | on           |
+| `attr.mjs <x.cpuprofile> --run=<id> --side=A`                         | CPU profile → source                                                                  | on           |
+| `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                    | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
+| `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                      | emulator · disk                                                                       | **off** · on |
 
 ## Workflow
 
@@ -113,6 +113,7 @@ and returns a brief: entry points, thunks, selectors, testids, routes, mechanism
 Work it through `references/problem-classes.md` and `house-rules.md` (both to the subagent for a
 large diff); write the suspects down before measuring. The PR description is a hypothesis: shared
 code has consumers the author never measured.
+
 - **Size the workload before measuring** (`workflow-details.md`, "Input sizes in real use"): the same
   subagent brief names, per suspect, what `n` counts, every call site with what feeds it (a page-size
   constant, a whole account, a limit), how often and on which thread it runs. From that write the
@@ -143,26 +144,27 @@ names, hashes, commit, signed config) or the files that differ. `references/buil
 
 Copy `rig/templates/scenario.mjs` + `page.js` to `<run>/scenario/`, from the closest example:
 
-| Example | Shows | Targets |
-| --- | --- | --- |
-| `history-load/` | seeded store, mocked connect, the real thunk via `suite.thunk`, persistence off + a persisted negative control | web + desktop |
-| `account-switch/` | stored transactions, Node-side trusted clicks (INP), size knob | web + desktop |
-| `desktop-ipc-backend/` | code outside the renderer: a backend in an Electron utility process driven over `window.ipcProxy` (spawn and call phases), data from `it.n`, the result hashed and compared across sides (`hashes.mjs`), dispose in `after()` and `reset()`, idle-corrected renderer CPU, cold and warm (`--cfg.warm=1`) calls | desktop |
-| `emulator-accounts/` | real device, live data, waiting for discovery | web + desktop, emulator |
-| `emulator-history-load/` | the real thunk against live backends, one cold load per session | web, emulator |
-| `everyday-clicks/` | one walk through a seeded wallet, a phase per click (open an account, switch to another, open Send, type an amount, Settings and back); `plan.json` with first-walk passes (`first1`, `first4`), a large wallet (`big`: 40 accounts, 1,000 transactions) and two control sizes; `run.template.json` for two sides on different Electron versions | web + desktop |
-| `device-flows/` | the device in hand on a funded regtest wallet (`fund.mjs`, `run.template.json`): show and confirm an address, sign a payment with presses on the emulator (never sent), eject and re-sync, the session's first sync marked in the page; `scenario-live.mjs`: Buy offers, staking and Earn on production servers (`webBase`) | web + desktop, emulator |
-| `fnbench-coinjoin/` | a `fnbench.mjs` config + data module: coinjoin `getAccountInfo` old vs new by size, a one-file hybrid, a cost model for sizes the old side cannot finish | Node |
+| Example                  | Shows                                                                                                                                                                                                                                                                                                                                            | Targets                 |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| `history-load/`          | seeded store, mocked connect, the real thunk via `suite.thunk`, persistence off + a persisted negative control                                                                                                                                                                                                                                   | web + desktop           |
+| `account-switch/`        | stored transactions, Node-side trusted clicks (INP), size knob                                                                                                                                                                                                                                                                                   | web + desktop           |
+| `desktop-ipc-backend/`   | code outside the renderer: a backend in an Electron utility process driven over `window.ipcProxy` (spawn and call phases), data from `it.n`, the result hashed and compared across sides (`hashes.mjs`), dispose in `after()` and `reset()`, idle-corrected renderer CPU, cold and warm (`--cfg.warm=1`) calls                                   | desktop                 |
+| `emulator-accounts/`     | real device, live data, waiting for discovery                                                                                                                                                                                                                                                                                                    | web + desktop, emulator |
+| `emulator-history-load/` | the real thunk against live backends, one cold load per session                                                                                                                                                                                                                                                                                  | web, emulator           |
+| `everyday-clicks/`       | one walk through a seeded wallet, a phase per click (open an account, switch to another, open Send, type an amount, Settings and back); `plan.json` with first-walk passes (`first1`, `first4`), a large wallet (`big`: 40 accounts, 1,000 transactions) and two control sizes; `run.template.json` for two sides on different Electron versions | web + desktop           |
+| `device-flows/`          | the device in hand on a funded regtest wallet (`fund.mjs`, `run.template.json`): show and confirm an address, sign a payment with presses on the emulator (never sent), eject and re-sync, the session's first sync marked in the page; `scenario-live.mjs`: Buy offers, staking and Earn on production servers (`webBase`)                      | web + desktop, emulator |
+| `fnbench-coinjoin/`      | a `fnbench.mjs` config + data module: coinjoin `getAccountInfo` old vs new by size, a one-file hybrid, a cost model for sizes the old side cannot finish                                                                                                                                                                                         | Node                    |
 
 Contract (`references/rig.md`): `seed()`, `postInit()`, measured `phases` that resolve when the
 user-visible work is done, `after()` that restores and verifies, `valid()`. Honest scenarios:
 **one dispatch**, not many; **fresh data per iteration** (`it.n`; seed `RUN.iterations + RUN.spares
-+ 1`); **a known start** (the `route`; `reset()` when phases navigate away); **trusted input** for
-responsiveness (Node-side `page.click`; Event Timing ignores `dispatchEvent`); **two sizes** for
-anything size-sensitive, taken from step 2's cases (the usual one and a large real one, not round
-numbers), a third at the limit when the old side can finish it; counting instrumentation in its own pass; a phase that waits on its own
-gives up before `H.RUN.phaseTimeoutMs` with `{ timedOut }`. Prototype against a live build with
-`open.mjs` and the MCPs (`workflow-details.md`).
+
+- 1`); **a known start** (the `route`; `reset()`when phases navigate away); **trusted input** for
+  responsiveness (Node-side`page.click`; Event Timing ignores `dispatchEvent`); **two sizes** for
+  anything size-sensitive, taken from step 2's cases (the usual one and a large real one, not round
+  numbers), a third at the limit when the old side can finish it; counting instrumentation in its own pass; a phase that waits on its own
+  gives up before `H.RUN.phaseTimeoutMs`with`{ timedOut }`. Prototype against a live build with
+  `open.mjs` and the MCPs (`workflow-details.md`).
 
 ### 5. Core checks, then more only if it can change the result
 
@@ -171,6 +173,7 @@ Template order: `counts` (AB, k 1, 1x, `fiberStats`: no timing claims), `pilot` 
 extra sizes and negative controls after; `more` only when named. Only `timing` passes carry a
 verdict (other roles: `counts`, `trial`, `control`). Run `plan.mjs --only=counts,pilot`, read the
 counts and logs, then `plan.mjs` (sandbox off, background). The plan by itself:
+
 - runs a **size pilot** (k 1, 4x, trial, never pooled) per unmeasured timing workload: ETAs from the
   matching size (`~`: another size, re-estimated from the pass's own iterations);
 - **fails fast**: a phase timeout is not retried as is — the pass is marked failed (`drain >

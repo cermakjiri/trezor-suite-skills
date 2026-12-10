@@ -59,7 +59,11 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
     app.whenReady().then(() => {
         try {
             if (typeof session.defaultSession.registerPreloadScript === 'function') {
-                session.defaultSession.registerPreloadScript({ type: 'frame', id: 'bundle-ab-boot', filePath: preloadFile });
+                session.defaultSession.registerPreloadScript({
+                    type: 'frame',
+                    id: 'bundle-ab-boot',
+                    filePath: preloadFile,
+                });
             } else {
                 session.defaultSession.setPreloads([...session.defaultSession.getPreloads(), preloadFile]);
             }
@@ -118,10 +122,17 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
         store,
       };
     })()`;
-    const READY = 'window.__bootAB ? (window.__bootAB.content !== null && window.__bootAB.contentFrame !== null) : null';
+    const READY =
+        'window.__bootAB ? (window.__bootAB.content !== null && window.__bootAB.contentFrame !== null) : null';
 
     const metrics = () =>
-        app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, service: m.serviceName || m.name || null, creationTime: m.creationTime, cpuS: m.cpu ? m.cpu.cumulativeCPUUsage ?? null : null }));
+        app.getAppMetrics().map(m => ({
+            pid: m.pid,
+            type: m.type,
+            service: m.serviceName || m.name || null,
+            creationTime: m.creationTime,
+            cpuS: m.cpu ? (m.cpu.cumulativeCPUUsage ?? null) : null,
+        }));
 
     const inPreloadWorld = (wc, code) => wc.executeJavaScriptInIsolatedWorld(PRELOAD_WORLD, [{ code }]);
     let finishing = false;

@@ -35,7 +35,8 @@ export const connect = async () => {
     const browser = await chromium.connectOverCDP('http://127.0.0.1:9222');
     const context = browser.contexts()[0];
     // web: the served app or the blank first tab; desktop: the Suite window (file://…/index.html or suite://app/index.html)
-    const page = context.pages().find(p => p.url().startsWith(APP) || /index\.html/.test(p.url())) ?? context.pages()[0];
+    const page =
+        context.pages().find(p => p.url().startsWith(APP) || /index\.html/.test(p.url())) ?? context.pages()[0];
     page.setDefaultTimeout(30_000);
     if (TARGET === 'web') {
         // Exposes window.store and window.TrezorConnect on every load of the production build. Registered per
@@ -89,7 +90,10 @@ export const onboard = async ({ page }, { networks, debugMenu = false } = {}) =>
     await page.getByTestId('@suite-layout/body').waitFor();
     if (networks) {
         // the payload is an object: a bare array is ignored
-        await dispatch(page, { type: '@wallet-settings/change-networks', payload: { enabledNetworks: networks, supportedNetworks: networks } });
+        await dispatch(page, {
+            type: '@wallet-settings/change-networks',
+            payload: { enabledNetworks: networks, supportedNetworks: networks },
+        });
     }
 };
 
@@ -107,7 +111,10 @@ export const waitForDiscovery = async (page, timeoutMs = 180_000) => {
 // What a user reads in an element, on one line.
 export const text = locator => locator.evaluate(el => el.innerText.replace(/\s+/g, ' ').trim());
 export const texts = (page, selector) =>
-    page.evaluate(sel => [...document.querySelectorAll(sel)].map(el => el.innerText.replace(/\s+/g, ' ').trim()), selector);
+    page.evaluate(
+        sel => [...document.querySelectorAll(sel)].map(el => el.innerText.replace(/\s+/g, ' ').trim()),
+        selector,
+    );
 
 /**
  * Writes the flow's dump to <WORK>/out/<pair>-<flow>-<before|after>.json (trial-<flow>.json under `rc.sh trial`).
@@ -148,7 +155,9 @@ export const suiteTool = (page, name, params = {}) =>
                 if (t) return JSON.parse(JSON.stringify((await t.execute(p)) ?? null));
                 await new Promise(r => setTimeout(r, 200));
             }
-            throw new Error(`no suite tool ${n}: an ungated build (enableAutomationTools before the load) or one without the tools`);
+            throw new Error(
+                `no suite tool ${n}: an ungated build (enableAutomationTools before the load) or one without the tools`,
+            );
         },
         [name, params],
     );
@@ -173,8 +182,12 @@ export const pinExperimentVariant = async (page, experimentId, variant, timeoutM
         if (g.variant === variant) inclusion = start;
         start += g.percentage;
     }
-    if (inclusion === null) throw new Error(`experiment ${experimentId} has no variant ${variant}: ${JSON.stringify(groups)}`);
-    await dispatch(page, { type: '@message-system/setExperimentsInclusionOverride', payload: { id: experimentId, inclusion } });
+    if (inclusion === null)
+        throw new Error(`experiment ${experimentId} has no variant ${variant}: ${JSON.stringify(groups)}`);
+    await dispatch(page, {
+        type: '@message-system/setExperimentsInclusionOverride',
+        payload: { id: experimentId, inclusion },
+    });
 
     return { groups, inclusion };
 };

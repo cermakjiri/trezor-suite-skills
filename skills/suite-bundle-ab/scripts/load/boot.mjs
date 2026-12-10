@@ -28,32 +28,57 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { cli, log, rig, locks, sideOf, loadDir, pageSpec, commitProof, createServer, originOf, repoFor, chromiumOf, launchArgs, ensureDevice, BRIDGE, contextOptions, NET, initScript, clearCaches, sideProfileDir } from './lib.mjs';
+import {
+    cli,
+    log,
+    rig,
+    locks,
+    sideOf,
+    loadDir,
+    pageSpec,
+    commitProof,
+    createServer,
+    originOf,
+    repoFor,
+    chromiumOf,
+    launchArgs,
+    ensureDevice,
+    BRIDGE,
+    contextOptions,
+    NET,
+    initScript,
+    clearCaches,
+    sideProfileDir,
+} from './lib.mjs';
 
-const USAGE = 'node boot.mjs --out <dir> --side A|B --session <file> [--a old] [--b new] [--case cold|throttled|warm] [--route /] [--content auto|<testid>] [--group <name>] [--profile wallet|consent|<dir>] [--k 5] [--rate 1] [--inject-ms 0] [--device] [--warm-visits 2] [--timeout-ms 90000] [--settle-ms 1500] [--port 8000] [--host localhost] [--headed] [--repo <checkout>]';
-const a = cli({
-    out: { required: true },
-    side: { required: true },
-    session: { required: true },
-    a: { default: 'old' },
-    b: { default: 'new' },
-    case: { default: 'cold' },
-    route: { default: '/' },
-    content: { default: 'auto' },
-    group: {},
-    profile: { default: 'wallet' },
-    k: { default: '5', number: true },
-    rate: { default: '1', number: true },
-    'inject-ms': { default: '0', number: true },
-    device: { type: 'boolean', default: false },
-    'warm-visits': { default: '2', number: true },
-    'timeout-ms': { default: '90000', number: true },
-    'settle-ms': { default: '1500', number: true },
-    port: { default: '8000', number: true },
-    host: { default: 'localhost' },
-    headed: { type: 'boolean', default: false },
-    repo: {},
-}, USAGE);
+const USAGE =
+    'node boot.mjs --out <dir> --side A|B --session <file> [--a old] [--b new] [--case cold|throttled|warm] [--route /] [--content auto|<testid>] [--group <name>] [--profile wallet|consent|<dir>] [--k 5] [--rate 1] [--inject-ms 0] [--device] [--warm-visits 2] [--timeout-ms 90000] [--settle-ms 1500] [--port 8000] [--host localhost] [--headed] [--repo <checkout>]';
+const a = cli(
+    {
+        out: { required: true },
+        side: { required: true },
+        session: { required: true },
+        a: { default: 'old' },
+        b: { default: 'new' },
+        case: { default: 'cold' },
+        route: { default: '/' },
+        content: { default: 'auto' },
+        group: {},
+        profile: { default: 'wallet' },
+        k: { default: '5', number: true },
+        rate: { default: '1', number: true },
+        'inject-ms': { default: '0', number: true },
+        device: { type: 'boolean', default: false },
+        'warm-visits': { default: '2', number: true },
+        'timeout-ms': { default: '90000', number: true },
+        'settle-ms': { default: '1500', number: true },
+        port: { default: '8000', number: true },
+        host: { default: 'localhost' },
+        headed: { type: 'boolean', default: false },
+        repo: {},
+    },
+    USAGE,
+);
 if (!['A', 'B'].includes(a.side)) throw new Error('--side is A or B');
 if (!['cold', 'throttled', 'warm'].includes(a.case)) throw new Error('--case is cold, throttled or warm');
 const labels = { A: a.a, B: a.b };
@@ -73,16 +98,33 @@ const templateMeta = (() => {
         return null;
     }
 })();
-if (templateMeta && templateMeta.origin !== ORIGIN) throw new Error(`profile ${TEMPLATE} was prepared on ${templateMeta.origin}, not ${ORIGIN}: its IndexedDB is invisible here (prepare it again on ${ORIGIN}, or pass the prep's --host and --port)`);
-if (a.device && !templateMeta?.emulator?.deviceId) throw new Error(`--device needs a profile whose prep recorded the emulator it remembers (${TEMPLATE}.json has no emulator.deviceId): prep.mjs --device`);
+if (templateMeta && templateMeta.origin !== ORIGIN)
+    throw new Error(
+        `profile ${TEMPLATE} was prepared on ${templateMeta.origin}, not ${ORIGIN}: its IndexedDB is invisible here (prepare it again on ${ORIGIN}, or pass the prep's --host and --port)`,
+    );
+if (a.device && !templateMeta?.emulator?.deviceId)
+    throw new Error(
+        `--device needs a profile whose prep recorded the emulator it remembers (${TEMPLATE}.json has no emulator.deviceId): prep.mjs --device`,
+    );
 
 const srv = createServer({ root: side.buildDir, brDir: side.brDir, injectFiles: spec.pageFiles });
 const { chromium, version, userAgent } = await chromiumOf(repoFor(a.repo));
-const chunkPaths = Object.fromEntries(spec.chunkIds.flatMap(id => (side.summary.chunks.find(c => c.id === id)?.files || []).map(f => [`/${f}`, { id, name: spec.chunkNames[id] }])));
+const chunkPaths = Object.fromEntries(
+    spec.chunkIds.flatMap(id =>
+        (side.summary.chunks.find(c => c.id === id)?.files || []).map(f => [
+            `/${f}`,
+            { id, name: spec.chunkNames[id] },
+        ]),
+    ),
+);
 const pagePaths = new Set(spec.pageFiles.map(f => `/${f}`));
 
 const visit = async (dir, { net }) => {
-    const context = await chromium.launchPersistentContext(dir, { headless: !a.headed, args: launchArgs({ bridge: a.device }), ...contextOptions(userAgent) });
+    const context = await chromium.launchPersistentContext(dir, {
+        headless: !a.headed,
+        args: launchArgs({ bridge: a.device }),
+        ...contextOptions(userAgent),
+    });
     // requests that failed, by host (a passive listener: no interception, the HTTP cache stays on)
     const failed = {};
     let aborted = 0;
@@ -116,7 +158,11 @@ const visit = async (dir, { net }) => {
         await page.goto(`${ORIGIN}${a.route}`, { waitUntil: 'commit', timeout: a.timeoutMs });
         let timedOut = null;
         try {
-            await page.waitForFunction(() => window.__bootAB && window.__bootAB.content !== null && window.__bootAB.contentFrame !== null, null, { timeout: a.timeoutMs, polling: 250 });
+            await page.waitForFunction(
+                () => window.__bootAB && window.__bootAB.content !== null && window.__bootAB.contentFrame !== null,
+                null,
+                { timeout: a.timeoutMs, polling: 250 },
+            );
         } catch (e) {
             timedOut = String(e.message || e).split('\n')[0];
         }
@@ -125,16 +171,36 @@ const visit = async (dir, { net }) => {
             const T = window.__bootAB || {};
             if (T.check) T.check();
             const res = performance.getEntriesByType('resource').map(e => ({
-                name: e.name.replace(location.origin, '').split('?')[0], startTime: e.startTime, responseEnd: e.responseEnd,
-                transferSize: e.transferSize, decodedBodySize: e.decodedBodySize,
+                name: e.name.replace(location.origin, '').split('?')[0],
+                startTime: e.startTime,
+                responseEnd: e.responseEnd,
+                transferSize: e.transferSize,
+                decodedBodySize: e.decodedBodySize,
             }));
             const nav = performance.getEntriesByType('navigation')[0];
             return {
-                T: { loading: T.loading, bundle: T.bundle, content: T.content, contentTestid: T.contentTestid, contentFrame: T.contentFrame, longtasks: T.longtasks, calibMs: T.calibMs, bundleOpacity: T.bundleOpacity },
+                T: {
+                    loading: T.loading,
+                    bundle: T.bundle,
+                    content: T.content,
+                    contentTestid: T.contentTestid,
+                    contentFrame: T.contentFrame,
+                    longtasks: T.longtasks,
+                    calibMs: T.calibMs,
+                    bundleOpacity: T.bundleOpacity,
+                },
                 marks: performance.getEntriesByType('mark').map(m => [m.name, m.startTime]),
-                measures: performance.getEntriesByType('measure').filter(m => m.name.startsWith('suite:')).map(m => [m.name, m.startTime, m.duration]),
+                measures: performance
+                    .getEntriesByType('measure')
+                    .filter(m => m.name.startsWith('suite:'))
+                    .map(m => [m.name, m.startTime, m.duration]),
                 paint: performance.getEntriesByType('paint').map(m => [m.name, m.startTime]),
-                nav: nav && { requestStart: nav.requestStart, responseEnd: nav.responseEnd, domContentLoadedEventEnd: nav.domContentLoadedEventEnd, transferSize: nav.transferSize },
+                nav: nav && {
+                    requestStart: nav.requestStart,
+                    responseEnd: nav.responseEnd,
+                    domContentLoadedEventEnd: nav.domContentLoadedEventEnd,
+                    transferSize: nav.transferSize,
+                },
                 own: res.filter(r => r.name.startsWith('/')),
                 path: location.pathname,
                 heapMiB: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null,
@@ -157,7 +223,15 @@ const derive = (d, injected) => {
     const loadingEnd = loading.length ? loading[loading.length - 1][1] : null;
     const own = d.own || [];
     const js = own.filter(r => r.name.endsWith('.js'));
-    const chunks = own.filter(r => chunkPaths[r.name]).map(r => ({ file: r.name.replace(/^\/js\//, ''), ...chunkPaths[r.name], startTime: r.startTime, responseEnd: r.responseEnd, transferSize: r.transferSize }));
+    const chunks = own
+        .filter(r => chunkPaths[r.name])
+        .map(r => ({
+            file: r.name.replace(/^\/js\//, ''),
+            ...chunkPaths[r.name],
+            startTime: r.startTime,
+            responseEnd: r.responseEnd,
+            transferSize: r.transferSize,
+        }));
     const page = chunks.filter(r => pagePaths.has(`/js/${r.file}`));
     const chunkStart = chunks.length ? Math.min(...chunks.map(r => r.startTime)) : null;
     const chunkEnd = chunks.length ? Math.max(...chunks.map(r => r.responseEnd)) : null;
@@ -211,8 +285,14 @@ const derive = (d, injected) => {
         jsRequests: js.length,
         jsFromCache: js.filter(r => r.transferSize === 0 && r.decodedBodySize > 0).length,
         bytesBeforePage: sum(before, 'transferSize'),
-        jsBytesBeforePage: sum(before.filter(r => r.name.endsWith('.js')), 'transferSize'),
-        jsDecodedBeforePage: sum(before.filter(r => r.name.endsWith('.js')), 'decodedBodySize'),
+        jsBytesBeforePage: sum(
+            before.filter(r => r.name.endsWith('.js')),
+            'transferSize',
+        ),
+        jsDecodedBeforePage: sum(
+            before.filter(r => r.name.endsWith('.js')),
+            'decodedBodySize',
+        ),
         requestsBeforePage: before.length,
         bytesTotal: sum(own, 'transferSize'),
         calibMs: T.calibMs,
@@ -226,12 +306,42 @@ const derive = (d, injected) => {
 
 const record = {
     meta: {
-        out: path.resolve(a.out), side: a.side, label: side.name, sha: side.sha, otherLabel: other.name, otherSha: other.sha,
-        case: a.case, route: a.route, rate: a.rate, k: a.k, inject: INJECT, warmVisits: a.case === 'warm' ? a.warmVisits : 0,
-        net: a.case === 'throttled' ? NET.fast4g : null, origin: ORIGIN, profile: TEMPLATE, profileMeta: templateMeta,
-        transport: a.device ? 'bridge, emulator connected' : 'no bridge (webusb, no device)', device: null,
-        spec: { route: spec.route, routeName: spec.routeName, page: spec.page, group: spec.group, chunkIds: spec.chunkIds, chunkNames: spec.chunkNames, pageChunk: spec.pageChunk, pageFiles: spec.pageFiles, content: spec.content, testids: spec.testids, testidsTotal: spec.testidsTotal },
-        chromium: version, startedAt: new Date().toISOString(), power: rig.powerState(), loadavg: os.loadavg(), argv: process.argv.slice(2),
+        out: path.resolve(a.out),
+        side: a.side,
+        label: side.name,
+        sha: side.sha,
+        otherLabel: other.name,
+        otherSha: other.sha,
+        case: a.case,
+        route: a.route,
+        rate: a.rate,
+        k: a.k,
+        inject: INJECT,
+        warmVisits: a.case === 'warm' ? a.warmVisits : 0,
+        net: a.case === 'throttled' ? NET.fast4g : null,
+        origin: ORIGIN,
+        profile: TEMPLATE,
+        profileMeta: templateMeta,
+        transport: a.device ? 'bridge, emulator connected' : 'no bridge (webusb, no device)',
+        device: null,
+        spec: {
+            route: spec.route,
+            routeName: spec.routeName,
+            page: spec.page,
+            group: spec.group,
+            chunkIds: spec.chunkIds,
+            chunkNames: spec.chunkNames,
+            pageChunk: spec.pageChunk,
+            pageFiles: spec.pageFiles,
+            content: spec.content,
+            testids: spec.testids,
+            testidsTotal: spec.testidsTotal,
+        },
+        chromium: version,
+        startedAt: new Date().toISOString(),
+        power: rig.powerState(),
+        loadavg: os.loadavg(),
+        argv: process.argv.slice(2),
     },
     iterations: [],
     complete: false,
@@ -239,12 +349,22 @@ const record = {
 const save = () => rig.writeJsonAtomic(OUT, record);
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 
-const who = { kind: 'session', run: `bundle-ab ${path.basename(path.resolve(a.out))}`, label: `load ${a.side} ${a.case} ${a.route}` };
+const who = {
+    kind: 'session',
+    run: `bundle-ab ${path.basename(path.resolve(a.out))}`,
+    label: `load ${a.side} ${a.case} ${a.route}`,
+};
 // the rig's order: the emulator first, then the machine
-const emulatorLock = a.device ? await locks.acquire('emulator', who, { onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`) }) : null;
-const lock = locks.slotOff() ? null : await locks.acquire('machine', who, {
-    onWait: ({ ahead, holder }) => log(`queued: ${ahead} ahead, held by ${locks.holderText(holder)}`),
-});
+const emulatorLock = a.device
+    ? await locks.acquire('emulator', who, {
+          onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
+      })
+    : null;
+const lock = locks.slotOff()
+    ? null
+    : await locks.acquire('machine', who, {
+          onWait: ({ ahead, holder }) => log(`queued: ${ahead} ahead, held by ${locks.holderText(holder)}`),
+      });
 try {
     await srv.listen(a.port);
     if (a.device) {
@@ -252,9 +372,14 @@ try {
         log(`device: ${JSON.stringify(record.meta.device)}`);
     }
     const pre = srv.precompress();
-    log(`${side.name}: brotli ready for ${pre.files} files in ${(pre.ms / 1000).toFixed(1)} s · page ${spec.page || '(group)'} → group ${spec.group} · chunks ${spec.chunkIds.join(',')} · page chunk ${spec.pageChunk} · content ${spec.content === 'auto' ? `${spec.testidsTotal} page testids` : spec.content}`);
+    log(
+        `${side.name}: brotli ready for ${pre.files} files in ${(pre.ms / 1000).toFixed(1)} s · page ${spec.page || '(group)'} → group ${spec.group} · chunks ${spec.chunkIds.join(',')} · page chunk ${spec.pageChunk} · content ${spec.content === 'auto' ? `${spec.testidsTotal} page testids` : spec.content}`,
+    );
     record.meta.commitInBundle = commitProof(side.buildDir, side.sha, other.sha);
-    if (!record.meta.commitInBundle.own || record.meta.commitInBundle.other) throw new Error(`build proof failed: ${side.name} carries ${JSON.stringify(record.meta.commitInBundle)} files with its own / the other side's commit`);
+    if (!record.meta.commitInBundle.own || record.meta.commitInBundle.other)
+        throw new Error(
+            `build proof failed: ${side.name} carries ${JSON.stringify(record.meta.commitInBundle)} files with its own / the other side's commit`,
+        );
     const sessionDir = path.join(os.tmpdir(), `bundle-ab-load-${process.pid}`);
     for (let i = 0; i < a.k; i += 1) {
         const inj = INJECT > 0 && [false, true, true, false][i % 4] ? INJECT : 0;
@@ -268,7 +393,12 @@ try {
             for (let w = 0; w < a.warmVisits; w += 1) {
                 const d = await visit(dir, {});
                 const js = (d.own || []).filter(r => r.name.endsWith('.js'));
-                warm.push({ timeToPageMs: d.T.content, jsFromCache: js.filter(r => r.transferSize === 0 && r.decodedBodySize > 0).length, js: js.length, timedOut: d.timedOut });
+                warm.push({
+                    timeToPageMs: d.T.content,
+                    jsFromCache: js.filter(r => r.transferSize === 0 && r.decodedBodySize > 0).length,
+                    js: js.length,
+                    timedOut: d.timedOut,
+                });
             }
         }
         const before = { ...srv.served };
@@ -278,13 +408,21 @@ try {
         const it = derive(d, inj);
         it.i = i;
         it.warmVisits = warm;
-        it.server = { requests: srv.served.requests - before.requests, bytes: srv.served.bytes - before.bytes, injected: srv.served.injected - before.injected };
+        it.server = {
+            requests: srv.served.requests - before.requests,
+            bytes: srv.served.bytes - before.bytes,
+            injected: srv.served.injected - before.injected,
+        };
         record.iterations.push(it);
         save();
         fs.rmSync(dir, { recursive: true, force: true });
         const f = v => (typeof v === 'number' ? v.toFixed(0) : '–');
-        const failedText = Object.entries(it.failedByHost).map(([h, x]) => `${h} ×${x.n} ${x.error || ''}`.trim()).join(', ');
-        log(`${a.side} ${a.case}${a.rate !== 1 ? `@${a.rate}x` : ''} ${a.route} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · loading end ${f(it.loadingEndMs)} · suite:interactive ${f(it.marks['suite:interactive'])} · chunks ${f(it.chunkStartMs)}→${f(it.chunkEndMs)} (start vs loading end ${f(it.chunkStartVsLoadingEndMs)}) · BundleLoader ${it.bundleLoaderShown ? `${f(it.bundleLoaderMs)} ms, visible ${f(it.bundleLoaderVisibleMs)}` : 'no'} · js before page ${(it.jsBytesBeforePage / 1024).toFixed(0)} KB · cache ${it.jsFromCache}/${it.jsRequests}${failedText ? ` · FAILED REQUESTS ${failedText}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`);
+        const failedText = Object.entries(it.failedByHost)
+            .map(([h, x]) => `${h} ×${x.n} ${x.error || ''}`.trim())
+            .join(', ');
+        log(
+            `${a.side} ${a.case}${a.rate !== 1 ? `@${a.rate}x` : ''} ${a.route} #${i}${inj ? ` +${inj}ms` : ''}: page ${f(it.timeToPageMs)} (${it.contentTestid || '–'}) · loading end ${f(it.loadingEndMs)} · suite:interactive ${f(it.marks['suite:interactive'])} · chunks ${f(it.chunkStartMs)}→${f(it.chunkEndMs)} (start vs loading end ${f(it.chunkStartVsLoadingEndMs)}) · BundleLoader ${it.bundleLoaderShown ? `${f(it.bundleLoaderMs)} ms, visible ${f(it.bundleLoaderVisibleMs)}` : 'no'} · js before page ${(it.jsBytesBeforePage / 1024).toFixed(0)} KB · cache ${it.jsFromCache}/${it.jsRequests}${failedText ? ` · FAILED REQUESTS ${failedText}` : ''}${it.timedOut ? ` · TIMEOUT ${it.timedOut}` : ''}`,
+        );
     }
     fs.rmSync(sessionDir, { recursive: true, force: true });
     record.meta.powerEnd = rig.powerState();

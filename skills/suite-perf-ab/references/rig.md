@@ -54,16 +54,16 @@ fails a session or a build.
 
 ## Sandbox matrix
 
-| Script | Sandbox | Why |
-| --- | --- | --- |
-| `preflight.mjs` | either (off sees `ps`, ports, docker) | read-only |
-| `revs.mjs` | on (network: `github.com`, `api.github.com`) | fetches into the checkout's `.git` |
-| `build.mjs` | on (network: `registry.yarnpkg.com` when the cache lacks packages) | clones under `~/.local/share`, yarn, webpack |
-| `fingerprint.mjs` | on | files only |
-| `run.mjs`, `plan.mjs`, `open.mjs` | **off** | Chromium/Electron die on the Mach-port rendezvous inside it |
-| `tenv.mjs` | **off** | docker socket, local WebSocket |
-| `aggregate.mjs`, `report.mjs`, `status.mjs`, `attr.mjs`, `cleanup.mjs`, `bundlediff.mjs` | on | files only |
-| `fnbench.mjs` | on | Node processes only (`references/fnbench.md`) |
+| Script                                                                                   | Sandbox                                                            | Why                                                         |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `preflight.mjs`                                                                          | either (off sees `ps`, ports, docker)                              | read-only                                                   |
+| `revs.mjs`                                                                               | on (network: `github.com`, `api.github.com`)                       | fetches into the checkout's `.git`                          |
+| `build.mjs`                                                                              | on (network: `registry.yarnpkg.com` when the cache lacks packages) | clones under `~/.local/share`, yarn, webpack                |
+| `fingerprint.mjs`                                                                        | on                                                                 | files only                                                  |
+| `run.mjs`, `plan.mjs`, `open.mjs`                                                        | **off**                                                            | Chromium/Electron die on the Mach-port rendezvous inside it |
+| `tenv.mjs`                                                                               | **off**                                                            | docker socket, local WebSocket                              |
+| `aggregate.mjs`, `report.mjs`, `status.mjs`, `attr.mjs`, `cleanup.mjs`, `bundlediff.mjs` | on                                                                 | files only                                                  |
+| `fnbench.mjs`                                                                            | on                                                                 | Node processes only (`references/fnbench.md`)               |
 
 Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as `node rig/<x>.mjs`.
 `rsync` is denied by a permission rule here; copy with `cp -R`.
@@ -369,13 +369,13 @@ per rate (`ready`) and the renderer's normal priority per target (`pri`). `--max
 
 A phase record merges three sources:
 
-| Source | Fields |
-| --- | --- |
-| window (`ms` = phase wall time) | `ms` |
-| in-page probes, same on both sides | `commits`, `frames`, `frameP50/P95/P99/Max`, `framesOver50/100`, `jankMs`, `lagP95/P99/Max`, `lagOver50` (10 ms timer chain: input-delay proxy), `longTasks`, `longTaskMs`, `longestTaskMs`, `tbtMs`, `loafs`, `loafBlockingMs`, `loafScriptMs`, `forcedLayoutMs`, `interactions`, `inpMs` (trusted input only), `cls`, `heapPeak` (`performance.memory`, live since both launchers pass `--enable-precise-memory-info`; records from before read a bucketed value that barely moves: 45.2 MiB in every iteration of every history-load session) |
-| CDP, thread ticks | `taskMs`, `scriptMs`, `layoutMs`, `styleMs`, `otherMs` (= task − script − layout − style), `layouts`, `styleRecalcs`, `heapEndMiB`. **`otherMs` is mostly JavaScript run as microtasks** — promise continuations: thunk, reducer and middleware work after an `await` — because CDP's `ScriptDuration` counts task callbacks (timers, messages, events) but not microtasks (Chromium 151: 200 ms of busy JS in a timer → script 200, other 0; the same in a microtask or after an `await` → script 0, other 200); GC, IndexedDB and other native work are the smaller rest. In Suite, read `scriptMs + otherMs` as the JS cost, and a change in `otherMs` as JS first |
-| counting passes only (`cfg.fiberStats`) | `fibers`, `fibersRendered`, `fibersMounted`: fibers walked, rendered and mounted over the window's commits |
-| the scenario | whatever the phase returned (`rows`, `pages`, `persistMs`, …; numbers in nested objects as `<field>.<key>`, e.g. `counts.put.txs`), `injectedCalls`/`injectedMs` |
+| Source                                  | Fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| window (`ms` = phase wall time)         | `ms`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| in-page probes, same on both sides      | `commits`, `frames`, `frameP50/P95/P99/Max`, `framesOver50/100`, `jankMs`, `lagP95/P99/Max`, `lagOver50` (10 ms timer chain: input-delay proxy), `longTasks`, `longTaskMs`, `longestTaskMs`, `tbtMs`, `loafs`, `loafBlockingMs`, `loafScriptMs`, `forcedLayoutMs`, `interactions`, `inpMs` (trusted input only), `cls`, `heapPeak` (`performance.memory`, live since both launchers pass `--enable-precise-memory-info`; records from before read a bucketed value that barely moves: 45.2 MiB in every iteration of every history-load session)                                                                                                                      |
+| CDP, thread ticks                       | `taskMs`, `scriptMs`, `layoutMs`, `styleMs`, `otherMs` (= task − script − layout − style), `layouts`, `styleRecalcs`, `heapEndMiB`. **`otherMs` is mostly JavaScript run as microtasks** — promise continuations: thunk, reducer and middleware work after an `await` — because CDP's `ScriptDuration` counts task callbacks (timers, messages, events) but not microtasks (Chromium 151: 200 ms of busy JS in a timer → script 200, other 0; the same in a microtask or after an `await` → script 0, other 200); GC, IndexedDB and other native work are the smaller rest. In Suite, read `scriptMs + otherMs` as the JS cost, and a change in `otherMs` as JS first |
+| counting passes only (`cfg.fiberStats`) | `fibers`, `fibersRendered`, `fibersMounted`: fibers walked, rendered and mounted over the window's commits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| the scenario                            | whatever the phase returned (`rows`, `pages`, `persistMs`, …; numbers in nested objects as `<field>.<key>`, e.g. `counts.put.txs`), `injectedCalls`/`injectedMs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ## The scenario
 
@@ -445,19 +445,20 @@ node rig/plan.mjs --run=<id> [--plan=<file>] [--only=main,ctl] [--dry] [--retrie
 ```
 
 **Fail fast, never at the cost of precision.**
-- *Size pilot*: right before the first timing or control session, one AB pair (k 1, 4x, warm-up 0,
+
+- _Size pilot_: right before the first timing or control session, one AB pair (k 1, 4x, warm-up 0,
   role trial, `pilot-<pass>`) for every distinct workload (cfg + target) of the selected timing and
   control passes that neither a trial pass of the plan nor a finished session has measured. Its
   iteration time sizes those passes' ETAs and the first-iteration check; trial sessions are never
   pooled into a verdict. `--size-pilot=off` skips it (an emulator run, where each session costs
   minutes).
-- *Phase timeout*: a session that ended on run.mjs's phase timeout (exit 3) is not run again with
+- _Phase timeout_: a session that ended on run.mjs's phase timeout (exit 3) is not run again with
   the same configuration: its pass is marked failed with the reason (`drain > 10:00`), and when a
   trial stood in for other passes' workload (a size pilot, a pilot with their cfg) those passes too;
   their sessions are not run, the plan goes on with the other passes and lists the failures at the
   end (also in `out/failed-passes.json`, which the report reads, until a later plan completes the
   pass). Other failures are retried (`--retries`).
-- *First iteration*: the first iteration of a pass (the first session of a pass with no finished
+- _First iteration_: the first iteration of a pass (the first session of a pass with no finished
   session) that runs past `--first-iter-x` (5) × its workload's iteration time — waits for
   performance cores not counted — is stopped and its pass marked failed the same way. Single
   iterations are never dropped or trimmed.
@@ -647,7 +648,7 @@ land at 106 / 109 % paired, where median injected − median plain reads 110 / 1
 itself. The coinjoin IPC scenario has no climb and lands every way (paired 99–108 %). **Drift**: per
 timing and control session the slope of the headline CPU metric (the first headline
 `*taskMs`/`*cpuMs`, else `total.taskMs`) over its kept iterations (≥ 3), in ms and % of the session
-median an iteration (`sessions[].drift`). It is *consistent* when the median passes 1 %/it with
+median an iteration (`sessions[].drift`). It is _consistent_ when the median passes 1 %/it with
 ≥ 75 % of sessions agreeing in sign, and **flagged** (`R.drift.flagged`, `advice.drift`) only when it
 can matter: the climb over a session, |median slope| × k/2, reaches a third of what the pass reports
 — the largest |Δ| (ms, between the sides' session medians) among its called headline metrics, or
