@@ -221,9 +221,10 @@ export const proxyEnv = (mode: 'auto' | 'always' = 'auto'): Record<string, strin
     const https = process.env.HTTPS_PROXY || process.env.https_proxy || '';
     const http = process.env.HTTP_PROXY || process.env.http_proxy || '';
     if (mode === 'always') return { YARN_HTTP_PROXY: http, YARN_HTTPS_PROXY: https };
+    // one proxy serves both schemes when only one is set (registry downloads are https)
     const out: Record<string, string> = {};
-    if (https && !process.env.YARN_HTTPS_PROXY) out.YARN_HTTPS_PROXY = https;
-    if (http && !process.env.YARN_HTTP_PROXY) out.YARN_HTTP_PROXY = http;
+    if ((https || http) && !process.env.YARN_HTTPS_PROXY) out.YARN_HTTPS_PROXY = https || http;
+    if ((http || https) && !process.env.YARN_HTTP_PROXY) out.YARN_HTTP_PROXY = http || https;
 
     return out;
 };

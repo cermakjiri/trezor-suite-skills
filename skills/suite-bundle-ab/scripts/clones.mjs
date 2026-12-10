@@ -9,7 +9,7 @@
  *                rig built it: at <sha>, installed and prepped for it. Nothing in it is changed
  *                except the build dir, which `build` parks and puts back.
  *         fresh  $BUNDLE_AB_HOME/clones/<sha12> (default ~/.local/share/suite-bundle-ab/clones),
- *                an APFS clonefile copy of the main checkout (the rig's clone.py, ~20 s, no extra
+ *                an APFS clonefile copy of the main checkout (shared/clonefile.py, ~20 s, no extra
  *                space until files change), checked out at <sha>, cleaned of untracked files,
  *                installed with `yarn install --immutable --mode=skip-build` and its message-system
  *                config regenerated. Reused by later runs.
@@ -23,10 +23,10 @@
  *   node clones.mjs restore --clone <dir>
  *       Puts back a build dir that a killed run left parked (build does this by itself first).
  *
- * Shares the rig's locks ($PERF_AB_HOME/locks): `clone-<name>` around everything that touches a
- * clone (the rig builds into the same clones), `machine` around the webpack build (no build next to
- * a timed session of any run; PERF_AB_SLOT=off skips it). Refuses a rig clone whose build a live
- * suite-perf-ab session is serving.
+ * Shares the rig's locks ($PERF_AB_HOME/locks, the suite-skills repo's shared/lock.ts): `clone-<name>`
+ * around everything that touches a clone (the rig builds into the same clones), `machine` around the
+ * webpack build (no build next to a timed session of any run or another skill's heavy work;
+ * PERF_AB_SLOT=off skips it). Refuses a rig clone whose build a live suite-perf-ab session is serving.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,14 +34,21 @@ import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
+// The rig's clones, locks and clone copy are the suite-skills repo's shared/ (import.meta.url is this file's real path).
+import { acquire, alive, cloneUsers, holderText, perfAbHome as perfHome, slotOff } from '../../../shared/lock.ts';
+import {
+    CLONEFILE,
+    keepFetched,
+    mainCheckout,
+    repairManifests,
+    messageSystem,
+    proxyEnv,
+    seedCache,
+    yarnPathOf,
+    zipsIn,
+} from '../../../shared/worktree.ts';
+
 const SCRIPTS = import.meta.dirname;
-const RIG = path.join(os.homedir(), '.claude', 'skills', 'suite-perf-ab', 'rig');
-if (!fs.existsSync(path.join(RIG, 'locks.mjs'))) {
-    console.error(`FATAL the suite-perf-ab rig is missing (${RIG}); clone mode uses its clones, locks and clone.py`);
-    process.exit(2);
-}
-const { home: perfHome } = await import(path.join(RIG, 'lib.mjs'));
-const { acquire, holderText, cloneUsers, slotOff } = await import(path.join(RIG, 'locks.mjs'));
 
 const [cmd, ...rest] = process.argv.slice(2);
 const parseOrExit = config => {
@@ -114,14 +121,6 @@ const BUILD_DIRS = {
 };
 const PARKED = '.bundle-ab-parked';
 const markerOf = clone => path.join(clone, '.bundle-ab-park.json');
-const alive = pid => {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (e) {
-        return e.code === 'EPERM';
-    }
-};
 
 /** Puts back what a park recorded: our build output goes, the parked dir returns. */
 const unpark = (clone, why) => {
@@ -148,10 +147,6 @@ const recoverStalePark = clone => {
 };
 
 // ------------------------------------------------------------------ prepare
-const mainCheckout = repo => {
-    const common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], repo);
-    return path.dirname(common);
-};
 const rigCloneOf = sha => {
     const dir = path.join(perfHome(), 'clones');
     if (!fs.existsSync(dir)) return null;
@@ -170,12 +165,6 @@ const rigCloneOf = sha => {
     }
     return null;
 };
-const yarnPathOf = clone => {
-    const rc = fs.readFileSync(path.join(clone, '.yarnrc.yml'), 'utf8');
-    const m = rc.match(/^yarnPath:\s*["']?([^"'\n]+)["']?/m);
-    if (!m) fail(`no yarnPath in ${clone}/.yarnrc.yml`);
-    return path.join(clone, m[1].trim());
-};
 const run = (argv, { cwd, env, logFile }) => {
     const r = spawnSync(argv[0], argv.slice(1), {
         cwd,
@@ -190,49 +179,17 @@ const run = (argv, { cwd, env, logFile }) => {
 };
 // Yarn's cache zips are content-addressed, so packages the rig fetched for its own clones
 // ($PERF_AB_HOME/yarn-cache) serve these too, and what this install fetches goes back there.
-const zipsIn = dir => new Set(fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.zip')) : []);
 const sharedCache = () => path.join(perfHome(), 'yarn-cache');
-const seedCache = clone => {
-    const own = path.join(clone, '.yarn', 'cache');
-    const have = zipsIn(own);
-    let n = 0;
-    for (const f of zipsIn(sharedCache())) {
-        if (have.has(f)) continue;
-        fs.copyFileSync(path.join(sharedCache(), f), path.join(own, f), fs.constants.COPYFILE_FICLONE);
-        n += 1;
-    }
-    return n;
-};
-const keepFetched = (clone, before) => {
-    fs.mkdirSync(sharedCache(), { recursive: true });
-    const shared = zipsIn(sharedCache());
-    let n = 0;
-    for (const f of zipsIn(path.join(clone, '.yarn', 'cache'))) {
-        if (before.has(f) || shared.has(f)) continue;
-        fs.copyFileSync(
-            path.join(clone, '.yarn', 'cache', f),
-            path.join(sharedCache(), f),
-            fs.constants.COPYFILE_FICLONE,
-        );
-        n += 1;
-    }
-    return n;
-};
 const install = (clone, logDir) => {
     const yarn = yarnPathOf(clone);
-    const seeded = seedCache(clone);
+    const seeded = seedCache(clone, sharedCache());
     if (seeded) say(`${seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier rig or bundle-ab installs)`);
     const before = zipsIn(path.join(clone, '.yarn', 'cache'));
     // The rig's recipe: offline first; yarn berry ignores HTTP(S)_PROXY, so hand a sandbox's proxy
     // over explicitly, 8 downloads at a time; the global folder (mirror) under $PERF_AB_HOME because
     // ~/.yarn is not writable from the sandbox.
     const base = { YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfHome(), 'yarn-global') };
-    const proxy = Object.fromEntries(
-        [
-            ['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy],
-            ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy],
-        ].filter(([k, v]) => v && !process.env[k]),
-    );
+    const proxy = proxyEnv();
     const t0 = Date.now();
     let r = run([process.execPath, yarn, 'install', '--immutable', '--mode=skip-build'], {
         cwd: clone,
@@ -252,39 +209,25 @@ const install = (clone, logDir) => {
             if (r.code === 0 || !/ReadError|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|aborted/.test(r.out)) break;
             say(`the network aborted a download (attempt ${attempt}), retrying`);
         }
-        const kept = keepFetched(clone, before);
+        const kept = keepFetched(clone, sharedCache(), before);
         if (kept) say(`kept ${kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
     }
     if (r.code !== 0) fail(`yarn install in ${clone} exited ${r.code} — see ${logDir}`);
     // yarn reformats some manifests without changing them; build-one.js refuses modified tracked files
-    const reformatted = [];
-    for (const f of git(['diff', '--name-only', '--', '*package.json'], clone).split('\n').filter(Boolean)) {
-        try {
-            const committed = JSON.stringify(JSON.parse(git(['show', `HEAD:${f}`], clone)));
-            const current = JSON.stringify(JSON.parse(fs.readFileSync(path.join(clone, f), 'utf8')));
-            if (committed === current) {
-                git(['checkout', '--', f], clone);
-                reformatted.push(f);
-            }
-        } catch {
-            // left for build-one.js to report
-        }
-    }
+    const reformatted = repairManifests(clone);
     const changes = (r.out.match(/YN0013.*│ (.*)/) || [])[1];
     say(
         `yarn install done in ${((Date.now() - t0) / 1000).toFixed(0)} s: ${changes || 'no package changes'}${reformatted.length ? ` · put back ${reformatted.length} manifests yarn only reformatted` : ''}`,
     );
 };
-const regenMessageSystem = (clone, logDir) => {
-    if (!fs.existsSync(path.join(clone, 'suite-common/message-system/scripts/sign-config.ts'))) return;
+const regenMessageSystem = async (clone, logDir) => {
     // the development key, like CI and the rig: sign-config throws on IS_CODESIGN_BUILD without the production one
-    const r = run([process.execPath, yarnPathOf(clone), 'workspace', '@suite-common/message-system', 'sign-config'], {
-        cwd: clone,
-        env: { IS_CODESIGN_BUILD: '' },
+    const r = await messageSystem({
+        repo: clone,
+        script: 'sign-config',
         logFile: path.join(logDir, 'msgsys.log'),
-    });
-    if (r.code !== 0) fail(`message-system sign-config in ${clone} failed — see ${logDir}/msgsys.log`);
-    say("regenerated the message-system config from this revision's config.v1.json");
+    }).catch(e => fail(`${e.message} in ${clone}`));
+    if (r === 'ok') say("regenerated the message-system config from this revision's config.v1.json");
 };
 
 const prepare = async () => {
@@ -345,7 +288,7 @@ const prepareFresh = async (clone, sha, doInstall, logDir) => {
     if (!fs.existsSync(clone)) {
         const repo = mainCheckout(opt.repo || process.cwd());
         fs.mkdirSync(path.dirname(clone), { recursive: true });
-        const r = run(['python3', path.join(RIG, 'clone.py'), repo, clone], {});
+        const r = run(['python3', CLONEFILE, repo, clone], {});
         if (r.code !== 0) {
             fs.rmSync(clone, { recursive: true, force: true });
             fail(`clonefile copy of ${repo} failed: ${r.out}`);
@@ -363,7 +306,7 @@ const prepareFresh = async (clone, sha, doInstall, logDir) => {
     if (stray.length) say(`removed ${stray.length} untracked paths inherited from the checkout`);
     if (doInstall) install(clone, logDir);
     else say('--no-install: node_modules as found (build-one.js still checks it against yarn.lock)');
-    regenMessageSystem(clone, logDir);
+    await regenMessageSystem(clone, logDir);
 };
 
 // ------------------------------------------------------------------ build

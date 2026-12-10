@@ -3,26 +3,27 @@
  * ab.sh --load kept), page specs read from each build's stats, the production-like HTTP server and
  * the in-page instrumentation.
  *
- * The suite-perf-ab rig provides playwright-core resolution, the machine lock (one timed session
- * per machine, shared with every perf-ab run), the power gate and the statistics.
+ * The suite-perf-ab rig beside this skill in the suite-skills repo provides playwright-core resolution, the power gate
+ * and the statistics; the machine lock (one timed session per machine, shared with every perf-ab run and the other
+ * skills' heavy work) is the repo's shared/lock.ts.
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import * as locks from '../../../../shared/lock.ts';
 
-export const RIG = path.join(os.homedir(), '.claude', 'skills', 'suite-perf-ab', 'rig');
+// import.meta.url is this file's real path, so the sibling skill is found however this one was reached
+export const RIG = fileURLToPath(new URL('../../../suite-perf-ab/rig', import.meta.url));
 if (!fs.existsSync(path.join(RIG, 'lib.mjs'))) {
-    console.error(
-        `the suite-perf-ab rig is missing (${RIG}): the loading part uses its locks, power gate and statistics`,
-    );
+    console.error(`the suite-perf-ab rig is missing (${RIG}): the loading part uses its power gate and statistics`);
     process.exit(2);
 }
 export const rig = await import(path.join(RIG, 'lib.mjs'));
-export const locks = await import(path.join(RIG, 'locks.mjs'));
+export { locks };
 
 export const log = (...a) => console.log(new Date().toTimeString().slice(0, 8), ...a);
 

@@ -29,6 +29,9 @@
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shared/ is found from this file's real path: the skill is reached through ~/.claude/skills and ~/.copilot/skills links.
+# shellcheck source=../../../shared/lib.sh
+source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"
 CALLER_PWD="$PWD"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "not in a git repo"; exit 2; }
 cd "$REPO" || exit 2
@@ -246,20 +249,16 @@ fi
 parked_as() { echo "$OUT/orig/$(echo "$1" | tr / _)"; } # repo-relative build dir → its parking spot
 
 yarn_install() { # why
-  local yarn_path rc
-  yarn_path="$(sed -n 's/^yarnPath: *//p' .yarnrc.yml | tr -d "\"'")"
-  [ -n "$yarn_path" ] || { say "[FAIL] no yarnPath in .yarnrc.yml"; return 1; }
   # --mode=skip-build: the allowlisted install scripts (Playwright browser downloads, native
   # rebuilds of usb/sharp/better-sqlite3, …) play no part in a webpack production build, take minutes
   # and cannot finish inside the Claude sandbox; they stay pending until the next plain yarn install.
   say "yarn install --immutable --mode=skip-build ($1)"
   # Inside the Claude sandbox Yarn ignores HTTP(S)_PROXY, defaults to a non-allowlisted registry and
   # cannot write its global folder; these are inert elsewhere because no proxy is set.
-  local -a env_args
-  env_args=()
+  local -a online
+  online=()
   if [ -n "${HTTPS_PROXY:-}${HTTP_PROXY:-}" ]; then
-    env_args=("YARN_HTTP_PROXY=${HTTP_PROXY:-${HTTPS_PROXY:-}}" "YARN_HTTPS_PROXY=${HTTPS_PROXY:-${HTTP_PROXY:-}}"
-      "YARN_NPM_REGISTRY_SERVER=https://registry.npmjs.org" "YARN_GLOBAL_FOLDER=$OUT/yarn-global")
+    online=(--registry https://registry.npmjs.org --global-folder "$OUT/yarn-global")
   fi
   # The repo keeps its zips in a project cache (enableGlobalCache: false). A linked worktree whose
   # node_modules was cloned rather than installed has a nearly empty .yarn/cache, so the fetch step
@@ -276,55 +275,35 @@ yarn_install() { # why
     fi
   fi
   # The sandbox proxy aborts tarball streams at random ("ReadError: The server aborted pending
-  # request"); every tarball that did arrive stays in the cache, so a retry makes progress.
-  local started=$SECONDS attempt=1
-  while :; do
-    env ${env_args[@]+"${env_args[@]}"} node "$yarn_path" install --immutable --mode=skip-build < /dev/null > "$OUT/install-$1.log" 2>&1
-    rc=$?
-    [ $rc -eq 0 ] && break
-    if [ $attempt -lt 5 ] && grep -q -E 'ReadError|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|aborted' "$OUT/install-$1.log"; then
-      say "yarn install ($1): the network aborted a download (attempt $attempt), retrying"
-      attempt=$((attempt + 1))
-      continue
-    fi
+  # request"); every tarball that did arrive stays in the cache, so up to five attempts make progress
+  # (shared/worktree.ts). Yarn rewrites some workspace manifests on install (e.g. a one-line
+  # `sideEffects` array spread over several lines) without changing their content; build-one.js then
+  # refuses the tree because tracked files are modified, so the manifests whose JSON is unchanged are
+  # put back. Not in --worktree mode, where tracked changes are the user's own.
+  local -a repair
+  repair=()
+  [ "$WORKTREE" = 1 ] || repair=(--repair-manifests)
+  local started=$SECONDS out rc line
+  out="$(shared_node worktree install --repo "$REPO" --attempts 5 --retry transient \
+    ${online[@]+"${online[@]}"} ${repair[@]+"${repair[@]}"} --log "$OUT/install-$1.log" 2>&1 < /dev/null)"
+  rc=$?
+  while IFS= read -r line; do
+    [ -n "$line" ] && say "yarn install ($1): $line"
+  done <<< "$out"
+  if [ $rc -ne 0 ]; then
     say "[FAIL] yarn install ($1) exited $rc — see $OUT/install-$1.log"
-    grep -m 3 -E 'YN0001|YN0018|YN0028|Error' "$OUT/install-$1.log" | tee -a "$LOG"
     return 1
-  done
-  # Yarn rewrites some workspace manifests on install (e.g. a one-line `sideEffects` array spread
-  # over several lines) without changing their content; build-one.js then refuses the tree because
-  # tracked files are modified. Put back the manifests whose JSON is unchanged. Not in --worktree
-  # mode, where tracked changes are the user's own.
-  if [ "$WORKTREE" != 1 ]; then
-    local reformatted="" f
-    while IFS= read -r f; do
-      [ -n "$f" ] || continue
-      if node -e '
-        const [file] = process.argv.slice(1);
-        const { execSync } = require("child_process");
-        const fs = require("fs");
-        const committed = JSON.stringify(JSON.parse(execSync("git show HEAD:" + file).toString()));
-        const current = JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8")));
-        process.exit(committed === current ? 0 : 1);
-      ' "$f" 2>/dev/null; then
-        git checkout -- "$f" && reformatted="$reformatted $f"
-      fi
-    done < <(git diff --name-only -- '*package.json')
-    [ -n "$reformatted" ] && say "yarn install ($1): put back manifests yarn only reformatted:$reformatted"
   fi
-  local changes
-  changes="$(grep -m1 'YN0013' "$OUT/install-$1.log" | sed 's/.*│ //')"
-  say "yarn install ($1) done in $((SECONDS - started))s$([ $attempt -gt 1 ] && echo " after $attempt attempts"): ${changes:-no package changes}"
+  say "yarn install ($1) took $((SECONDS - started))s"
 }
 
 # The message-system config the app bundles (suite-common/message-system/files/config.v1.ts, ~160 KB)
 # is gitignored output generated from the tracked config.v1.json; without this every side ships
 # whatever the last local build:lib produced, not its own revision's config.
 regen_message_system() { # label
-  [ -f suite-common/message-system/scripts/sign-config.ts ] || return 0
-  local yarn_path
-  yarn_path="$(sed -n 's/^yarnPath: *//p' .yarnrc.yml | tr -d "\"'")"
-  if node "$yarn_path" workspace @suite-common/message-system sign-config < /dev/null > "$OUT/msgsys-$1.log" 2>&1; then
+  local r
+  if r="$(shared_node worktree message-system --repo "$REPO" --log "$OUT/msgsys-$1.log" 2>&1 < /dev/null)"; then
+    case "$r" in *skipped*) return 0 ;; esac
     say "$1: regenerated the message-system config from this revision's config.v1.json"
   else
     say "[FAIL] $1: message-system sign-config — see $OUT/msgsys-$1.log"
