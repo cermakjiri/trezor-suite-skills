@@ -437,7 +437,13 @@ case "$CMD" in
       die "a recorded web flow needs a setup script that opens the app (to record onboarding itself: a setup that only does page.goto(APP))"
     fi
     DEVICE="${RC_DEVICE:-T2T1}"
-    CHAIN="${RC_CHAIN:-}"
+    # regtest, electrs or both, comma separated; a misspelt one would hold the emulator and reset no chain
+    CHAIN=""
+    RC_CHAIN="${RC_CHAIN:-}"
+    for c in ${RC_CHAIN//[, ]/ }; do
+      case "$c" in regtest | electrs) ;; *) die "RC_CHAIN is regtest, electrs or both (regtest,electrs), not '$RC_CHAIN'" ;; esac
+      CHAIN="$CHAIN${CHAIN:+,}$c"
+    done
     export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="$VARIANT" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh"
 
     # This WORK's emulator lease and CDP port 9222 (which the drivers hold while its app is up) go by its own keys.
