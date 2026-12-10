@@ -21,7 +21,8 @@
 #                                   after the machine and the emulator); RETURNS non-zero when it cannot (1 busy with
 #                                   --no-wait), so the caller says why; cdp_release / cdp_holds / cdp_owner
 #   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
-#   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time
+#   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time;
+#                                   passed down to children (TREE_HOLD), which run inside it
 #
 # Env: PERF_HEAVY_LOCK (default /private/tmp/claude/perf-heavy.lock), PERF_HEAVY_STALE_MIN (45), TENV_EMULATOR_LOCK
 # (default /private/tmp/claude/tenv-emulator.lock), CDP_PORT_LOCK (default /private/tmp/claude/cdp-9222.lock),
@@ -85,20 +86,35 @@ cdp_holds() { shared_node lock holds "$1" --lock cdp; }
 cdp_owner() { shared_node lock owner --lock cdp; }
 
 lock_hold() { # queue label
-  local out pid
+  local out pid rc
   out="$(mktemp "${TMPDIR:-/tmp}/lock-hold.XXXXXX")"
   shared_node lock hold "$1" --label "$2" --parent "$$" > "$out" 2>&1 &
   pid=$!
   until grep -q '^HELD$' "$out" 2>/dev/null; do
-    kill -0 "$pid" 2>/dev/null || { cat "$out" >&2; rm -f "$out"; echo "FATAL: could not hold the $1 lock" >&2; exit 1; }
+    if ! kill -0 "$pid" 2>/dev/null; then
+      cat "$out" >&2
+      rm -f "$out"
+      wait "$pid"
+      rc=$?
+      echo "FATAL: could not hold the $1 lock" >&2
+      # lock.ts's code: 5 when the wait would break the lock order
+      exit "$((rc ? rc : 1))"
+    fi
     sleep 0.3
   done
   rm -f "$out"
 }
 
 # tree_hold <checkout> <label>: one revision switch or in-place build per checkout at a time, until this script exits.
+# The hold is passed down (TREE_HOLD), so a child working on the same checkout (ab.sh inside perf-code-splitting's
+# ab-locked.sh) runs inside it instead of waiting for it.
 tree_hold() {
   local id
-  id="$(cd -P "$1" && pwd | shasum | cut -c1-12)"
-  lock_hold "tree-$id" "$2"
+  id="tree-$(cd -P "$1" && pwd | shasum | cut -c1-12)"
+  if [ "${TREE_HOLD:-}" = "$id" ]; then
+    echo "[lock] the checkout is already held for this run (by the caller)"
+    return 0
+  fi
+  lock_hold "$id" "$2"
+  export TREE_HOLD="$id"
 }

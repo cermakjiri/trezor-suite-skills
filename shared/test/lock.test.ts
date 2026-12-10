@@ -515,6 +515,25 @@ describe('lock order and inheritance', () => {
         assert.match(fs.readFileSync(b.log, 'utf8'), /enter child/);
         assert.equal(lockCli(b, 'holds', 'ab:parent').status, 0, "the parent's hold is left alone");
     });
+
+    test("a child inside its parent's machine hold is refused a busy checkout lock instead of waiting (exit 5)", async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'ab:parent', 'bundle A/B').status, 0);
+        const holder = finished(run(process.execPath, [tsWorker(b), b.log, 'pair', '3000', 'tree-x'], b.env));
+        await waitFor(
+            'the checkout hold',
+            () => fs.existsSync(b.log) && /enter pair/.test(fs.readFileSync(b.log, 'utf8')),
+        );
+        const t0 = Date.now();
+        const r = spawnSync(process.execPath, [LOCK_TS, 'hold', 'tree-x', '--parent', String(process.pid)], {
+            env: { ...b.env, PERF_HEAVY_KEY: 'ab:parent' },
+            encoding: 'utf8',
+        });
+        assert.equal(r.status, 5, r.stdout + r.stderr);
+        assert.match(r.stderr, /cannot wait for "tree-x" while holding "machine"/);
+        assert.ok(Date.now() - t0 < 5000, 'refused at once, not after a wait');
+        assert.equal((await holder).code, 0);
+    });
 });
 
 describe('CDP port 9222', () => {

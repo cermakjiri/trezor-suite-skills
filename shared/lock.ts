@@ -149,11 +149,20 @@ const noteHeld = (name: string, delta: 1 | -1): void => {
     if (n > 0) heldHere.set(name, n);
     else heldHere.delete(name);
 };
-/** The lock this process holds that `name` must not be waited for under, or null. */
+/** Leases a parent passed down (PERF_HEAVY_KEY, …) that its key still holds: this process runs inside them. */
+const inheritedHolds = (): string[] =>
+    Object.values(LEASES)
+        .filter(spec => {
+            const key = process.env[spec.envKey];
+
+            return !!key && leaseHeldBy(spec.path(), key);
+        })
+        .map(spec => spec.name);
+/** The lock this process holds, or runs inside, that `name` must not be waited for under, or null. */
 export const outOfOrder = (name: string): string | null => {
     const r = rankOf(name);
     if (r === null) return null;
-    for (const h of heldHere.keys()) {
+    for (const h of [...heldHere.keys(), ...inheritedHolds()]) {
         const hr = rankOf(h);
         if (hr !== null && hr > r) return h;
     }

@@ -315,7 +315,8 @@ regen_message_system() { # label
 }
 
 # The machine-wide lock around each checkout-mode install and build: either beside a timed session or another skill's
-# build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold they just go on.
+# build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold (checkout, then machine)
+# they just go on.
 MACHINE_KEY="ab:$REPO:$$"
 machine_take() { heavy_hold "$MACHINE_KEY" "bundle A/B $1 in $REPO"; }
 machine_free() {

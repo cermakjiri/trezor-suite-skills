@@ -187,8 +187,8 @@ run, so another A/B or a record-changes `pair` on that checkout waits instead of
 The locks are the suite-skills repo's `shared/lock.ts`, shared by every suite skill: builds here wait
 for another skill's app check, recording or timed session, and the other way round; `[lock] waiting … held
 by:` lines say for whom (`references/shared/environment.md` has the shared machine: the tenv container,
-the emulator, the bridge, port 9222, the locks). Inside perf-code-splitting's `ab-locked.sh` the builds run
-in its hold. The run still
+the emulator, the bridge, port 9222, the locks). perf-code-splitting's `ab-locked.sh` takes the checkout, then
+the machine, for a whole run without `--clones`, and the installs and builds run inside that hold. The run still
 records `git status` before and after and fails loudly if the working tree changed. `--worktree`
 cannot combine with `--clones` (it measures the working tree itself).
 
