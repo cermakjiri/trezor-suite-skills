@@ -62,7 +62,15 @@ for (const file of files) {
             const target = m[1] ?? '';
             if (/^(https?:|mailto:|#)/.test(target) || placeholder(target)) continue;
             checked += 1;
-            const rel = decodeURI(target.split('#')[0] ?? '');
+            const raw = target.split('#')[0] ?? '';
+            // a bare % (not an escape) is a file name character: decodeURI would throw on it
+            const rel = (() => {
+                try {
+                    return decodeURI(raw);
+                } catch {
+                    return raw;
+                }
+            })();
             if (!exists(path.resolve(dir, rel))) {
                 report(file, lineOf(prose, m.index), `link target ${target} does not exist`);
             }
