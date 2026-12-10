@@ -30,6 +30,7 @@
 #   desktop-e2e.sh quit <OUT>           stops a recording, restores hidden chunks, graceful quit of this run's
 #                                       Electron (matched by its profile dir), frees the lock
 #   desktop-e2e.sh release <OUT>        frees the lock without running Electron (a failed or abandoned check)
+#   (quit and release also free the emulator lease `tenv.sh device` took for this worktree, as the app's exit does)
 #
 # One check at a time on the machine: the lock spans build → run → the hands-on checks → quit, and bundle A/B runs
 # (other skills' builds and checks) take the same lock. Never curl, mv, pgrep or kill by hand for these checks: those commands stop
@@ -55,6 +56,8 @@ source "$SHARED/e2e/evidence.sh"
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
 # The desktop app's workspace at this revision: suite-app/ since November 2026, suite/ before (shared/worktree.ts).
 eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2
+# The emulator lease of this worktree's session (tenv.sh device takes it): refreshed while the app runs, freed with it.
+EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
 ELECTRON="$WT/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
 JS="$APP/build/js"
 
@@ -151,7 +154,8 @@ case "$CMD" in
     # lock directory this run holds: a `touch` would create a FILE at the path once the directory is gone, and that
     # file blocks every session's heavy work.
     heavy_keepalive "$KEY"
-    trap 'heavy_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"' EXIT INT TERM
+    if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null' EXIT INT TERM
     if port_busy; then
       # Someone else's Chrome or Electron (often the user's dev app) holds the port outside this lock.
       echo "FATAL: :$PORT already answers and is not ours; ask the user to free it" >&2
@@ -253,6 +257,7 @@ case "$CMD" in
     if [ -z "$pid" ]; then
       echo "not running"
       heavy_release "$KEY"
+      emulator_release "$EMU_KEY" >/dev/null
       exit 0
     fi
     kill -TERM "$pid"
@@ -268,11 +273,13 @@ case "$CMD" in
     # `run` frees the lock as Electron exits; free it here too in case `run` is gone.
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
     heavy_release "$KEY"
+    emulator_release "$EMU_KEY" >/dev/null
     ;;
 
   release)
     need_out
     if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
+    emulator_release "$EMU_KEY"
     ;;
 
   *)

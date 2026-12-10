@@ -25,7 +25,8 @@
  *   node tenv.ts enumerate [origin]        the devices the bridge lists for origin (default http://localhost:8000)
  *   node tenv.ts serving                   the container that publishes 9001, if any
  *   node tenv.ts status [--json]
- * Env: TENV_WS_URL, TENV_IMAGE (image override), PERF_TENV_NAME (e2e container name), RC_TENV_NAME / RC_REGTEST_NAME.
+ * Env: TENV_WS_URL, TENV_BRIDGE_PORT, TENV_IMAGE (image override), PERF_TENV_NAME (e2e container name),
+ * RC_TENV_NAME / RC_REGTEST_NAME.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -37,6 +38,8 @@ import { LEASES, busyWith, inspectLease, ownerText, withLock } from './lock.ts';
 
 export const PORTS = { controller: 9001, dashboard: 9002, mcp: 9003, bridge: 21328, regtestBlockbook: 19121 };
 export const wsUrl = (): string => process.env.TENV_WS_URL ?? `ws://127.0.0.1:${PORTS.controller}/`;
+/** The bridge's port (TENV_BRIDGE_PORT: a test bridge). */
+export const bridgePort = (): number => Number(process.env.TENV_BRIDGE_PORT || PORTS.bridge);
 /** Public test seeds, the ones trezor-user-env ships. Never add a real seed here or pass one in a mnemonic option. */
 export const MNEMONICS: Record<string, string> = {
     mnemonic_all: 'all all all all all all all all all all all all',
@@ -275,9 +278,9 @@ export const up = async (o: UpOptions): Promise<UpResult> => {
 
                 return { container: o.profile.name, reused: true, started: null };
             }
-            if (!o.dryRun && (await tcpOpen(PORTS.bridge))) {
+            if (!o.dryRun && (await tcpOpen(bridgePort()))) {
                 throw new TenvError(
-                    `127.0.0.1:${PORTS.bridge} already answers (a running Suite desktop or bridge); ask the user to close it`,
+                    `127.0.0.1:${bridgePort()} already answers (a running Suite desktop or bridge); ask the user to close it`,
                     3,
                 );
             }
@@ -537,7 +540,7 @@ export const prepare = async (opts: PrepareOptions = {}): Promise<Record<string,
             needs_backup: false,
         });
         await c.request('bridge-start', { version: 'node-bridge' });
-        const bridge = await fetch(`http://127.0.0.1:${PORTS.bridge}/status/`, {
+        const bridge = await fetch(`http://127.0.0.1:${bridgePort()}/status/`, {
             headers: { Origin: 'http://suite.localhost' },
         })
             .then(r => r.status)
@@ -554,7 +557,7 @@ export const enumerate = async (origin = 'http://localhost:8000'): Promise<{ ok:
     let body = '';
     for (let i = 0; i < 10; i++) {
         try {
-            const r = await fetch(`http://127.0.0.1:${PORTS.bridge}/enumerate`, {
+            const r = await fetch(`http://127.0.0.1:${bridgePort()}/enumerate`, {
                 method: 'POST',
                 headers: { Origin: origin },
                 signal: AbortSignal.timeout(5000),

@@ -31,6 +31,7 @@
 #   web-e2e.sh quit <OUT>           stops a recording, restores hidden chunks, closes this run's Chrome and preview
 #                                   server, frees the lock
 #   web-e2e.sh release <OUT>        frees the lock without serving (a failed or abandoned check after build)
+#   (quit and release also free the emulator lease `tenv.sh device` took for this worktree, as the app's exit does)
 #
 # Then drive it with the MCP: `navigate_page` to http://localhost:8000/ with `initScript: "window.Playwright = true"`
 # (exposes window.store and window.TrezorConnect; pass it again on every reload). Sentry hosts do not resolve in this
@@ -62,6 +63,8 @@ source "$SHARED/e2e/evidence.sh"
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
 # The web app's workspace at this revision: suite-app/ since November 2026, suite/ before (shared/worktree.ts).
 eval "$(shared_node worktree layout --repo "$WT" --app web-app --sh)" || exit 2
+# The emulator lease of this worktree's session (tenv.sh device takes it): refreshed while the app runs, freed with it.
+EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
 JS="$APP/build/js"
 
 need_out() {
@@ -166,7 +169,8 @@ case "$CMD" in
     # Refreshes only a lock directory this run holds: a `touch` would create a FILE at the path once the directory is
     # gone, and that file blocks every session's heavy work.
     heavy_keepalive "$KEY"
-    trap 'heavy_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"' EXIT INT TERM
+    if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null' EXIT INT TERM
     # Ports held outside this lock are someone else's (often the user's dev server or Chrome): never take them over.
     if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and is not ours; ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi
@@ -304,6 +308,7 @@ EOF
     # `serve` frees the lock as Chrome exits; free it here too in case `serve` is gone.
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
     heavy_release "$KEY"
+    emulator_release "$EMU_KEY" >/dev/null
     web_busy && echo "WARNING: :$WEB_PORT still answers" >&2
     true
     ;;
@@ -311,6 +316,7 @@ EOF
   release)
     need_out
     if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
+    emulator_release "$EMU_KEY"
     ;;
 
   *)

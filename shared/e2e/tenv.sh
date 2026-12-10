@@ -13,26 +13,36 @@
 #                                     screenshots on → bridge-stop → emulator-setup with the all-all test seed (no PIN
 #                                     or passphrase) → bridge-start node-bridge → prints the devices the bridge lists.
 #                                     Run it BEFORE desktop-e2e.sh run: the desktop app starts its own bridge on 21328
-#                                     only when nothing answers there.
+#                                     only when nothing answers there. Takes the emulator lease for this worktree first
+#                                     (another session's wipe, re-seed or check waits for it, and this one waits for
+#                                     theirs); the drivers' quit / release, or device-off, free it.
 #   tenv.sh enumerate [ORIGIN]        the devices the bridge lists for ORIGIN (default http://localhost:8000)
 #   tenv.sh firmwares [MODEL]         the firmware versions the container can start
 #   tenv.sh yes | no                  press yes / no on the emulator
 #   tenv.sh shot <file.png>           save the emulator screen (file under /private/tmp/claude-<uid>/ or build/e2e/)
 #   tenv.sh ws '<json>' …             raw commands: '{"type":"emulator-press-yes"}', …
-#   tenv.sh device-off                emulator-stop; the container and its bridge stay for the next session
-#   tenv.sh down                      remove the container this script started (end of a batch)
+#   tenv.sh device-off                emulator-stop and free the lease; refused while another session holds the
+#                                     emulator. The container and its bridge stay for the next session
+#   tenv.sh down [--force]            remove the container this script started (end of a batch); refused while another
+#                                     session holds the emulator
 #   tenv.sh status
 #
 # Never call docker or curl by hand for the device: those commands stop the session for an approval, the
-# subcommands here do not. Env: PERF_TENV_NAME (container name, default trezor-user-env-perf), PERF_TENV_SEED.
+# subcommands here do not. Env: PERF_TENV_NAME (container name, default trezor-user-env-perf), PERF_TENV_SEED,
+# TENV_EMULATOR_KEY (the emulator lease key; default tenv:<worktree>), the lock variables of shared/heavy-lock.sh.
 set -uo pipefail
 
 CMD="${1:-}"
 # shared/ is found from this file's real path: the skills reach it through ~/.claude/skills and ~/.copilot/skills links.
 # shellcheck source=../lib.sh
 source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+# shellcheck source=../heavy-lock.sh
+source "$SHARED/heavy-lock.sh"
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
 SEED="${PERF_TENV_SEED:-all all all all all all all all all all all all}"
+# One holder of the emulator at a time; the drivers and rc.sh pass theirs down in TENV_EMULATOR_KEY.
+EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
+export TENV_EMULATOR_KEY="$EMU_KEY"
 
 ws() { shared_node tenv ws "$@"; }
 
@@ -52,6 +62,7 @@ case "$CMD" in
     [[ "$MODEL" =~ ^[A-Z0-9]{4}$ ]] || { echo "usage: tenv.sh device [MODEL like T3T1] [VERSION like 2-latest]" >&2; exit 2; }
     [[ "$VERSION" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "FATAL: bad VERSION '$VERSION'" >&2; exit 2; }
     [[ "$SEED" =~ ^[a-z\ ]+$ ]] || { echo "FATAL: PERF_TENV_SEED must be lowercase words" >&2; exit 2; }
+    emulator_acquire "$EMU_KEY" "emulator $MODEL for $WT"
     ws "{\"type\":\"emulator-start\",\"model\":\"$MODEL\",\"version\":\"$VERSION\",\"wipe\":true,\"save_screenshots\":true}" \
       '{"type":"bridge-stop"}' \
       "{\"type\":\"emulator-setup\",\"mnemonic\":\"$SEED\",\"pin\":\"\",\"passphrase_protection\":false,\"label\":\"My Trevor\",\"needs_backup\":false}" \
@@ -86,11 +97,14 @@ case "$CMD" in
     ;;
 
   device-off)
+    # Never stop an emulator another session is using: take the lease without waiting, or leave it running.
+    shared_node lock acquire "$EMU_KEY" "device-off for $WT" --lock emulator --no-wait || exit 1
     ws '{"type":"emulator-stop"}'
+    emulator_release "$EMU_KEY"
     ;;
 
   down)
-    shared_node tenv down --profile e2e
+    case "${2:-}" in --force) shared_node tenv down --profile e2e --force ;; *) shared_node tenv down --profile e2e ;; esac
     ;;
 
   status)

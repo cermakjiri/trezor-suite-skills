@@ -394,6 +394,8 @@ export interface LeaseSpec {
     envKey: string;
     /** "the heavy-work lock": the bash lock's wording, which other scripts grep */
     what: string;
+    /** how [lock] lines name it ("" for the heavy-work lock, whose lines other scripts grep as they were) */
+    tag: string;
 }
 export const LEASES: Record<Bridged, LeaseSpec> = {
     machine: {
@@ -401,12 +403,14 @@ export const LEASES: Record<Bridged, LeaseSpec> = {
         path: () => process.env.PERF_HEAVY_LOCK || '/private/tmp/claude/perf-heavy.lock',
         envKey: 'PERF_HEAVY_KEY',
         what: 'the heavy-work lock',
+        tag: '',
     },
     emulator: {
         name: 'emulator',
         path: () => process.env.TENV_EMULATOR_LOCK || '/private/tmp/claude/tenv-emulator.lock',
         envKey: 'TENV_EMULATOR_KEY',
         what: 'the emulator',
+        tag: 'the emulator: ',
     },
 };
 export const staleMs = (): number => Number(process.env.PERF_HEAVY_STALE_MIN || 45) * 60000;
@@ -678,7 +682,7 @@ export const acquireLease = async (o: LeaseAcquireOptions): Promise<LeaseResult>
                         s.owner?.label ?? o.label,
                     );
                 }
-                log('[lock] already held for this run');
+                log(`[lock] ${o.spec.tag}already held for this run`);
 
                 return { key: mine, reentered: true, waitedMs: Date.now() - t0 };
             }
@@ -706,7 +710,7 @@ export const acquireLease = async (o: LeaseAcquireOptions): Promise<LeaseResult>
                     if (o.waitingRoom && o.mode === 'lease' && o.pid) {
                         writeHolderTicket(o.waitingRoom, o.key, owner.since, o.pid, o.label);
                     }
-                    log(`[lock] acquired after ${Math.round((Date.now() - t0) / 1000)}s`);
+                    log(`[lock] ${o.spec.tag}acquired after ${Math.round((Date.now() - t0) / 1000)}s`);
 
                     return { key: o.key, reentered: false, waitedMs: Date.now() - t0 };
                 }
@@ -950,7 +954,7 @@ export const main = async (argv: string[]): Promise<number> => {
             case 'release':
                 if (!arg1) break;
                 dropHolderTickets(lockName, arg1);
-                if (releaseLease(p, arg1)) log('[lock] released');
+                if (releaseLease(p, arg1)) log(`[lock] ${spec.tag}released`);
 
                 return 0;
             case 'holds':
