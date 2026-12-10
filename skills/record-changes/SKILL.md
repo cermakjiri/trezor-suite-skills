@@ -115,7 +115,9 @@ too: dump the store slice or the visible value the change produces, so the dump 
 | State the real wallet cannot reach (a stake, a yield position, a balance on the all-all seed; an API that refuses a localhost origin) | synthetic state on top of any of the above                                                 | store dispatches and `page.route` mocks from the flow (`references/environments.md`, "Synthetic state") |
 
 Live backends change under you (confirmations, today's price, a new transaction on a shared seed):
-mask those values in the dump. Details, commands and traps: `references/environments.md`.
+mask those values in the dump. Details, commands and traps: `references/environments.md`; the machine
+every suite skill shares (the tenv container, the emulator, the bridge, port 9222, the locks):
+`references/shared/environment.md`.
 
 **Synthetic state, when reaching the real state is hard.** A real wallet matters when the change is
 in how the state arrives: sync, discovery, backends, signing, a thunk's sequencing. When the change

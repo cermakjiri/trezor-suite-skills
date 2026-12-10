@@ -213,4 +213,6 @@ synthetic vs emulator, sessions and k, the base SHA, the machine; never compare 
 
 **In `references/workflow-details.md`**: the measured why of each rule, checklist and events in
 full, the device choice, MCP exploration, performance cores and power, parallel runs, deployed
-previews (only when a local build is impossible), what every bundled file is for.
+previews (only when a local build is impossible), what every bundled file is for. What every suite
+skill shares on the machine (the tenv container, the emulator, the bridge, port 9222, the locks):
+`references/shared/environment.md`.

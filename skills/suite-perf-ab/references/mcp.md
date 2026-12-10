@@ -71,8 +71,6 @@ on web (the init script), `--expose-store` on desktop; an ungated page has no li
   commits and lands unevenly).
 - **Heap**: `take_heapsnapshot` on both sides after the same number of iterations, compare retained
   sizes of the suspect class; `performance.memory` alone is allocation history, not live data.
-- Port 9222 is shared machine-wide: `open.mjs`, and the other skills' app launchers (`web-e2e.sh
-  serve`, `desktop-e2e.sh run`, record-changes), hold its lease while their app is up, and each waits
-  for the others (`preflight.mjs` and `node <suite-skills>/shared/lock.ts status` say who has it). A
-  browser outside these skills on 9222 makes `open.mjs` stop and say so. `--port=auto` takes the next
-  free port instead of waiting (point the MCP there).
+- Port 9222 is shared machine-wide ([CDP port 9222](shared/environment.md#cdp-port-9222)): `open.mjs`
+  holds it while open and waits while another session's app or exploration has it (`preflight.mjs` says
+  who). `--port=auto` takes the next free port instead of waiting (point the MCP there).

@@ -22,6 +22,7 @@ shared/
   worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
   clonefile.py           APFS clonefile copies (whole tree, --missing, --zips)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
+  docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
 tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check)
 ```
@@ -41,6 +42,10 @@ The skills are loaded through symlinks, so a script must find `shared/` from its
   and the reason on a Node older than 22.18.
 - Node ESM: import by relative path with the `.ts` extension, e.g. `import { acquire } from '../../../shared/lock.ts'`.
   Node resolves the entry script's symlinks, so `import.meta.url` is already the real path.
+- Markdown: an agent opens a skill's files as `~/.claude/skills/<name>/…` and resolves `..` textually, so a link out of
+  the skill (`../../../shared/docs/…`) points at nothing. Each skill links the shared docs in as
+  `references/shared/` (a symlink to `shared/docs/`) and points at `references/shared/environment.md`;
+  `pnpm check:links` refuses a skill link that leaves the skill.
 
 JavaScript entry points that import `shared/*.ts` need Node >= 22.18 themselves: an older Node stops at load time with
 `ERR_UNKNOWN_FILE_EXTENSION ".ts"` before any preflight can run.
@@ -100,7 +105,8 @@ branch in a separate `git worktree`, run `pnpm check` there, and merge into this
 
 ## Adding a skill
 
-1. Create `skills/<name>/SKILL.md` (front matter `name` and `description`) and its scripts.
+1. Create `skills/<name>/SKILL.md` (front matter `name` and `description`) and its scripts, and link the shared docs
+   into it: `ln -s ../../../shared/docs skills/<name>/references/shared`.
 2. Reach shared code as above; take `machine` for heavy work, `emulator` before touching the device and `cdp` for an
    app on port 9222, in that order (`heavy_acquire` / `emulator_acquire` / `cdp_acquire` in bash, `acquire('machine')`
    in Node).

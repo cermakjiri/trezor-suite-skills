@@ -253,8 +253,8 @@ Attribute it to the Suspense fallback, not to network time.
 `transferSize 0`; a cold boot shows ~2 of 26, the same on both sides (which two, and why, was not
 established). Compare the ratio between sides and passes (warm ≈ 1), not against zero.
 
-**The emulator is shared.** `prep.mjs --device` wipes the rig's trezor-user-env emulator, and a wipe
-gives it a new device id: every device profile prepared against the old one stops matching it. If
+**The emulator is shared** ([the emulator](shared/environment.md#the-emulator)). `prep.mjs --device`
+wipes the rig's trezor-user-env emulator, and a wipe gives it a new device id: every device profile prepared against the old one stops matching it. If
 another session started the container (`trezor-user-env-perf` on 2026-11-28) or other runs keep
 device profiles, pass `--keep-emulator` (the emulator as it is, started without a wipe when
 stopped) or copy a profile already prepared on the same origin. Only prep and `boot.mjs --device`
@@ -301,12 +301,9 @@ Electron themselves with their own `-r desktop-hook.cjs`, which only listens; Pl
 prep, which is not timed. The perf-ab rig's desktop sessions use `_electron.launch`: fine for an
 interaction on a loaded app, not for the launch itself.
 
-**A Bridge on 127.0.0.1:21328 decides the desktop boot.** Desktop main checks that address before
-it starts its bundled Bridge and uses whatever answers (`suite-app/desktop-app-main/src/modules/bridge.ts`).
-Docker Desktop publishes the port for as long as a trezor-user-env container runs, Bridge started
-or not. So on this machine a desktop launch either connects the emulator through that Bridge, or
-(the container up, its Bridge stopped) finds the port taken and nothing answering. An installed
-Trezor Suite holds the port too. `desktop.mjs bridgeState` names the state, the plan fixes it for
+**A Bridge on 127.0.0.1:21328 decides the desktop boot** ([why](shared/environment.md#the-bridge-on-21328)).
+On this machine a desktop launch either connects the emulator through tenv's Bridge, or (the container
+up, its Bridge stopped) finds the port taken and nothing answering. `desktop.mjs bridgeState` names the state, the plan fixes it for
 the run, each session checks it again, and the web lesson applies: an emulator stopped behind the
 Bridge would add 4 s to every launch, so emulator sessions go through `ensureDevice`.
 

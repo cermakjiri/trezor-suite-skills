@@ -87,18 +87,15 @@ background until `record-stop` (`quit` stops it too).
 
 ### 6. Emulated Trezor (trezor-user-env)
 
-`scripts/tenv.sh` runs the machine's one trezor-user-env container, `suite-tenv`, which the other suite skills
-start and reuse too (the image `docker/docker-compose.suite-ci-e2e.yml` pins when it is pulled, else the newest
-local one with a warning; `tenv.sh up --pull` fetches the pin, ~5.5 GB), with ports published, because macOS has
-no host networking: 21328 bridge, 9001 websocket API, 9002 dashboard, 9003 the `trezor-emulator` MCP, 6080 the
-dashboard's emulator view, and the regtest ports. All of it needs the sandbox off. First proven on PR #34556
-(pako, Safe 3).
+`scripts/tenv.sh` runs the machine's one trezor-user-env container, `suite-tenv`, or reuses the one that is
+up (`tenv.sh up --pull` fetches the pinned image); its ports, image and the rules every suite skill shares (the
+emulator lease, the bridge on 21328, CDP port 9222) are in [shared/environment.md](shared/environment.md). All
+of it needs the sandbox off. First proven on PR #34556 (pako, Safe 3).
 
-- **Order:** device up and `bridge-start` BEFORE `desktop-e2e.sh run`. The desktop main process starts its own
-  bridge on 21328 only when nothing answers there; launched first, it owns the port and never sees tenv.
+- **Order:** device up and `bridge-start` BEFORE `desktop-e2e.sh run`
+  ([the bridge on 21328](shared/environment.md#the-bridge-on-21328)).
 - **MCP or websocket:** the `trezor-emulator` MCP is in the user's settings and connects only when the
-  container was up as the session started; nothing in the session can reconnect it (the user can, `/mcp`).
-  `tenv.sh device [MODEL] [VERSION]` sends the same commands in one plain call and ends with the devices the
+  container was up as the session started. `tenv.sh device [MODEL] [VERSION]` sends the same commands in one plain call and ends with the devices the
   bridge lists; `tenv.sh yes` / `no` / `shot <file.png>` / `device-off` cover the rest, and `tenv.sh ws '<json>'`
   anything else (`emulator-start`, `emulator-setup`, `bridge-start`, `emulator-get-screenshot`, …); each reply
   echoes the command's `id`.

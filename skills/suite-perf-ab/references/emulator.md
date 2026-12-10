@@ -18,21 +18,10 @@ node <skill>/rig/tenv.mjs up --regtest           # + regtest blockbook on 19121 
 node <skill>/rig/tenv.mjs down                   # remove the containers when done
 ```
 
-- The repo's compose files use `network_mode: host`, which Docker Desktop on macOS does not have;
-  the container publishes 21328, 9001, 9002, 9003, 6080, 19121, 19021, 18021. When another container
-  already serves a regtest chain on those (trezor-user-env's own compose runs `trezor-user-env-regtest`),
-  it leaves them to it, and `--regtest` uses that chain as it is.
-- Image: the tag `docker/docker-compose.suite-ci-e2e.yml` pins. It is ~5.5 GB and never pulled
-  implicitly: when it is missing, `up` uses the newest local `trezor-user-env` image and says so, and
-  with no local image it stops (`--pull` or `TENV_PULL=1` fetch the pinned one; `TENV_IMAGE=` overrides). Both
-  sides share one emulator, so its version is not part of the comparison.
-- Docker Desktop answers `docker info` before its engine works (`docker ps` returns HTTP 500 for a
-  while); `up` waits for `docker ps`, because an empty image list from a half-started engine would
-  otherwise read as "nothing pulled".
-- Another tenv already serving 9001/21328 (the QA harness's `qa-trezor-user-env`, a manual one)
-  is reused, not duplicated.
-- Docker publishes ports before the container serves them: "port open" proves nothing. The
-  controller client retries the WebSocket handshake itself.
+The container is the one every suite skill starts or reuses: its ports, its image (never pulled
+unasked; `--pull` fetches the pinned one), Docker Desktop's start, the reuse of a running container and
+the regtest chain are in [shared/environment.md](shared/environment.md#the-tenv-container). Both sides of a
+run share the one emulator, so its version is not part of the comparison.
 
 ## Per session
 
@@ -136,21 +125,17 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
 
 ## Traps
 
-- **Never poll the emulator screen during a device prompt** (`emulator-get-screen-content`, the MCP's
-  screenshot): it broke a signing session in the QA harness. Wait on
-  `selectedDevice.buttonRequests` in the store instead, and press with `tenv.mjs yes`.
-- One emulator serves the whole machine. A session takes the `emulator` lock after the machine
-  slot (`references/builds.md`), so emulator runs of several agents take turns, and `open.mjs` holds
-  it while an exploration is open. The other skills (record-changes, perf-code-splitting's
-  `tenv.sh device`, suite-bundle-ab) hold the same lock while they use the emulator. `tenv.mjs down` and `tenv.mjs prepare` refuse while someone else
-  holds it (`--force` overrides).
+- **Never poll the emulator screen during a device prompt** ([why](shared/environment.md#the-emulator)):
+  wait on `selectedDevice.buttonRequests` in the store, and press with `tenv.mjs yes`.
+- One emulator serves the whole machine ([the emulator](shared/environment.md#the-emulator)). A session
+  takes the `emulator` lock after the machine slot (`references/builds.md`), so emulator runs of several
+  agents take turns, and `open.mjs` holds it while an exploration is open. `tenv.mjs down` and
+  `tenv.mjs prepare` refuse while someone else holds it (`--force` overrides).
 - After `bridge-stop`, web Connect falls back to WebUSB until a reload: restart the session instead.
 - **Docker Desktop quit mid-plan takes every later session with it**: each one waits 90 s for the
-  controller and fails ("cannot reach ws://127.0.0.1:9001"), and the plan keeps going (an hour lost
-  on 2026-10-14). That one was ⌘Q while Docker Desktop's window had focus: its log
-  `~/Library/Containers/com.docker.docker/Data/log/host/electron-ui-console-*.log` says
-  "keyboard shortcut used: quitApp". Start it in the background (`open -g`), and when sessions
-  start failing in stage `emulator`, check `tenv.mjs status` before anything else.
+  controller and fails, and the plan keeps going (an hour lost on 2026-10-14,
+  [details](shared/environment.md#the-tenv-container)). When sessions start failing in stage `emulator`,
+  check `tenv.mjs status` before anything else.
 - Live backends: wall times include network latency and its variance; a backend hiccup shows as
   one slow session. More sessions, CPU metrics, and say so in the caveats.
 - Real data is not byte-identical over time (new transactions on a public seed). Run both sides in
@@ -160,10 +145,9 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
 
 The container also serves an MCP over SSE on `:9003` (registered here as `trezor-emulator`,
 `http://127.0.0.1:9003/sse`): screenshots of the emulator screen, press yes/no, swipe — for driving
-device prompts interactively while exploring with `open.mjs`. The Claude session connects to it
-only at start; when the session started before `tenv.mjs up`, the server shows as failed and must
-be reconnected from `/mcp` (a user-config server; the agent cannot re-dial it). For runs it is not
-needed: `run.mjs` talks to the controller (`:9001`) directly.
+device prompts interactively while exploring with `open.mjs`. It connects only when the container
+was up as the session started ([shared/environment.md](shared/environment.md#the-tenv-container)). For
+runs it is not needed: `run.mjs` talks to the controller (`:9001`) directly.
 
 ## A physical Trezor
 

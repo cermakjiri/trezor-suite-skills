@@ -291,7 +291,8 @@ sections, and the traps that cost time in earlier runs. Below, `web-e2e.sh <cmd>
 with the sandbox off, written out in full each time (ground rules: that form never prompts). `<OUTW>` is
 `<scratchpad>/web-e2e` and `<OUT>` is `<scratchpad>/desktop-e2e`, as absolute paths.
 
-**One session at a time.** Each `build` first waits for the machine-wide heavy-work lock — the one bundle A/B
+**One session at a time.** (The machine every suite skill shares, from the tenv container to port 9222 and the
+locks: `references/shared/environment.md`.) Each `build` first waits for the machine-wide heavy-work lock — the one bundle A/B
 runs take too — and keeps it through its checks; `serve` / `run` refresh it while Chrome / Electron runs and
 free it when that quits. So go straight from `build` to `quit` without pausing for other work, never start a
 second build, Chrome or Electron while you hold it, and if you abandon a check after `build` (a failed build, a

@@ -1,7 +1,9 @@
 # Environments for a recording
 
 What each backend choice needs on this Mac, and the traps met while recording Suite flows. Read the
-section for the environment you picked.
+section for the environment you picked. The tenv container (its ports and image), the emulator and its
+lease, the bridge on 21328 and CDP port 9222 are shared by every suite skill and described once in
+[shared/environment.md](shared/environment.md); this page adds what record-changes does with them.
 
 ## Contents
 
@@ -17,28 +19,19 @@ section for the environment you picked.
 
 ## The device (trezor-user-env)
 
-`rc.sh env up` starts the machine's one trezor-user-env container, `suite-tenv`, the same one every suite
-skill starts, with the emulator view (6080), the websocket API (9001), the bridge (21328) and the regtest
-ports (19121, 19021, 18021) published. macOS has no host networking, and a port cannot be added to a
-running container, which is why the regtest ports are published even when no chain is used. The image is
-the one `docker/docker-compose.suite-ci-e2e.yml` pins when it is pulled, else the newest local one with a
-warning; `rc.sh env up --pull` fetches the pin (~5.5 GB). It starts Docker Desktop when Docker is not
-running. If another container already serves 9001 (another session's, the QA harness's, a manual one),
-the rig reuses it. If that one has no regtest ports, a regtest run uses the chain another container
-serves on 19121 (trezor-user-env's own compose runs one, `trezor-user-env-regtest`), but it never resets
-a chain these skills did not start, so a run that needs a fresh chain stops and says so. Then, when no
+`rc.sh env up [--pull]` starts the machine's one tenv container, `suite-tenv`, or reuses whichever
+container is up ([the tenv container](shared/environment.md#the-tenv-container)); `run` does the same when
+it needs a device or a chain. A regtest run needs a fresh chain, which the rig never makes on a chain
+another container serves ([regtest](shared/environment.md#regtest)): it stops and says so. Then, when no
 other session is using `suite-tenv`, `rc.sh env down` and `rc.sh env up` give it a chain of its own; a
 container someone else started is theirs to stop; otherwise wait or pick mainnet.
 
-There is only one emulator on the machine at a time, because Suite (web and desktop) always talks to
-the bridge on `127.0.0.1:21328`. `run` reuses whichever one is up and starts one when none is. With a
-device or a chain it holds the emulator lease (`/private/tmp/claude/tenv-emulator.lock`, shared with
-`tenv.sh device`, suite-perf-ab and suite-bundle-ab) until `rc.sh quit`, so other sessions of these
-skills wait instead of wiping it; `env down` refuses while another session holds it (`--force`
-overrides). When `run` still warns that another app is on the bridge, both share the device. A Playwright "Chrome
-for Testing" there is another session's e2e run, and a `Claude` process is another session's
-trezor-emulator MCP. A wipe by either side shows in the other's app as "Acquire error Initialize
-failed" and the switch-device screen. `RC_DEVICE_KEEP=1` skips this run's wipe and re-seed.
+With a device or a chain, `run` holds the emulator lease ([the emulator](shared/environment.md#the-emulator))
+from before its wipe until `rc.sh quit`, so other sessions of these skills wait instead of wiping it;
+`env down` refuses while another session holds it (`--force` overrides). When `run` still warns that
+another app is on the bridge, both share the device, and a wipe by either side shows in the other's app
+([who it is](shared/environment.md#the-bridge-on-21328)). `RC_DEVICE_KEEP=1` skips this run's wipe and
+re-seed.
 
 `rc.sh run` wipes the emulator and loads the all-all seed (no PIN, no passphrase) before every run:
 `RC_DEVICE` picks the model (default `T2T1`, which needs no THP pairing and no authenticity check).
@@ -65,7 +58,8 @@ Because the seed is shared and the chain is live:
 ## Regtest (web and desktop)
 
 `RC_CHAIN=regtest` recreates `ghcr.io/trezor/trezor-user-env-regtest` in the tenv container's
-network namespace before the run and waits for blockbook's `"inSync":true`. Suite reaches blockbook
+network namespace before the run (refused on a chain another container serves) and waits for
+blockbook's `"inSync":true`. Suite reaches blockbook
 on `http://localhost:19121` (its default regtest backend). Setup: `onboard(session, { networks:
 ['regtest'] })`.
 
@@ -165,15 +159,15 @@ page):
 
 `rc.sh run … desktop …` launches Electron with a fresh profile on the kept `build` + `dist`.
 
-- Start order matters and the rig keeps it: emulator and bridge first, then the app. A desktop app
-  launched first starts its own bridge on 21328 and never sees the emulator.
+- Start order matters and the rig keeps it: emulator and bridge first, then the app
+  ([why](shared/environment.md#the-bridge-on-21328)).
 - A session worktree can lack the Electron binary (an install with `--mode=skip-build`). Restore it
   from the cache: `ditto -x -k ~/Library/Caches/electron/<hash>/electron-v<version>-darwin-arm64.zip
   node_modules/electron/dist`, then write `Electron.app/Contents/MacOS/Electron` into
   `node_modules/electron/path.txt`. `rc.sh init` notes when it is missing.
-- Port 9222 has a lease (`/private/tmp/claude/cdp-9222.lock`) that the app launchers of every suite
-  skill hold while their app is up: `run` waits for another session's app there. If 9222 answers and
-  nobody holds the lease, it is usually the user's dev app: ask them to free it.
+- `run` holds CDP port 9222 until `rc.sh quit` and waits while another session's app has it
+  ([CDP port 9222](shared/environment.md#cdp-port-9222)). If 9222 answers and nobody holds it, it is
+  usually the user's dev app: ask them to free it.
 
 ## Recording
 
