@@ -25,7 +25,7 @@
  *   node worktree.ts clone --from CHECKOUT --to DEST
  *   node worktree.ts fetch --repo DIR -- <git fetch arguments>
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +35,7 @@ import { parseArgs } from 'node:util';
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
-const CLONEFILE = path.join(import.meta.dirname, 'clonefile.py');
+export const CLONEFILE = path.join(import.meta.dirname, 'clonefile.py');
 
 export class PrepError extends Error {
     readonly exitCode: number;
@@ -232,7 +232,9 @@ export interface InstallOptions {
     repo: string;
     /** the Node that runs yarn (default: this one) */
     node?: string;
-    /** the environment yarn starts from (default process.env); null values are removed */
+    /** the environment yarn starts from (default process.env) */
+    baseEnv?: NodeJS.ProcessEnv;
+    /** changes to it; null values are removed */
     env?: Record<string, string | null | undefined>;
     /** try with YARN_ENABLE_NETWORK=0 first */
     offlineFirst?: boolean;
@@ -267,31 +269,41 @@ export interface InstallResult {
     out: string;
     logFile: string | null;
 }
+/** Run yarn without blocking the event loop; its output goes to logFile (or is collected) and comes back with the code. */
 const runYarn = (
-    o: InstallOptions,
+    o: Pick<InstallOptions, 'repo' | 'node' | 'baseEnv' | 'env'>,
     argv: string[],
     extraEnv: Record<string, string>,
     logFile: string | null,
-): { code: number; out: string } => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
+): Promise<{ code: number; out: string }> => {
+    const env: NodeJS.ProcessEnv = { ...(o.baseEnv ?? process.env) };
     for (const [k, v] of Object.entries({ ...(o.env ?? {}), ...extraEnv })) {
         if (v === null || v === undefined) delete env[k];
         else env[k] = v;
     }
-    const r = spawnSync(o.node ?? process.execPath, [yarnPathOf(o.repo), ...argv], {
-        cwd: o.repo,
-        env,
-        encoding: 'utf8',
-        maxBuffer: 1 << 28,
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-    if (logFile) {
-        fs.mkdirSync(path.dirname(logFile), { recursive: true });
-        fs.writeFileSync(logFile, out);
-    }
 
-    return { code: r.status ?? -1, out };
+    return new Promise(resolve => {
+        let out = '';
+        const child = spawn(o.node ?? process.execPath, [yarnPathOf(o.repo), ...argv], {
+            cwd: o.repo,
+            env,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        child.stdout.on('data', d => (out += d));
+        child.stderr.on('data', d => (out += d));
+        const done = (code: number): void => {
+            if (logFile) {
+                fs.mkdirSync(path.dirname(logFile), { recursive: true });
+                fs.writeFileSync(logFile, out);
+            }
+            resolve({ code, out });
+        };
+        child.on('error', e => {
+            out += String(e);
+            done(-1);
+        });
+        child.on('close', code => done(code ?? -1));
+    });
 };
 /** The package.json files yarn reformatted without changing their JSON: checked out again. Returns them. */
 export const repairManifests = (repo: string): string[] => {
@@ -311,8 +323,11 @@ export const repairManifests = (repo: string): string[] => {
 
     return repaired;
 };
-/** `yarn install --immutable --mode=skip-build` with the caller's offline, retry, cache and repair policy. */
-export const yarnInstall = (o: InstallOptions): InstallResult => {
+/**
+ * `yarn install --immutable --mode=skip-build` with the caller's offline, retry, cache and repair policy. Asynchronous
+ * on purpose: a caller holding a queue lock keeps its ticket's heartbeat going while yarn runs.
+ */
+export const yarnInstall = async (o: InstallOptions): Promise<InstallResult> => {
     const log = o.log ?? say;
     const t0 = Date.now();
     const argv = ['install', '--immutable', '--mode=skip-build'];
@@ -345,7 +360,7 @@ export const yarnInstall = (o: InstallOptions): InstallResult => {
     let goOnline = !o.offlineFirst;
     if (o.offlineFirst) {
         res.logFile = o.logFile?.(false) ?? null;
-        r = runYarn(o, argv, { YARN_ENABLE_NETWORK: '0' }, res.logFile);
+        r = await runYarn(o, argv, { YARN_ENABLE_NETWORK: '0' }, res.logFile);
         if (r.code !== 0 && ((o.fallback ?? 'yn0080') === 'any' || /YN0080/.test(r.out))) {
             log(
                 /YN0080/.test(r.out)
@@ -360,7 +375,7 @@ export const yarnInstall = (o: InstallOptions): InstallResult => {
         res.logFile = o.logFile?.(true) ?? null;
         for (let attempt = 1; attempt <= attempts; attempt++) {
             res.attempts = attempt;
-            r = runYarn(o, argv, o.online ?? {}, res.logFile);
+            r = await runYarn(o, argv, o.online ?? {}, res.logFile);
             if (r.code === 0) break;
             const retry = (o.retry ?? 'transient') === 'any' || TRANSIENT.test(r.out);
             if (!retry || attempt === attempts) break;
@@ -435,14 +450,14 @@ export const hasScript = (repo: string, dir: string, script: string): boolean =>
  * this a build ships whatever the last local build produced. sign-config (with the development key, like CI) or the
  * workspace's whole build:lib. 'skipped' at a revision without the script.
  */
-export const messageSystem = (o: {
+export const messageSystem = async (o: {
     repo: string;
     script?: 'sign-config' | 'build:lib';
     node?: string;
     logFile?: string;
     dryRun?: boolean;
     log?: Log;
-}): 'ok' | 'skipped' => {
+}): Promise<'ok' | 'skipped'> => {
     const script = o.script ?? 'sign-config';
     const dir = 'suite-common/message-system';
     if (!hasScript(o.repo, dir, script)) return 'skipped';
@@ -454,7 +469,12 @@ export const messageSystem = (o: {
 
         return 'ok';
     }
-    const r = runYarn({ repo: o.repo, node: o.node, env: { IS_CODESIGN_BUILD: null } }, argv, {}, o.logFile ?? null);
+    const r = await runYarn(
+        { repo: o.repo, node: o.node, env: { IS_CODESIGN_BUILD: null } },
+        argv,
+        {},
+        o.logFile ?? null,
+    );
     if (r.code !== 0)
         throw new PrepError(`message-system ${script} failed${o.logFile ? ` — see ${o.logFile}` : ''}`, 3);
 
@@ -556,7 +576,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 if (v.registry) online.YARN_NPM_REGISTRY_SERVER = v.registry;
                 if (v.concurrency) online.YARN_NETWORK_CONCURRENCY = v.concurrency;
                 const log = v.log;
-                const r = yarnInstall({
+                const r = await yarnInstall({
                     repo,
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
@@ -591,7 +611,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 return 0;
             }
             case 'message-system': {
-                const r = messageSystem({
+                const r = await messageSystem({
                     repo,
                     script: v.script === 'build:lib' ? 'build:lib' : 'sign-config',
                     logFile: v.log,

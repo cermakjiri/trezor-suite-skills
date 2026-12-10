@@ -11,6 +11,11 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { parseArgs as parseArgv } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+// the run home, process liveness, the main checkout and the build Node are the suite-skills repo's shared/ helpers
+import { perfAbHome as home, alive } from '../../../shared/lock.ts';
+import { mainCheckout, nvmrcNode } from '../../../shared/worktree.ts';
+
+export { home, alive, mainCheckout, nvmrcNode };
 
 export const RIG = import.meta.dirname;
 export const SKILL = path.dirname(RIG);
@@ -97,7 +102,6 @@ export const exists = f => fs.existsSync(f);
 // ------------------------------------------------------------------ run home
 // Runs and clones live outside every worktree, so a worktree cleanup cannot take them.
 // ~/.local/share is writable from the Claude Bash sandbox; override with PERF_AB_HOME.
-export const home = () => process.env.PERF_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-perf-ab');
 export const runDir = ref => {
     if (!ref) throw new Error('--run=<name|dir> is required');
     if (path.isAbsolute(ref) || ref.startsWith('.')) return path.resolve(ref);
@@ -144,14 +148,6 @@ export const importScenario = async file => (await import(pathToFileURL(file).hr
 export const git = (args, cwd) =>
     execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const hasPlaywright = dir => !!dir && exists(path.join(dir, 'node_modules', 'playwright-core', 'package.json'));
-// the main checkout behind a worktree: parent of the common .git dir
-export const mainCheckout = cwd => {
-    try {
-        return path.dirname(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
-    } catch {
-        return null;
-    }
-};
 /**
  * The trezor-suite checkout whose node_modules provide playwright-core and Electron and whose
  * .git has the revisions to build: --repo, $SUITE_REPO, the current checkout, then the main
@@ -179,28 +175,6 @@ export const importFromRepo = async (repo, specifier) => {
     return mod.default ?? mod;
 };
 export const playwright = repo => importFromRepo(repo, 'playwright-core');
-/**
- * The Node binary for builds: the version in <dir>/.nvmrc when nvm has it (CI and the repo docs
- * build with it), else the running Node — `exact` says which, and both sides of an A/B get the same.
- */
-export const nvmrcNode = dir => {
-    const want = fs.readFileSync(path.join(dir, '.nvmrc'), 'utf8').match(/^\s*v?(\d+\.\d+\.\d+)/m)?.[1] ?? null;
-    if (want && process.version === `v${want}`) return { version: want, bin: process.execPath, exact: true, want };
-    const bin =
-        want &&
-        path.join(
-            process.env.NVM_DIR || path.join(os.homedir(), '.nvm'),
-            'versions',
-            'node',
-            `v${want}`,
-            'bin',
-            'node',
-        );
-    if (bin && exists(bin)) return { version: want, bin, exact: true, want };
-
-    return { version: process.versions.node, bin: process.execPath, exact: false, want };
-};
-
 // ------------------------------------------------------------------ build profiles
 /**
  * How a side is built: run.json `build.profile` for every side, or build.mjs --profile (with --sides,
@@ -776,14 +750,3 @@ export const dur = (ms, hours = false) => {
 };
 /** Time of day as HH:MM. */
 export const clock = t => new Date(t).toTimeString().slice(0, 5);
-/** Whether a pid still runs: null without a pid; EPERM means it runs but the sandbox may not signal it. */
-export const alive = pid => {
-    if (!pid) return null;
-    try {
-        process.kill(pid, 0);
-
-        return true;
-    } catch (e) {
-        return e.code === 'EPERM';
-    }
-};

@@ -830,6 +830,20 @@ export const busyWith = (name: Bridged): string | null => {
 
     return head ? holderText(head) : null;
 };
+/**
+ * A bridged resource's queue as its users see it: a lease held with no ticket right now (a bash script's hold between
+ * its commands) is shown first, as the holder it is.
+ */
+export const bridgedQueue = (name: Bridged): Ticket[] => {
+    const q = queue(name);
+    const s = inspectLease(LEASES[name].path());
+    if (s.state !== 'held') return q;
+    const o = s.owner;
+    const ticketed = q.some(t => (o && t.leaseKey === o.key) || (o?.mode === 'process' && t.pid === o.pid));
+    const holder = holderOf(s);
+
+    return ticketed || !holder ? q : [{ ...holder, id: `${'0'.repeat(15)}-lease`, pid: holder.pid ?? 0 }, ...q];
+};
 
 // ------------------------------------------------------------------ clone users
 /** The clone a build path lives in ($PERF_AB_HOME/clones/<name>/…), or null. */

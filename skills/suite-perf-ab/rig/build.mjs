@@ -12,7 +12,7 @@
  *
  * Per side, CI's recipe (.github/workflows/build-suite-web.yml, build-suite-desktop-e2e.yml) in a
  * clone of the main checkout:
- *   clone         clone.py: APFS clonefile of the checkout, ~20 s
+ *   clone         clonefile.py (suite-skills shared/): APFS clonefile of the checkout, ~20 s
  *   checkout      git checkout --force --detach <sha>. A `patch` (a variant: a reverted hunk, a tweaked
  *                 constant) is applied and committed with a fixed author and date, so the variant has a
  *                 deterministic commit of its own, and that is what its bundle carries. .env.local
@@ -66,7 +66,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-    RIG,
     parseArgs,
     list,
     loadRun,
@@ -90,6 +89,17 @@ import {
     profileOf,
 } from './lib.mjs';
 import { acquire, holderText, slotOff, cloneUsers } from './locks.mjs';
+import {
+    CLONEFILE,
+    PREP,
+    appPackage,
+    hasScript,
+    resolveAppArgv,
+    resolveAppDir,
+    yarnInstall,
+    yarnPathOf,
+    proxyEnv,
+} from '../../../shared/worktree.ts';
 import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.mjs';
 import { compareRun } from './bundlediff.mjs';
 
@@ -105,37 +115,8 @@ const SLOT = !slotOff(args.slot);
 const short = s => (s ? String(s).slice(0, 10) : '–');
 
 // ------------------------------------------------------------------ what a target is
-// Generated libs first (CI's order), then the target's own yarn steps, then what the output must hold.
-// A step: [name, yarn argv, env overrides (null deletes), workspace dir whose package.json must have the script].
-const PREP = {
-    // the production signing key never leaves CI: always the development key (sign-config throws on IS_CODESIGN_BUILD without it)
-    'message-system': [
-        [
-            'prep message-system config',
-            ['workspace', '@suite-common/message-system', 'sign-config'],
-            { IS_CODESIGN_BUILD: null },
-            'suite-common/message-system',
-        ],
-    ],
-    // build:lib minus guide-pull-content, which clones the guide repo over the network
-    'app-assets': [
-        [
-            'prep app-assets browser-detection',
-            ['workspace', '@app/app-assets', 'browser-detection'],
-            {},
-            '@app/app-assets',
-        ],
-        ['prep app-assets favicon', ['workspace', '@app/app-assets', 'favicon'], {}, '@app/app-assets'],
-    ],
-    'transport-bridge': [
-        [
-            'prep transport-bridge',
-            ['workspace', '@trezor/transport-bridge', 'build:lib'],
-            {},
-            'packages/transport-bridge',
-        ],
-    ],
-};
+// Generated libs first (CI's order: shared/worktree.ts PREP), then the target's own yarn steps, then what the output
+// must hold. `@app/<app>` names an app workspace at the revision's layout (shared/worktree.ts appPackage).
 const jsFiles = dir => {
     const out = [];
     const walk = d => {
@@ -149,31 +130,6 @@ const jsFiles = dir => {
 
     return out;
 };
-/**
- * The app packages moved from suite/<app> (@suite/<app>) to suite-app/<app> (@suite-app/<app>) in November 2026,
- * so a revision builds whichever layout it has. Steps name the app workspace as `@app/<app>`.
- * Before the per-app layout (2026-09-20) the apps were packages/suite-web and packages/suite-desktop
- * (@trezor/<name>) and the generated assets lived in packages/suite-data.
- */
-const LEGACY_APP = { 'web-app': 'suite-web', 'desktop-app': 'suite-desktop', 'app-assets': 'suite-data' };
-const appPackage = (clone, app) => {
-    if (exists(path.join(clone, 'suite-app', app, 'package.json')))
-        return { name: `@suite-app/${app}`, dir: path.join(clone, 'suite-app', app) };
-    const legacy = LEGACY_APP[app];
-    if (
-        legacy &&
-        !exists(path.join(clone, 'suite', app, 'package.json')) &&
-        exists(path.join(clone, 'packages', legacy, 'package.json'))
-    ) {
-        return { name: `@trezor/${legacy}`, dir: path.join(clone, 'packages', legacy) };
-    }
-
-    return { name: `@suite/${app}`, dir: path.join(clone, 'suite', app) };
-};
-const resolveAppArgv = (clone, argv) => argv.map(a => (a.startsWith('@app/') ? appPackage(clone, a.slice(5)).name : a));
-/** A step's workspace dir, relative to the clone: `@app/<app>` follows the revision's layout. */
-const resolveAppDir = (clone, dir) =>
-    dir && dir.startsWith('@app/') ? path.relative(clone, appPackage(clone, dir.slice(5)).dir) : dir;
 const TARGET = {
     web: {
         prep: ['message-system', 'app-assets'],
@@ -237,13 +193,6 @@ const sh = (cmd, argv, opts = {}) =>
         });
         child.on('close', done);
     });
-const yarnOf = dir => {
-    const rc = fs.readFileSync(path.join(dir, '.yarnrc.yml'), 'utf8');
-    const m = rc.match(/^yarnPath:\s*(\S+)/m);
-    if (!m) throw new Error(`${dir}/.yarnrc.yml has no yarnPath`);
-
-    return path.join(dir, m[1]);
-};
 // knobs a developer shell or .env.local can carry that change what gets built
 const SCRUB = [
     'INSTRUMENT_CODE',
@@ -270,49 +219,12 @@ const buildEnv = (...extras) => {
 
     return env;
 };
-const hasScript = (clone, dir, argv) => {
-    const pkg = tryJson(path.join(clone, dir, 'package.json'));
-
-    return !!(pkg && pkg.scripts && pkg.scripts[argv.at(-1)]);
-};
 const fileHash = f =>
     exists(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 12) : null;
 // Packages a revision locks that the checkout's offline cache lacks (the target branch moved on since
 // the checkout's last install) are fetched once and kept in $PERF_AB_HOME/yarn-cache: yarn's cache
 // files are content-addressed (name + checksum), so any clone can take them. Copies are APFS clones.
 const SHARED_CACHE = path.join(home(), 'yarn-cache');
-const zips = dir => new Set(exists(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.zip')) : []);
-const seedCache = clone => {
-    const cacheDir = path.join(clone, '.yarn', 'cache');
-    // a checkout without an offline cache (fresh clone, cache cleaned) clones without .yarn/cache: copyFileSync would throw ENOENT
-    fs.mkdirSync(cacheDir, { recursive: true });
-    const have = zips(cacheDir);
-    let n = 0;
-    for (const f of zips(SHARED_CACHE)) {
-        if (have.has(f)) continue;
-        fs.copyFileSync(path.join(SHARED_CACHE, f), path.join(cacheDir, f), fs.constants.COPYFILE_FICLONE);
-        n += 1;
-    }
-
-    return n;
-};
-const keepFetched = clone => {
-    const base = zips(path.join(repo, '.yarn', 'cache'));
-    const shared = zips(SHARED_CACHE);
-    fs.mkdirSync(SHARED_CACHE, { recursive: true });
-    let n = 0;
-    for (const f of zips(path.join(clone, '.yarn', 'cache'))) {
-        if (base.has(f) || shared.has(f)) continue;
-        fs.copyFileSync(
-            path.join(clone, '.yarn', 'cache', f),
-            path.join(SHARED_CACHE, f),
-            fs.constants.COPYFILE_FICLONE,
-        );
-        n += 1;
-    }
-
-    return n;
-};
 // what run.json keeps of a fingerprint (the clone's state file has all of it)
 const compact = fp => ({
     v: fp.v,
@@ -551,7 +463,7 @@ const buildSide = async (job, later) => {
         };
         if (!exists(clone)) {
             await step('clone', async () => {
-                const c = await sh('python3', [path.join(RIG, 'clone.py'), repo, clone]);
+                const c = await sh('python3', [CLONEFILE, repo, clone]);
                 if (c.code !== 0) throw new Error(`clone failed: ${c.out}`);
                 log(`   ${c.out.trim()}`);
                 git(['config', 'core.fsmonitor', 'false'], clone);
@@ -632,7 +544,7 @@ const buildSide = async (job, later) => {
                 );
             }
         });
-        const yarn = yarnOf(clone);
+        const yarn = yarnPathOf(clone);
         // the revision's own .nvmrc (a PR can bump Node), the same binary for install and build
         const node = args.node ? { version: 'from --node', bin: String(args.node), exact: true } : nvmrcNode(clone);
         state.node = node.version;
@@ -641,56 +553,48 @@ const buildSide = async (job, later) => {
         );
         log(`   profile ${PROFILE}: ${PROFILES[PROFILE].about}`);
         await step('yarn install', async () => {
-            // packages another clone fetched (a target branch newer than the checkout's cache): no network for them
-            const seeded = seedCache(clone);
-            if (seeded) log(`   ${seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier builds)`);
-            // yarn berry ignores HTTP(S)_PROXY (an agent sandbox's egress proxy): hand it over explicitly, with
-            // 8 downloads at a time instead of 50 (a proxy aborts the burst: "The server aborted pending
-            // request"). The mirror stays on, moved from ~/.yarn (not writable from the sandbox) to
-            // $PERF_AB_HOME/yarn-global: with the mirror off yarn names cache files by cache key
-            // (`<pkg>-10.zip`) instead of checksum, finds none of the checkout's zips and fetches all ~3,600 again
-            const proxy = Object.fromEntries(
-                [
-                    ['YARN_HTTPS_PROXY', process.env.HTTPS_PROXY || process.env.https_proxy],
-                    ['YARN_HTTP_PROXY', process.env.HTTP_PROXY || process.env.http_proxy],
-                ].filter(([k, v]) => v && !process.env[k]),
-            );
-            const online = Object.assign(
-                {
+            // Offline, seeded with the packages other clones fetched (a target branch newer than the checkout's cache);
+            // the network only on YN0080 (fetch blocked) or --network-install. yarn berry ignores HTTP(S)_PROXY (an
+            // agent sandbox's egress proxy): shared/worktree.ts hands it over explicitly, with 8 downloads at a time
+            // instead of 50 (a proxy aborts the burst: "The server aborted pending request"). The mirror stays on,
+            // moved from ~/.yarn (not writable from the sandbox) to $PERF_AB_HOME/yarn-global: with the mirror off yarn
+            // names cache files by cache key (`<pkg>-10.zip`) instead of checksum, finds none of the checkout's zips
+            // and fetches all ~3,600 again
+            const t0 = Date.now();
+            const inst = await yarnInstall({
+                repo: clone,
+                node: node.bin,
+                baseEnv: buildEnv(),
+                offlineFirst: !args.networkInstall,
+                fallback: 'yn0080',
+                attempts: 1,
+                online: {
                     YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(home(), 'yarn-global'),
                     YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
+                    ...proxyEnv(),
                 },
-                proxy,
-            );
-            const install = network =>
-                sh(node.bin, [yarn, 'install', '--immutable', '--mode=skip-build'], {
-                    cwd: clone,
-                    env: buildEnv(network ? online : { YARN_ENABLE_NETWORK: '0' }),
-                    logFile: path.join(logs, network ? 'install-network.log' : 'install.log'),
-                });
-            let network = !!args.networkInstall;
-            let inst = await install(network);
-            // a target branch newer than the checkout needs packages its offline cache never saw (YN0080: fetch blocked)
-            if (inst.code !== 0 && !network && /YN0080/.test(inst.out)) {
-                log(
-                    '   the offline cache lacks packages this revision locks — installing again with the network (registry.yarnpkg.com)',
-                );
-                network = true;
-                inst = await install(true);
-            }
-            if (inst.code !== 0)
+                seedFrom: [SHARED_CACHE],
+                keepFetchedIn: SHARED_CACHE,
+                logFile: network => path.join(logs, network ? 'install-network.log' : 'install.log'),
+                log: line => log(`   ${line}`),
+            });
+            if (inst.seeded)
+                log(`   ${inst.seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier builds)`);
+            if (!inst.ok)
                 throw new Error(
-                    `yarn install failed (exit ${inst.code}, see ${logs}/${network ? 'install-network.log' : 'install.log'})${network ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`,
+                    `yarn install failed (see ${inst.logFile})${inst.online ? ' — inside an agent sandbox, registry.yarnpkg.com must be allowed (or run build.mjs with the sandbox off)' : ''}`,
                 );
-            if (network) {
-                const kept = keepFetched(clone);
-                if (kept) log(`   kept ${kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
-            }
-            state.install = { s: inst.s, network, seeded, at: new Date().toISOString() };
+            if (inst.kept) log(`   kept ${inst.kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
+            state.install = {
+                s: Math.round((Date.now() - t0) / 100) / 10,
+                network: inst.online,
+                seeded: inst.seeded,
+                at: new Date().toISOString(),
+            };
         });
         // a yarn step holds the machine slot: no build runs next to another run's page session
         const yarnRun = async ([stepName, argv, env, wsDir]) => {
-            if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), argv)) {
+            if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), argv.at(-1))) {
                 log(`   ${stepName}: no "${argv.at(-1)}" script at this revision — skipped`);
                 i += 1;
 
