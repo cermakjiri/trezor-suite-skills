@@ -121,10 +121,11 @@ export const texts = (page, selector) =>
     );
 
 /**
- * Writes the flow's dump to <WORK>/out/<pair>-<flow>-<before|after>.json (trial-<flow>.json under `rc.sh trial`).
- * Dump what is visible after each step (and store state where the change lives there); mask what legitimately
- * differs between two runs (clock times, confirmation counts, today's prices) before it gets here, so
- * `rc.sh compare` can demand byte-identical files. `rc.sh run` fails a flow that never calls it.
+ * Writes the flow's dump to <WORK>/out/<pair>-<flow>-<before|after>.json (trial-<flow>.json under `rc.sh trial`),
+ * replacing it: collect what is visible after each step (and store state where the change lives there) into one
+ * object and call this once, at the end. Mask what legitimately differs between two runs (clock times, confirmation
+ * counts, today's prices) before it gets here, so `rc.sh compare` can demand byte-identical files. `rc.sh run` fails
+ * a flow that never calls it.
  */
 export const dump = data => {
     const dir = path.join(WORK ?? process.cwd(), 'out');

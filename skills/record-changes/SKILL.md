@@ -194,8 +194,10 @@ What makes a flow good evidence:
   `click()` first scrolls the target into the middle of the viewport and parks the recorder's pointer
   on it, so a viewer sees what was clicked. A click on something off screen looks like the page
   changed by itself.
-- **Dump after every step** what a user would read there (rows, headers, totals, the modal's text),
-  and the store slice where the change lives. Point the pointer at what you dump (`aim`), so the
+- **Collect after every step** what a user would read there (rows, headers, totals, the modal's text),
+  and the store slice where the change lives, into one object, and `dump()` it once at the end: each
+  call replaces the flow's dump, so dumping per step keeps only the last one
+  (`assets/flow-example.mjs` does it this way). Point the pointer at what you collect (`aim`), so the
   clip shows the same content.
 - **Wait for the thing, not for time**: a testid, a row count, a store condition. A fixed sleep that
   is too short on one build is the usual cause of a false difference.
