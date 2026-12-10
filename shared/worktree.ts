@@ -158,6 +158,9 @@ export const cloneCheckout = (src: string, dst: string, log: Log = say): void =>
 /** clonefile the paths a worktree lacks from the main checkout: node_modules, generated build inputs, cache zips. */
 export const SEED_PATHS = [
     'node_modules',
+    // the app workspaces' own node_modules, in either layout (suite/ until 2026-11, suite-app/ since)
+    'suite-app/web-app/node_modules',
+    'suite-app/desktop-app-renderer/node_modules',
     'suite/web-app/node_modules',
     'suite/desktop-app-renderer/node_modules',
     '.yarn/install-state.gz',
