@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Verbatim copy of the bash heavy-work lock before shared/ (skills/record-changes/scripts/e2e/heavy-lock.sh at f4760d535ab1^),
 # kept so the tests prove the shared lock and copies still running in other sessions exclude each other.
 # Machine-wide lock for heavy steps: production builds and an app driven over CDP. Parallel sessions take turns,

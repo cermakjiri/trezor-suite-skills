@@ -1,0 +1,120 @@
+/**
+ * pnpm check:links — every path the skills point at exists:
+ *   - relative Markdown links (outside code fences), anchors stripped
+ *   - ~/.claude/skills/<name>/<path> and ~/.copilot/skills/<name>/<path> (also as '.claude/skills/…' in code) for the
+ *     skills this repo holds, checked against skills/<name>/<path>
+ *   - backticked paths in a skill's Markdown that start with one of its folders (`scripts/…`, `rig/…`,
+ *     `references/…`, …), checked from the skill's root, and `shared/…` from the repo's root
+ *   - relative module specifiers (import, require, new URL(…, import.meta.url)) in scripts
+ * Exit 1 on any missing target.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' })
+    .split('\n')
+    .filter(f => f && !f.startsWith('node_modules/') && fs.existsSync(path.join(ROOT, f)));
+const SKILLS = new Set(fs.readdirSync(path.join(ROOT, 'skills')));
+const SKILL_DIRS = /^(scripts|rig|references|assets|examples|evals|plans)\//;
+const exists = (p: string): boolean => fs.existsSync(p);
+// trailing punctuation a sentence puts after a path
+const trim = (p: string): string => p.replace(/[.,:;)]+$/, '');
+// placeholders and globs are not paths to check
+const placeholder = (p: string): boolean => /[<>*{}$…]|\.\.\.$/.test(p);
+// a `shared/…` token is a path of this repo only when it looks like one (`shared/earn~wallet` is a chunk name)
+const SHARED_PATH = /^shared\/[A-Za-z0-9_./-]+(\.(sh|ts|mjs|cjs|js|py|swift|md|json)|\/)$/;
+// Flow templates rc.sh init copies into a work folder beside the lib.mjs it writes there: their imports resolve there.
+const COPIED = ['skills/record-changes/assets/'];
+// Paths that live in the trezor-suite checkout, not in this repo.
+const IN_SUITE: Record<string, string[]> = {
+    'skills/suite-perf-ab/plans/suite-devtools-discovery.md': ['plans/desktop-testability-improvements.md'],
+};
+/** A module specifier as Node resolves it: as written, or a CommonJS require's implied extension or index. */
+const resolves = (dir: string, spec: string, cjs: boolean): boolean =>
+    (cjs ? ['', '.js', '.cjs', '.json', '/index.js'] : ['']).some(ext => exists(path.resolve(dir, spec + ext)));
+
+const problems: string[] = [];
+const report = (file: string, line: number, what: string): void => {
+    problems.push(`${file}:${line}: ${what}`);
+};
+const lineOf = (text: string, index: number): number => text.slice(0, index).split('\n').length;
+/** Markdown without its fenced code blocks (kept as blank lines, so line numbers stay right). */
+const proseOf = (md: string): string =>
+    md.replace(/^( {0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\s*\2[ \t]*$/gm, block => block.replace(/[^\n]/g, ''));
+
+let checked = 0;
+for (const file of files) {
+    const abs = path.join(ROOT, file);
+    const text = fs.readFileSync(abs, 'utf8');
+    const dir = path.dirname(abs);
+    const skill = file.startsWith('skills/') ? file.split('/')[1] : null;
+
+    if (file.endsWith('.md')) {
+        const prose = proseOf(text);
+        for (const m of prose.matchAll(/\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+            const target = m[1] ?? '';
+            if (/^(https?:|mailto:|#)/.test(target) || placeholder(target)) continue;
+            checked += 1;
+            if (!exists(path.resolve(dir, decodeURI(target.split('#')[0] ?? '')))) {
+                report(file, lineOf(prose, m.index), `link target ${target} does not exist`);
+            }
+        }
+        if (skill) {
+            for (const span of text.matchAll(/`([^`\n]+)`/g)) {
+                for (const token of (span[1] ?? '').split(/\s+/)) {
+                    const p = trim(token.replace(/^["']|["']$/g, ''));
+                    if (placeholder(p) || p.includes('//')) continue;
+                    let base: string | null = null;
+                    if (SKILL_DIRS.test(p)) base = path.join(ROOT, 'skills', skill);
+                    else if (SHARED_PATH.test(p)) base = ROOT;
+                    if (!base || IN_SUITE[file]?.includes(p)) continue;
+                    checked += 1;
+                    if (!exists(path.join(base, p))) report(file, lineOf(text, span.index), `path ${p} does not exist`);
+                }
+            }
+        }
+    }
+
+    if (/\.(md|sh|mjs|cjs|js|ts|json|py)$/.test(file)) {
+        for (const m of text.matchAll(/\.(?:claude|copilot)\/skills\/([a-z0-9-]+)\/([A-Za-z0-9_./-]*)/g)) {
+            const name = m[1] ?? '';
+            const rest = trim(m[2] ?? '');
+            if (!SKILLS.has(name) || placeholder(rest)) continue;
+            checked += 1;
+            if (!exists(path.join(ROOT, 'skills', name, rest))) {
+                report(
+                    file,
+                    lineOf(text, m.index),
+                    `~/.claude/skills/${name}/${rest} does not exist in skills/${name}/`,
+                );
+            }
+        }
+    }
+
+    if (
+        /\.(mjs|cjs|js|ts)$/.test(file) &&
+        !file.startsWith('shared/test/fixtures/') &&
+        !COPIED.some(c => file.startsWith(c))
+    ) {
+        const imports = text.matchAll(/(?:\bfrom\s+|\bimport\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g);
+        const requires = text.matchAll(/\brequire\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]/g);
+        const urls = text.matchAll(/new URL\(\s*['"](\.{1,2}\/[^'"]*)['"]\s*,\s*import\.meta\.url/g);
+        for (const [list, cjs] of [
+            [imports, false],
+            [requires, true],
+            [urls, false],
+        ] as const) {
+            for (const m of list) {
+                const spec = m[1] ?? '';
+                checked += 1;
+                if (!resolves(dir, spec, cjs)) report(file, lineOf(text, m.index), `module ${spec} does not exist`);
+            }
+        }
+    }
+}
+
+console.log(`${checked} paths checked in ${files.length} files; ${problems.length} missing`);
+for (const p of problems) console.log(p);
+process.exitCode = problems.length ? 1 : 0;

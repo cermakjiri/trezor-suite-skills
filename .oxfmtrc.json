@@ -18,5 +18,5 @@
       }
     }
   ],
-  "ignorePatterns": ["pnpm-lock.yaml", "*.css"]
+  "ignorePatterns": ["pnpm-lock.yaml", "*.css", "shared/test/fixtures/legacy-*"]
 }

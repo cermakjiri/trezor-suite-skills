@@ -1,0 +1,40 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "node", "promise"],
+  "categories": { "correctness": "error" },
+  "env": { "node": true, "browser": true, "es2024": true },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    // Callback parameters document the API they implement (scenario hooks, page.js iterations); a destructured rest
+    // sibling is how an object is copied without some keys.
+    "no-unused-vars": [
+      "error",
+      { "args": "none", "ignoreRestSiblings": true, "caughtErrors": "all", "varsIgnorePattern": "^_" }
+    ]
+  },
+  "overrides": [
+    {
+      // node:test's describe() and test() return promises the runner itself awaits.
+      "files": ["shared/test/**/*.ts"],
+      "rules": { "typescript/no-floating-promises": "off" }
+    },
+    {
+      // Legacy JavaScript, kept as it is until it moves to TypeScript (checkJs is off, so the type-aware rules see
+      // `any` almost everywhere): string sorts without a compare function and values in template strings are intended;
+      // the page and harness scripts pass methods around on purpose; fnbench and a scenario build functions from source
+      // text on purpose; a spread that copies a Set before the loop mutates it, and new Array(n) as GC junk, are
+      // intended.
+      "files": ["skills/**/*.js", "skills/**/*.mjs", "skills/**/*.cjs"],
+      "rules": {
+        "typescript/require-array-sort-compare": "off",
+        "typescript/restrict-template-expressions": "off",
+        "typescript/unbound-method": "off",
+        "typescript/no-implied-eval": "off",
+        "typescript/no-base-to-string": "off",
+        "typescript/await-thenable": "off",
+        "unicorn/no-useless-spread": "off",
+        "unicorn/no-new-array": "off"
+      }
+    }
+  ]
+}

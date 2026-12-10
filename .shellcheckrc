@@ -1,0 +1,8 @@
+# pnpm check runs shellcheck -x on every *.sh: `# shellcheck source=` directives are followed relative to each script.
+source-path=SCRIPTDIR
+external-sources=true
+# The legacy scripts split lists of file names and flags on purpose (`printf '%s\n' $matches`; no Suite build file
+# name has spaces); quoting them would change what they do.
+disable=SC2086
+# `ls | grep -E <pattern>` picks hashed chunk files ([A-Za-z0-9._-] only); a glob loop is no clearer.
+disable=SC2010
