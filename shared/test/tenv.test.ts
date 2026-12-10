@@ -136,7 +136,7 @@ case "$1" in
        [ -n "$(file "$name")" ] && { echo "Conflict. The container name is already in use" >&2; exit 125; }
        : > "$D/run-$name"; for p in $ports; do echo "$p" >> "$D/run-$name"; done; echo containerid ;;
   port) f="$(file "$2")"; [ -n "$f" ] && grep -qx "$3" "$f" ;;
-  pull) exit 0 ;;
+  pull) sleep "\${STUB_PULL_S:-0}"; exit 0 ;;
   images) [ -n "\${STUB_NO_IMAGES:-}" ] && exit 0; printf 'ghcr.io/trezor/trezor-user-env:%s\\t2026-01-01\\n' "\${STUB_IMAGE_TAG:-${PIN}}" ;;
   *) exit 0 ;;
 esac
@@ -300,6 +300,25 @@ describe('the tenv container', () => {
         });
         assert.equal(r.code, 0, r.out);
         assert.ok(b.calls().includes(`pull ghcr.io/trezor/trezor-user-env:${PIN}`), b.calls().join('\n'));
+    });
+
+    test('a slow --pull runs outside the tenv-up lock: a plain up meanwhile starts the container, the puller reuses it', async () => {
+        const b = box();
+        const repo = b.repo('suite');
+        const puller = finished(process.execPath, [TENV_TS, 'up', '--pull', '--repo', repo], {
+            env: { ...b.env, STUB_NO_IMAGES: '1', STUB_PULL_S: '3' },
+        });
+        await sleep(800);
+        const t0 = Date.now();
+        const plain = await finished(process.execPath, [TENV_TS, 'up', '--repo', repo], { env: b.env });
+        assert.equal(plain.code, 0, plain.out);
+        assert.ok(Date.now() - t0 < 2500, `the plain up waited ${Date.now() - t0} ms for the pull`);
+        assert.match(plain.out, /started suite-tenv/);
+        const pulled = await puller;
+        assert.equal(pulled.code, 0, pulled.out);
+        assert.match(pulled.out, /pulling .* \(~5\.5 GB\)/);
+        assert.match(pulled.out, /reusing container suite-tenv/);
+        assert.equal(b.calls().filter(c => c.startsWith('run ')).length, 1, b.calls().join('\n'));
     });
 
     test('down removes stopped containers of the old per-skill names and leaves running ones alone', async () => {

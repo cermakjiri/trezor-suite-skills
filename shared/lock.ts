@@ -37,7 +37,8 @@
  *              `cdp` queue as waiting room. Taken last, after the device is up (the desktop app starts its own bridge
  *              when tenv's is not answering yet); wait-free lets a launcher that holds nothing wait for it before
  *              taking the machine, and one that already holds the machine takes it with --no-wait or stops.
- *   others     (tenv-up, cdp-port, …) short mutexes that never wait for anything while held
+ *   others     (tenv-up, …) short mutexes that never wait for anything while held (tenv up pulls its image
+ *              before it takes tenv-up)
  * A wait out of that order is refused (LockOrderError) instead of risking two sessions waiting for each other.
  * A child process runs inside its parent's lease when PERF_HEAVY_KEY / TENV_EMULATOR_KEY / CDP_PORT_KEY names the
  * holding key.

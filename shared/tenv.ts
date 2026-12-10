@@ -10,9 +10,10 @@
  *               one container. Every skill starts the same one, with every port any of them needs (macOS has no host
  *               networking: ports are published one by one, and a port cannot be added to a running container), from
  *               the image the repo pins when it is pulled, else the newest local one with a warning: never an
- *               implicit ~5.5 GB download (`--pull` or TENV_PULL=1 fetch the pin). down() removes only this
- *               container (and stopped ones of the earlier per-skill names) and refuses while another session holds
- *               the emulator lease (lock.ts). The skills' former profile names (e2e, rc, perf-ab) are aliases of it.
+ *               implicit ~5.5 GB download (`--pull` or TENV_PULL=1 fetch the pin, before taking the lock). down()
+ *               removes only this container (and stopped ones of the earlier per-skill names) and refuses while
+ *               another session holds the emulator lease (lock.ts). The skills' former profile names (e2e, rc,
+ *               perf-ab) are aliases of it.
  *   regtest     a regtest bitcoind + blockbook (:19121) in tenv's network namespace, or the chain another container
  *               already serves on the regtest ports (trezor-user-env's own compose runs one), which is used as it is.
  *   prepare()   the known emulator state suite-perf-ab and suite-bundle-ab sessions start from (wiped, seeded, bridge on).
@@ -33,7 +34,7 @@
  * TENV_NAME / TENV_REGTEST_NAME (container names; the older PERF_TENV_NAME with --profile e2e, RC_TENV_NAME /
  * RC_REGTEST_NAME with --profile rc).
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -202,25 +203,44 @@ export const pinnedImage = (repo: string): string => {
 
     return m[0];
 };
-/**
- * The image to start. TENV_IMAGE wins; then the compose pin when it is pulled, or with `pull` (~5.5 GB); else the
- * newest local trezor-user-env image with a warning (every session shares the one emulator, so its version is not
- * part of a comparison); with none it stops and says so. Never an implicit download.
- */
-export const imageFor = (repo: string, pull: boolean, log: Log, dryRun = false): string => {
-    if (process.env.TENV_IMAGE) return process.env.TENV_IMAGE;
-    const pinned = pinnedImage(repo);
-    const local = docker(['images', '--format', '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}'], true)
+/** Local trezor-user-env images as [name:tag, created]. */
+const localImages = (): string[][] =>
+    docker(['images', '--format', '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}'], true)
         .split('\n')
         .map(l => l.split('\t'))
         .filter(([n]) => n?.startsWith('ghcr.io/trezor/trezor-user-env:'));
-    if (local.some(([n]) => n === pinned)) return pinned;
-    if (pull) {
-        log(`pulling ${pinned} (~5.5 GB)`);
-        if (!dryRun) docker(['pull', pinned]);
+/** docker, asynchronously: a long command must not stop this process's lock heartbeats. */
+const dockerAsync = (argv: string[]): Promise<void> =>
+    new Promise((resolve, reject) => {
+        const child = spawn('docker', argv, { stdio: ['ignore', 'ignore', 'pipe'] });
+        let err = '';
+        child.stderr.on('data', (d: Buffer) => (err += String(d)));
+        child.once('error', e => reject(new TenvError(`docker ${argv.join(' ')}: ${e.message}`, 2)));
+        child.once('close', code =>
+            code === 0 ? resolve() : reject(new TenvError(`docker ${argv.join(' ')}: ${err.trim()}`, 2)),
+        );
+    });
+/** Pull the repo's pinned image (~5.5 GB) unless it is there; true once it is (or, in a dry run, would be). */
+export const pullPinned = async (repo: string, log: Log, dryRun = false): Promise<boolean> => {
+    if (process.env.TENV_IMAGE) return false;
+    const pinned = pinnedImage(repo);
+    if (localImages().some(([n]) => n === pinned)) return true;
+    log(`${dryRun ? 'would pull' : 'pulling'} ${pinned} (~5.5 GB)`);
+    if (!dryRun) await dockerAsync(['pull', pinned]);
 
-        return pinned;
-    }
+    return true;
+};
+/**
+ * The image to start. TENV_IMAGE wins; then the compose pin when it is pulled (`pinPulled`: pullPinned just fetched
+ * it); else the newest local trezor-user-env image with a warning (every session shares the one emulator, so its
+ * version is not part of a comparison); with none it stops and says so. Never an implicit download.
+ */
+export const imageFor = (repo: string, pinPulled: boolean, log: Log): string => {
+    if (process.env.TENV_IMAGE) return process.env.TENV_IMAGE;
+    const pinned = pinnedImage(repo);
+    if (pinPulled) return pinned;
+    const local = localImages();
+    if (local.some(([n]) => n === pinned)) return pinned;
     if (!local.length) {
         throw new TenvError(
             `no trezor-user-env image is pulled — \`up --pull\` (or TENV_PULL=1) downloads ${pinned} (~5.5 GB)`,
@@ -284,6 +304,10 @@ export const up = async (o: UpOptions): Promise<UpResult> => {
     if (!o.dryRun && !(await engineReady(log))) {
         throw new TenvError('Docker did not come up: start Docker Desktop and run this again outside the sandbox', 2);
     }
+    // The download runs before the tenv-up lock, and asynchronously: a ~5.5 GB pull inside the lock would stop this
+    // process's heartbeat, the others would take its ticket for stale after 3 min, start a container, and this one
+    // would then remove it. Not when a container already serves: up() reuses that one.
+    const pinPulled = !!o.pull && (o.dryRun || !servingContainer()) && (await pullPinned(o.repo, log, o.dryRun));
     // one check-and-create at a time on the machine: two sessions starting tenv at once get one container
     const result = await withLock(
         'tenv-up',
@@ -322,7 +346,7 @@ export const up = async (o: UpOptions): Promise<UpResult> => {
                     3,
                 );
             }
-            const image = imageFor(o.repo, !!o.pull, log, o.dryRun);
+            const image = imageFor(o.repo, pinPulled, log);
             const argv = runArgv(o.profile.name, want.ports, image, want.env);
             if (o.dryRun) {
                 log(`would run: docker rm -f ${o.profile.name}`);
