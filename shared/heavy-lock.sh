@@ -1,48 +1,64 @@
-# Machine-wide lock for heavy steps: production builds and an app driven over CDP. Parallel sessions take turns,
-# so only one of these runs on the machine at a time. Other skills that build Suite take the same lock dir, so
-# keep the default path to coordinate with them. Sourced by desktop-e2e.sh and web-e2e.sh; not run directly.
+# shellcheck shell=bash
+# Machine-wide locks for bash scripts: thin wrappers over shared/lock.ts, whose header explains them. Source
+# shared/lib.sh first. Set WT (the worktree) before heavy_acquire so a wait that would break the lock order is refused.
 #
-# The lock is a directory (mkdir is atomic). Its `owner` file holds the holder's key on line 1 and a readable
-# label on line 2. The same key may re-acquire it (the desktop check holds it across several commands). A lock
-# whose directory mtime is older than PERF_HEAVY_STALE_MIN was abandoned (holders refresh it) and is broken.
-# Env: PERF_HEAVY_LOCK (lock dir), PERF_HEAVY_STALE_MIN (default 45).
-
+#   heavy_acquire <key> <label>     returns once <key> holds the heavy-work lock, waiting in line while another key
+#                                   holds it; exits the script when the lock path is blocked (4) or the wait would
+#                                   break the lock order (5)
+#   heavy_release <key>             frees it if <key> holds it
+#   heavy_holds <key>               exit 0 when <key> holds it
+#   heavy_owner                     who holds it, on one line
+#   heavy_keepalive <key>           refreshes the hold in the background until this script exits (or
+#                                   heavy_keepalive_stop); never creates anything at the lock path
+#   emulator_acquire / emulator_release / emulator_holds / emulator_owner / emulator_keepalive /
+#   emulator_keepalive_stop         the same for the emulator lease (wipes, re-seeds, chain resets, container removal)
+#   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
+#
+# Env: PERF_HEAVY_LOCK (default /private/tmp/claude/perf-heavy.lock), PERF_HEAVY_STALE_MIN (45), TENV_EMULATOR_LOCK
+# (default /private/tmp/claude/tenv-emulator.lock), PERF_HEAVY_KEY / TENV_EMULATOR_KEY (a parent's key to run inside).
 HEAVY_LOCK="${PERF_HEAVY_LOCK:-/private/tmp/claude/perf-heavy.lock}"
-HEAVY_STALE_MIN="${PERF_HEAVY_STALE_MIN:-45}"
+EMULATOR_LOCK="${TENV_EMULATOR_LOCK:-/private/tmp/claude/tenv-emulator.lock}"
 
-heavy_owner() { tr '\n' ' ' < "$HEAVY_LOCK/owner" 2>/dev/null; }
-
-heavy_holds() { [ "$(sed -n 1p "$HEAVY_LOCK/owner" 2>/dev/null)" = "$1" ]; }
-
-# heavy_acquire <key> <label>: returns once this key holds the lock; waits while another key does.
-heavy_acquire() {
-  local key="$1" label="$2" waited=0
-  mkdir -p "$(dirname "$HEAVY_LOCK")"
-  if heavy_holds "$key"; then
-    touch "$HEAVY_LOCK"
-    echo "[lock] already held for this run"
-    return 0
-  fi
-  until mkdir "$HEAVY_LOCK" 2>/dev/null; do
-    if [ -n "$(find "$HEAVY_LOCK" -maxdepth 0 -mmin "+$HEAVY_STALE_MIN" 2>/dev/null)" ]; then
-      echo "[lock] breaking a lock untouched for $HEAVY_STALE_MIN min: $(heavy_owner)"
-      rm -rf "$HEAVY_LOCK"
-      continue
-    fi
-    if [ $((waited % 120)) -eq 0 ]; then
-      echo "[lock] waiting ${waited}s for the heavy-work lock, held by: $(heavy_owner)"
-    fi
-    sleep 10
-    waited=$((waited + 10))
-  done
-  printf '%s\n%s since %s\n' "$key" "$label" "$(date '+%H:%M:%S')" > "$HEAVY_LOCK/owner"
-  echo "[lock] acquired after ${waited}s"
+_lease_acquire() { # lock key label
+  shared_node lock acquire "$2" "$3" --lock "$1" --pid "$$" ${WT:+--wt "$WT"} || exit $?
 }
 
-# heavy_release <key>: frees the lock if this key holds it.
-heavy_release() {
-  if heavy_holds "$1"; then
-    rm -rf "$HEAVY_LOCK"
-    echo "[lock] released"
-  fi
+heavy_acquire() { _lease_acquire machine "$1" "$2"; }
+heavy_release() { shared_node lock release "$1" --lock machine; }
+heavy_holds() { shared_node lock holds "$1" --lock machine; }
+heavy_owner() { shared_node lock owner --lock machine; }
+heavy_keepalive() {
+  heavy_keepalive_stop
+  shared_node lock keepalive "$1" --lock machine --parent "$$" &
+  HEAVY_KEEPALIVE_PID=$!
+}
+heavy_keepalive_stop() {
+  [ -z "${HEAVY_KEEPALIVE_PID:-}" ] || kill "$HEAVY_KEEPALIVE_PID" 2>/dev/null
+  HEAVY_KEEPALIVE_PID=""
+}
+
+emulator_acquire() { _lease_acquire emulator "$1" "$2"; }
+emulator_release() { shared_node lock release "$1" --lock emulator; }
+emulator_holds() { shared_node lock holds "$1" --lock emulator; }
+emulator_owner() { shared_node lock owner --lock emulator; }
+emulator_keepalive() {
+  emulator_keepalive_stop
+  shared_node lock keepalive "$1" --lock emulator --parent "$$" &
+  EMULATOR_KEEPALIVE_PID=$!
+}
+emulator_keepalive_stop() {
+  [ -z "${EMULATOR_KEEPALIVE_PID:-}" ] || kill "$EMULATOR_KEEPALIVE_PID" 2>/dev/null
+  EMULATOR_KEEPALIVE_PID=""
+}
+
+lock_hold() { # queue label
+  local out pid
+  out="$(mktemp "${TMPDIR:-/tmp}/lock-hold.XXXXXX")"
+  shared_node lock hold "$1" --label "$2" --parent "$$" > "$out" 2>&1 &
+  pid=$!
+  until grep -q '^HELD$' "$out" 2>/dev/null; do
+    kill -0 "$pid" 2>/dev/null || { cat "$out" >&2; rm -f "$out"; echo "FATAL: could not hold the $1 lock" >&2; exit 1; }
+    sleep 0.3
+  done
+  rm -f "$out"
 }

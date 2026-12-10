@@ -1,0 +1,502 @@
+// Lock tests: every one runs against temporary lock paths (PERF_HEAVY_LOCK, TENV_EMULATOR_LOCK, PERF_AB_HOME), never
+// the real /private/tmp/claude/perf-heavy.lock other sessions use. The concurrency tests start real processes: the
+// shared lock in-process (TS), the bash adapter (heavy-lock.sh), and verbatim copies of the locks it replaces, which
+// sessions started before the switch may still run (fixtures/legacy-*).
+import assert from 'node:assert/strict';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { after, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+const SHARED = path.resolve(import.meta.dirname, '..');
+const LOCK_TS = path.join(SHARED, 'lock.ts');
+const FIXTURES = path.join(import.meta.dirname, 'fixtures');
+const STALE_MIN = 45;
+
+interface Box {
+    dir: string;
+    env: NodeJS.ProcessEnv;
+    heavy: string;
+    emulator: string;
+    log: string;
+}
+const boxes: string[] = [];
+after(() => {
+    for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
+});
+const box = (): Box => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-lock-test-'));
+    boxes.push(dir);
+    const heavy = path.join(dir, 'locks', 'perf-heavy.lock');
+    const emulator = path.join(dir, 'locks', 'tenv-emulator.lock');
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PERF_HEAVY_LOCK: heavy,
+        TENV_EMULATOR_LOCK: emulator,
+        PERF_AB_HOME: path.join(dir, 'home'),
+        PERF_HEAVY_STALE_MIN: String(STALE_MIN),
+        PERF_HEAVY_POLL_MS: '100',
+        PERF_HEAVY_KEEPALIVE_MS: '200',
+    };
+    delete env.PERF_HEAVY_KEY;
+    delete env.TENV_EMULATOR_KEY;
+
+    return { dir, env, heavy, emulator, log: path.join(dir, 'critical.log') };
+};
+const lockCli = (b: Box, ...args: string[]) =>
+    spawnSync(process.execPath, [LOCK_TS, ...args], { env: b.env, encoding: 'utf8' });
+const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess =>
+    spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+const finished = (child: ChildProcess): Promise<{ code: number | null; out: string }> =>
+    new Promise(resolve => {
+        let out = '';
+        child.stdout?.on('data', d => (out += d));
+        child.stderr?.on('data', d => (out += d));
+        child.on('close', code => resolve({ code, out }));
+    });
+const waitFor = async (what: string, check: () => boolean, ms = 10000): Promise<void> => {
+    const t0 = Date.now();
+    while (!check()) {
+        if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+        await sleep(50);
+    }
+};
+const write = (file: string, text: string): string => {
+    fs.writeFileSync(file, text);
+
+    return file;
+};
+const age = (p: string, minutes: number): void => {
+    const t = new Date(Date.now() - minutes * 60000);
+    fs.utimesSync(p, t, t);
+};
+
+// ------------------------------------------------------------------ workers: enter, hold, leave, logged in order
+/** The shared lock in-process, as perf-ab and bundle-ab take it (machine = queue ticket + lease). */
+const tsWorker = (b: Box): string =>
+    write(
+        path.join(b.dir, 'ts-worker.mjs'),
+        `import fs from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { acquire } from ${JSON.stringify(pathToFileURL(LOCK_TS).href)};
+const [log, id, holdMs, name = 'machine'] = process.argv.slice(2);
+const h = await acquire(name, { kind: 'test', label: id }, { pollMs: 50 });
+fs.appendFileSync(log, 'enter ' + id + '\\n');
+await sleep(Number(holdMs));
+fs.appendFileSync(log, 'exit ' + id + '\\n');
+h.release();
+`,
+    );
+/** The bash adapter, as the e2e drivers take it: acquire, keepalive, work, release. */
+const bashWorker = (b: Box): string =>
+    write(
+        path.join(b.dir, 'bash-worker.sh'),
+        `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+LOG="$1"; ID="$2"; HOLD="$3"
+heavy_acquire "w:$ID" "worker $ID"
+heavy_keepalive "w:$ID"
+echo "enter $ID" >> "$LOG"
+sleep "$HOLD"
+echo "exit $ID" >> "$LOG"
+heavy_keepalive_stop
+heavy_release "w:$ID" >/dev/null
+`,
+    );
+/** The bash lock before shared/, polling every 0.1 s instead of 10 s so the test is quick. */
+const legacyBashWorker = (b: Box): string => {
+    const legacy = fs
+        .readFileSync(path.join(FIXTURES, 'legacy-heavy-lock.sh'), 'utf8')
+        .replace('sleep 10', 'sleep 0.1')
+        .replace('waited + 10', 'waited + 1');
+    const lib = write(path.join(b.dir, 'legacy-heavy-lock.sh'), legacy);
+
+    return write(
+        path.join(b.dir, 'legacy-bash-worker.sh'),
+        `source ${JSON.stringify(lib)}
+LOG="$1"; ID="$2"; HOLD="$3"
+heavy_acquire "l:$ID" "legacy $ID" >/dev/null
+echo "enter $ID" >> "$LOG"
+sleep "$HOLD"
+echo "exit $ID" >> "$LOG"
+heavy_release "l:$ID" >/dev/null
+`,
+    );
+};
+/** perf-ab's queue-only lock before shared/ (rig/locks.mjs). */
+const legacyQueueWorker = (b: Box): string =>
+    write(
+        path.join(b.dir, 'legacy-queue-worker.mjs'),
+        `import fs from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { acquire } from ${JSON.stringify(pathToFileURL(path.join(FIXTURES, 'legacy-locks.mjs')).href)};
+const [log, id, holdMs] = process.argv.slice(2);
+const h = await acquire('machine', { kind: 'legacy', label: id }, { pollMs: 50 });
+fs.appendFileSync(log, 'enter ' + id + '\\n');
+await sleep(Number(holdMs));
+fs.appendFileSync(log, 'exit ' + id + '\\n');
+h.release();
+`,
+    );
+
+/** The critical-section log must alternate enter X / exit X: any overlap shows as two enters in a row. */
+const assertExclusive = (log: string, ids: string[]): void => {
+    const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
+    let inside: string | null = null;
+    for (const line of lines) {
+        const [what, id] = line.split(' ');
+        if (what === 'enter') {
+            assert.equal(inside, null, `${id} entered while ${inside} was inside:\n${lines.join('\n')}`);
+            inside = id ?? null;
+        } else {
+            assert.equal(id, inside, `${id} left without being inside:\n${lines.join('\n')}`);
+            inside = null;
+        }
+    }
+    assert.equal(inside, null, 'a worker never left');
+    assert.deepEqual(
+        lines
+            .filter(l => l.startsWith('enter'))
+            .map(l => l.split(' ')[1])
+            .sort(),
+        [...ids].sort(),
+        'every worker got in exactly once',
+    );
+};
+type Kind = 'ts' | 'bash' | 'legacy-bash' | 'legacy-queue';
+const startWorker = (b: Box, kind: Kind, id: string, holdMs: number): ChildProcess => {
+    switch (kind) {
+        case 'ts':
+            return run(process.execPath, [tsWorker(b), b.log, id, String(holdMs)], b.env);
+        case 'legacy-queue':
+            return run(process.execPath, [legacyQueueWorker(b), b.log, id, String(holdMs)], b.env);
+        case 'bash':
+            return run('bash', [bashWorker(b), b.log, id, String(holdMs / 1000)], b.env);
+        case 'legacy-bash':
+            return run('bash', [legacyBashWorker(b), b.log, id, String(holdMs / 1000)], b.env);
+    }
+};
+const stress = async (b: Box, kinds: Kind[], perKind: number): Promise<void> => {
+    const ids: string[] = [];
+    const children: Promise<{ code: number | null; out: string }>[] = [];
+    for (let i = 0; i < perKind; i++) {
+        for (const kind of kinds) {
+            const id = `${kind}-${i}`;
+            ids.push(id);
+            children.push(finished(startWorker(b, kind, id, 80 + ((i * 37) % 120))));
+        }
+    }
+    const results = await Promise.all(children);
+    for (const r of results) assert.equal(r.code, 0, r.out);
+    assertExclusive(b.log, ids);
+};
+
+// ------------------------------------------------------------------ tests
+describe('lease basics (CLI)', () => {
+    test('acquire, re-enter, busy, owner, release', () => {
+        const b = box();
+        let r = lockCli(b, 'acquire', 'k1', 'first', '--pid', String(process.pid));
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, /^\[lock\] acquired after 0s/m);
+        const owner = fs.readFileSync(path.join(b.heavy, 'owner'), 'utf8').split('\n');
+        assert.equal(owner[0], 'k1', 'line 1 is the key, as the bash lock reads it');
+        assert.match(owner[1] ?? '', /^first since \d\d:\d\d:\d\d$/);
+        r = lockCli(b, 'acquire', 'k1', 'again');
+        assert.match(r.stdout, /already held for this run/);
+        r = lockCli(b, 'acquire', 'k2', 'other', '--no-wait');
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /BUSY: the heavy-work lock is held by: k1 first/);
+        assert.equal(lockCli(b, 'holds', 'k1').status, 0);
+        assert.equal(lockCli(b, 'holds', 'k2').status, 1);
+        r = lockCli(b, 'release', 'k2');
+        assert.ok(fs.existsSync(b.heavy), 'a key that does not hold it cannot release it');
+        r = lockCli(b, 'release', 'k1');
+        assert.match(r.stdout, /\[lock\] released/);
+        assert.ok(!fs.existsSync(b.heavy));
+    });
+
+    test('the bash lock and the shared one read each other', () => {
+        const b = box();
+        const legacy = path.join(FIXTURES, 'legacy-heavy-lock.sh');
+        let r = spawnSync('bash', ['-c', `source "${legacy}"; heavy_acquire old "legacy label"`], {
+            env: b.env,
+            encoding: 'utf8',
+        });
+        assert.equal(r.status, 0);
+        assert.equal(lockCli(b, 'holds', 'old').status, 0);
+        assert.match(lockCli(b, 'owner').stdout, /^old legacy label since/);
+        assert.equal(lockCli(b, 'release', 'old').status, 0);
+        assert.equal(lockCli(b, 'acquire', 'new', 'shared label').status, 0);
+        r = spawnSync('bash', ['-c', `source "${legacy}"; heavy_holds new && heavy_owner`], {
+            env: b.env,
+            encoding: 'utf8',
+        });
+        assert.equal(r.status, 0);
+        assert.match(String(r.stdout), /^new shared label since/);
+    });
+
+    test('lib.sh finds shared/ from its real path when reached through a symlink', () => {
+        const b = box();
+        const link = path.join(b.dir, 'skill-link');
+        fs.symlinkSync(SHARED, link);
+        const r = spawnSync('bash', ['-c', `source "${link}/lib.sh"; echo "$SHARED"`], {
+            env: b.env,
+            encoding: 'utf8',
+        });
+        assert.equal(r.stdout.trim(), fs.realpathSync(SHARED));
+    });
+});
+
+describe('a non-directory at the lock path', () => {
+    for (const kind of ['empty file', 'file', 'symlink'] as const) {
+        test(`${kind}: reported with exit 4, never removed or changed`, async () => {
+            const b = box();
+            fs.mkdirSync(path.dirname(b.heavy), { recursive: true });
+            if (kind === 'symlink') fs.symlinkSync(b.dir, b.heavy);
+            else fs.writeFileSync(b.heavy, kind === 'file' ? 'something\n' : '');
+            const before = fs.lstatSync(b.heavy);
+            age(path.dirname(b.heavy), 0);
+            if (kind !== 'symlink') age(b.heavy, STALE_MIN + 10);
+            const mtime = fs.lstatSync(b.heavy).mtimeMs;
+            const r = lockCli(b, 'acquire', 'k', 'label');
+            assert.equal(r.status, 4, r.stdout + r.stderr);
+            assert.match(r.stderr, /not a lock directory.*remove it by hand/s);
+            const now = fs.lstatSync(b.heavy);
+            assert.equal(now.isSymbolicLink(), before.isSymbolicLink());
+            assert.equal(now.mtimeMs, mtime, 'untouched');
+            if (kind === 'file') assert.equal(fs.readFileSync(b.heavy, 'utf8'), 'something\n');
+            const { acquire, LockBlockedError } = await import(pathToFileURL(LOCK_TS).href);
+            const saved = { ...process.env };
+            Object.assign(process.env, b.env);
+            try {
+                await assert.rejects(acquire('machine', { label: 'in-process' }), LockBlockedError);
+            } finally {
+                for (const k of Object.keys(b.env)) if (!(k in saved)) delete process.env[k];
+                Object.assign(process.env, saved);
+            }
+        });
+    }
+});
+
+describe('stale and dead holders', () => {
+    test(`a lease untouched for ${STALE_MIN} min is broken`, () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'old', 'abandoned').status, 0);
+        age(b.heavy, STALE_MIN + 1);
+        const r = lockCli(b, 'acquire', 'new', 'fresh');
+        assert.equal(r.status, 0);
+        assert.match(r.stdout, /\[lock\] breaking a lock untouched for 45 min: old abandoned/);
+        assert.equal(lockCli(b, 'holds', 'new').status, 0);
+    });
+
+    test('a process-mode lease whose process is gone is broken at once', async () => {
+        const b = box();
+        const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+        await waitFor('the child', () => !!child.pid);
+        assert.equal(
+            lockCli(b, 'acquire', 'p', 'process hold', '--mode', 'process', '--pid', String(child.pid)).status,
+            0,
+        );
+        assert.equal(lockCli(b, 'acquire', 'q', 'x', '--no-wait').status, 1, 'held while the process runs');
+        child.kill('SIGKILL');
+        await finished(child);
+        const r = lockCli(b, 'acquire', 'q', 'x', '--no-wait');
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.match(r.stdout, /whose holder is gone \(pid \d+\)/);
+    });
+
+    test('an in-process holder killed with SIGKILL frees the machine for the next one in seconds', async () => {
+        const b = box();
+        const holder = run(process.execPath, [tsWorker(b), b.log, 'victim', '600000'], b.env);
+        await waitFor('the victim to enter', () => fs.existsSync(b.log));
+        holder.kill('SIGKILL');
+        await finished(holder);
+        const t0 = Date.now();
+        const next = await finished(run(process.execPath, [tsWorker(b), b.log, 'next', '10'], b.env));
+        assert.equal(next.code, 0, next.out);
+        assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0} ms`);
+    });
+
+    test('several waiters breaking one stale lease end up one at a time', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'old', 'abandoned').status, 0);
+        age(b.heavy, STALE_MIN + 1);
+        const outs = await Promise.all(
+            ['a', 'b', 'c', 'd', 'e', 'f'].map(id => finished(startWorker(b, 'bash', id, 50))),
+        );
+        for (const o of outs) assert.equal(o.code, 0, o.out);
+        assertExclusive(b.log, ['a', 'b', 'c', 'd', 'e', 'f']);
+        assert.equal(outs.filter(o => /\[lock\] breaking/.test(o.out)).length, 1, 'broken exactly once');
+    });
+});
+
+describe('keepalive', () => {
+    test('never creates anything at the path once the lease is gone, and says LOST', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'k', 'kept').status, 0);
+        const keeper = run(process.execPath, [LOCK_TS, 'keepalive', 'k', '--parent', String(process.pid)], b.env);
+        const done = finished(keeper);
+        await sleep(400);
+        fs.rmSync(b.heavy, { recursive: true });
+        const r = await done;
+        assert.equal(r.code, 1);
+        assert.match(r.out, /LOST the heavy-work lock: its directory was removed/);
+        await sleep(500);
+        assert.ok(!fs.existsSync(b.heavy), 'nothing was created at the lock path');
+    });
+
+    test('says LOST when another key took the lease', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'k', 'kept').status, 0);
+        const keeper = finished(
+            run(process.execPath, [LOCK_TS, 'keepalive', 'k', '--parent', String(process.pid)], b.env),
+        );
+        await sleep(300);
+        fs.rmSync(b.heavy, { recursive: true });
+        assert.equal(lockCli(b, 'acquire', 'thief', 'someone else').status, 0);
+        const r = await keeper;
+        assert.equal(r.code, 1);
+        assert.match(r.out, /LOST the heavy-work lock: now held by thief/);
+        assert.equal(lockCli(b, 'holds', 'thief').status, 0);
+    });
+
+    test('refreshes the lease while its parent runs and stops when the parent is killed', async () => {
+        const b = box();
+        const script = write(
+            path.join(b.dir, 'parent.sh'),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+heavy_acquire parent "parent script"
+heavy_keepalive parent
+echo "$HEAVY_KEEPALIVE_PID" > "$1"
+exec sleep 60
+`,
+        );
+        const pidFile = path.join(b.dir, 'keeper.pid');
+        const parent = run('bash', [script, pidFile], b.env);
+        await waitFor('the keepalive', () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
+        const keeper = Number(fs.readFileSync(pidFile, 'utf8'));
+        age(b.heavy, 10);
+        await waitFor('a refresh', () => Date.now() - fs.statSync(b.heavy).mtimeMs < 60000);
+        parent.kill('SIGKILL');
+        await finished(parent);
+        await waitFor('the orphaned keepalive to exit', () => {
+            try {
+                process.kill(keeper, 0);
+
+                return false;
+            } catch {
+                return true;
+            }
+        });
+        assert.ok(fs.statSync(b.heavy).isDirectory(), 'the lease itself stays until it goes stale');
+    });
+});
+
+describe('lock order and inheritance', () => {
+    test('waiting for the machine while the same worktree holds the emulator is refused (exit 5)', () => {
+        const b = box();
+        const env = { ...b.env, WT: '/some/worktree' };
+        assert.equal(
+            spawnSync(
+                process.execPath,
+                [LOCK_TS, 'acquire', 'tenv:wt', 'device', '--lock', 'emulator', '--wt', env.WT],
+                { env },
+            ).status,
+            0,
+        );
+        assert.equal(lockCli(b, 'acquire', 'other', 'another session building').status, 0);
+        const t0 = Date.now();
+        const r = spawnSync(process.execPath, [LOCK_TS, 'acquire', 'web:out', 'build', '--wt', env.WT], {
+            env,
+            encoding: 'utf8',
+        });
+        assert.equal(r.status, 5, r.stdout + r.stderr);
+        assert.match(r.stderr, /cannot wait for "machine" while holding "emulator/);
+        assert.ok(Date.now() - t0 < 5000, 'refused at once, not after a wait');
+    });
+
+    test('in-process: machine after emulator is refused while the machine is busy, allowed while it is free', async () => {
+        const b = box();
+        const saved = { ...process.env };
+        Object.assign(process.env, b.env);
+        const { acquire, LockOrderError } = await import(pathToFileURL(LOCK_TS).href);
+        try {
+            const emu = await acquire('emulator', { label: 'session' });
+            const free = await acquire('machine', { label: 'free machine' });
+            free.release();
+            assert.equal(lockCli(b, 'acquire', 'busy', 'someone building').status, 0);
+            await assert.rejects(acquire('machine', { label: 'out of order' }), LockOrderError);
+            emu.release();
+            lockCli(b, 'release', 'busy');
+        } finally {
+            for (const k of Object.keys(b.env)) if (!(k in saved)) delete process.env[k];
+            Object.assign(process.env, saved);
+        }
+    });
+
+    test("a child runs inside its parent's hold (PERF_HEAVY_KEY)", async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'ab:parent', 'bundle A/B').status, 0);
+        const child = await finished(
+            run(process.execPath, [tsWorker(b), b.log, 'child', '10'], { ...b.env, PERF_HEAVY_KEY: 'ab:parent' }),
+        );
+        assert.equal(child.code, 0, child.out);
+        assert.match(fs.readFileSync(b.log, 'utf8'), /enter child/);
+        assert.equal(lockCli(b, 'holds', 'ab:parent').status, 0, "the parent's hold is left alone");
+    });
+});
+
+describe('several sessions at once', () => {
+    test('FIFO: waiters get the lock in the order they asked', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'first', 'holder').status, 0);
+        const children = [];
+        for (const id of ['w1', 'w2', 'w3', 'w4']) {
+            children.push(finished(startWorker(b, 'bash', id, 30)));
+            await sleep(400);
+        }
+        lockCli(b, 'release', 'first');
+        for (const r of await Promise.all(children)) assert.equal(r.code, 0, r.out);
+        const order = fs
+            .readFileSync(b.log, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(l => l.startsWith('enter'))
+            .map(l => l.split(' ')[1]);
+        assert.deepEqual(order, ['w1', 'w2', 'w3', 'w4']);
+    });
+
+    test('new in-process, bash adapter and legacy bash holders exclude each other', async () => {
+        await stress(box(), ['ts', 'bash', 'legacy-bash'], 4);
+    });
+
+    test('new in-process, bash adapter and legacy perf-ab queue holders exclude each other', async () => {
+        await stress(box(), ['ts', 'bash', 'legacy-queue'], 4);
+    });
+
+    test('the emulator lease excludes in-process holders and bash holders alike', async () => {
+        const b = box();
+        const ids = ['e0', 'e1', 'e2', 'e3'];
+        const bash = write(
+            path.join(b.dir, 'emu-worker.sh'),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+emulator_acquire "rc:$2" "device $2"
+echo "enter $2" >> "$1"; sleep 0.1; echo "exit $2" >> "$1"
+emulator_release "rc:$2" >/dev/null
+`,
+        );
+        const results = await Promise.all([
+            finished(run('bash', [bash, b.log, 'e0'], b.env)),
+            finished(run(process.execPath, [tsWorker(b), b.log, 'e1', '100', 'emulator'], b.env)),
+            finished(run('bash', [bash, b.log, 'e2'], b.env)),
+            finished(run(process.execPath, [tsWorker(b), b.log, 'e3', '100', 'emulator'], b.env)),
+        ]);
+        for (const r of results) assert.equal(r.code, 0, r.out);
+        assertExclusive(b.log, ids);
+    });
+});
