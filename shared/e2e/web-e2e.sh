@@ -180,7 +180,7 @@ case "$CMD" in
     # gone, and that file blocks every session's heavy work.
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; cdp_release "$CDP_KEY" >/dev/null; emulator_release "$EMU_KEY" >/dev/null; heavy_release "$KEY"' EXIT INT TERM
     cdp_acquire "$CDP_KEY" "web check in $WT" --no-wait || {
       rc=$?
       # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
@@ -325,18 +325,18 @@ EOF
     stop_server
     # `serve` frees the lock as Chrome exits; free it here too in case `serve` is gone.
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
-    heavy_release "$KEY"
-    emulator_release "$EMU_KEY" >/dev/null
     cdp_release "$CDP_KEY" >/dev/null
+    emulator_release "$EMU_KEY" >/dev/null
+    heavy_release "$KEY"
     web_busy && echo "WARNING: :$WEB_PORT still answers" >&2
     true
     ;;
 
   release)
     need_out
-    if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
-    emulator_release "$EMU_KEY"
     cdp_release "$CDP_KEY"
+    emulator_release "$EMU_KEY"
+    if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
     ;;
 
   *)

@@ -167,7 +167,7 @@ case "$CMD" in
     # file blocks every session's heavy work.
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
-    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
+    trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; cdp_release "$CDP_KEY" >/dev/null; emulator_release "$EMU_KEY" >/dev/null; heavy_release "$KEY"' EXIT INT TERM
     cdp_acquire "$CDP_KEY" "desktop check in $WT" --no-wait || {
       rc=$?
       # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
@@ -274,9 +274,9 @@ case "$CMD" in
     pid="$(printf '%s\n' "$pids" | head -1)"
     if [ -z "$pid" ]; then
       echo "not running"
-      heavy_release "$KEY"
-      emulator_release "$EMU_KEY" >/dev/null
       cdp_release "$CDP_KEY" >/dev/null
+      emulator_release "$EMU_KEY" >/dev/null
+      heavy_release "$KEY"
       exit 0
     fi
     kill -TERM "$pid"
@@ -291,16 +291,16 @@ case "$CMD" in
     grep -q "Stopping (app quit)" "$OUT/electron.log" && echo "quit gracefully" || echo "quit (no graceful-stop line in the log)"
     # `run` frees the lock as Electron exits; free it here too in case `run` is gone.
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
-    heavy_release "$KEY"
-    emulator_release "$EMU_KEY" >/dev/null
     cdp_release "$CDP_KEY" >/dev/null
+    emulator_release "$EMU_KEY" >/dev/null
+    heavy_release "$KEY"
     ;;
 
   release)
     need_out
-    if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
-    emulator_release "$EMU_KEY"
     cdp_release "$CDP_KEY"
+    emulator_release "$EMU_KEY"
+    if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi
     ;;
 
   *)
