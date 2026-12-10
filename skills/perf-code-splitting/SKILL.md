@@ -319,8 +319,10 @@ worktree holds the emulator stops at once (exit 5) instead of risking two sessio
    :9222 and Sentry hosts unresolvable. Then `web-e2e.sh wait <OUTW>` until `READY` (it prints the Chrome version
    for the Test results). Your `build` kept the heavy-work lock, so when another session's app or exploration holds
    :9222 (its lease), `serve` does not wait with it: it stops, frees the lock and the device, and says who has the
-   port; `serve` again (it waits for the lock) once `lock.ts status` shows `cdp` free, after `tenv.sh device`
-   again. If :8000 or :9222 answers outside these skills (the user's dev server or Chrome), it stops: ask the user.
+   port. Once `lock.ts status` shows `cdp` free, take them again in the order the locks allow: `build` (it waits
+   for the lock and keeps it), `tenv.sh device`, then `serve`. With the device taken first, the wait for the lock
+   would come after the emulator, and `serve` stops instead (exit 5). If :8000 or :9222 answers outside these
+   skills (the user's dev server or Chrome), it stops: ask the user.
 5. `list_pages`, select the `about:blank` page, then `navigate_page` to `http://localhost:8000/` with
    `initScript: "window.Playwright = true"` — that exposes `window.store` and `window.TrezorConnect`, and it
    applies to that one navigation only, so pass it again on every reload. Then the same checks as 8b step 5:
@@ -357,7 +359,9 @@ worktree holds the emulator stops at once (exit 5) instead of risking two sessio
    (`tenv.sh firmwares <MODEL>` lists them). Say which you used.
 4. `desktop-e2e.sh run <OUT>` with `run_in_background: true` (Electron dies in the sandbox). It re-enters the
    lock `build` took and starts Electron with a fresh profile under OUT. Then `desktop-e2e.sh wait <OUT>` until
-   it prints `READY` (with the Electron version), and `list_pages`.
+   it prints `READY` (with the Electron version), and `list_pages`. When another session's app or exploration
+   holds :9222, `run` stops as `serve` does (8a step 4), freeing the lock and the device: once `cdp` is free,
+   `build`, `tenv.sh device` and `run` again, in that order.
 5. Instrument the page (chunk registry, CSP and error listeners), pass the consent screen, wait until the
    emulated device is connected and discovery has finished (`window.store` → `device`, `wallet.discovery`),
    then check and record each:
