@@ -911,7 +911,8 @@ export const lockStatus = (): LockStatus => {
 /** Who keeps a bridged resource busy: the lease holder, else the head of its queue; null when free. */
 export const busyWith = (name: Bridged): string | null => {
     const s = inspectLease(LEASES[name].path());
-    if (s.state !== 'free') return ownerText(s);
+    // a hold whose holder is gone (a command that exited without releasing it) or that went stale is nobody's
+    if (s.state !== 'free' && !staleReason(s)) return ownerText(s);
     const head = queue(name)[0];
 
     return head ? holderText(head) : null;

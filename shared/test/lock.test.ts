@@ -325,6 +325,31 @@ describe('stale and dead holders', () => {
         assert.match(r.stdout, /whose holder is gone \(pid \d+\)/);
     });
 
+    test('a hold whose process is gone keeps nothing busy (busyWith, which tenv down asks)', () => {
+        const b = box();
+        const busy = (): string =>
+            spawnSync(
+                process.execPath,
+                [
+                    '--input-type=module',
+                    '-e',
+                    `import { busyWith } from ${JSON.stringify(pathToFileURL(LOCK_TS).href)}; console.log(String(busyWith('emulator')))`,
+                ],
+                { env: b.env, encoding: 'utf8' },
+            ).stdout.trim();
+        const hold = (key: string, pid: number): void =>
+            assert.equal(
+                lockCli(b, 'acquire', key, 'reset', '--lock', 'emulator', '--mode', 'process', '--pid', String(pid))
+                    .status,
+                0,
+            );
+        hold('rc-env:live', process.pid);
+        assert.match(busy(), /^rc-env:live reset/);
+        lockCli(b, 'release', 'rc-env:live', '--lock', 'emulator');
+        hold('rc-env:gone', spawnSync('true').pid);
+        assert.equal(busy(), 'null');
+    });
+
     test('an in-process holder killed with SIGKILL frees the machine for the next one in seconds', async () => {
         const b = box();
         const holder = run(process.execPath, [tsWorker(b), b.log, 'victim', '600000'], b.env);

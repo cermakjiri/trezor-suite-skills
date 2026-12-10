@@ -211,6 +211,7 @@ on_exit() {
     heavy_release "$key" >/dev/null
     emulator_release "$TENV_EMULATOR_KEY" >/dev/null
   fi
+  [ -z "${RC_CMD_EMU:-}" ] || emulator_release "$RC_CMD_EMU" >/dev/null
   restore_checkout
 }
 trap on_exit EXIT
@@ -254,10 +255,13 @@ tenv_up() { shared_node tenv up --profile rc --repo "$WT" "$@"; }
 # A fresh regtest bitcoind + blockbook in the tenv container's network namespace, once blockbook is in sync (refused
 # when the chain on 19121 is another container's: these skills never reset a chain they did not start).
 regtest_reset() { shared_node tenv regtest --profile rc --fresh; }
-# A standalone chain reset holds the emulator lease for the command (inside a run it holds it already).
+# A standalone chain reset holds the emulator lease for the command and frees it on exit (inside a run, which passes
+# its key down, it re-enters the run's hold and leaves it to the run).
+RC_CMD_EMU=""
 emulator_for_command() {
   shared_node lock acquire "${TENV_EMULATOR_KEY:-rc-env:$$}" "rc.sh env $SUB in $WT" --lock emulator --mode process --pid "$$" ||
     exit $?
+  [ -n "${TENV_EMULATOR_KEY:-}" ] || RC_CMD_EMU="rc-env:$$"
 }
 
 electrs_image() {
