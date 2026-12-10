@@ -1,0 +1,55 @@
+[
+  {
+    "query": "build base and head of PR 36028 for web and desktop so I can click through both",
+    "should_trigger": true
+  },
+  {
+    "query": "I need the desktop app of PR #35990 running with the automation tools so the devtools MCP can drive it",
+    "should_trigger": true
+  },
+  {
+    "query": "spin up suite web from develop with a T3W1 emulator on the all-all seed, I want to poke around the send form",
+    "should_trigger": true
+  },
+  {
+    "query": "start trezor-suite's blockbook mock for eth and point me at the url, I want to count getAccountInfo calls while I reconnect",
+    "should_trigger": true
+  },
+  {
+    "query": "does PR 36100 still build on top of current develop? build it rebased and launch it",
+    "should_trigger": true
+  },
+  {
+    "query": "get me a production web build of commit 5d506c3530 served locally with window.automationTools on",
+    "should_trigger": true
+  },
+  {
+    "query": "launch the pr side on desktop with an emulator, then I'll write the playwright test against it",
+    "should_trigger": true
+  },
+  {
+    "query": "set up regtest and the emulator for a walkthrough of the bitcoin send flow in this PR",
+    "should_trigger": true
+  },
+  {
+    "query": "the web build fails with Can't resolve '@suite/app-assets/files/guide', how do I get a build of this PR running",
+    "should_trigger": true
+  },
+  {
+    "query": "my suite app on 9222 is still running from an hour ago, quit it and free the emulator",
+    "should_trigger": true
+  },
+  {
+    "query": "how much slower is account switching on this branch than on develop? measure it",
+    "should_trigger": false
+  },
+  { "query": "did my last commit make the web bundle bigger?", "should_trigger": false },
+  { "query": "record a before/after clip of the new swap modal for the PR", "should_trigger": false },
+  { "query": "check that the lazy-loaded staking chunk isn't in the boot set of this PR", "should_trigger": false },
+  { "query": "write a unit test for the selectAccountsByNetwork selector", "should_trigger": false },
+  { "query": "start yarn suite:dev so I can work on the settings page with hot reload", "should_trigger": false },
+  { "query": "run the wallet e2e tests on CI for my branch", "should_trigger": false },
+  { "query": "why does trezor-user-env's docker image fail to pull on CI?", "should_trigger": false },
+  { "query": "review PR 36028 for bugs", "should_trigger": false },
+  { "query": "set up the suite-native android emulator and run the mobile app", "should_trigger": false }
+]

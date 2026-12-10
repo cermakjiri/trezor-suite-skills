@@ -14,16 +14,17 @@ local WebSockets are denied inside it).
 - The emulator
 - The bridge on 21328
 - CDP port 9222
+- The build cache
 - The locks
 
 ## Who uses what
 
-| Resource                         | Taken by                                                                                                                                                     | Guarded by                                                    |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| the CPU and disk (heavy work)    | production builds, the A/B pipelines' installs, timed perf sessions, load boots, recordings, an app being checked                                            | the `machine` lease `/private/tmp/claude/perf-heavy.lock`     |
-| the emulator, its bridge, chains | every wipe, re-seed, chain reset or container removal, and every session relying on the seeded device                                                        | the `emulator` lease `/private/tmp/claude/tenv-emulator.lock` |
-| CDP port 9222                    | the app an agent's MCP attaches to: `web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run` (until `rc.sh quit`), suite-perf-ab's `open.mjs` (until it closes) | the `cdp` lease `/private/tmp/claude/cdp-9222.lock`           |
-| the tenv container               | `up` of any skill (it reuses a running one), `down` (refused while another session holds the emulator)                                                       | the `tenv-up` queue lock, the emulator lease                  |
+| Resource                         | Taken by                                                                                                                                                                                                  | Guarded by                                                    |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| the CPU and disk (heavy work)    | production builds, the A/B pipelines' installs, timed perf sessions, load boots, recordings, an app being checked                                                                                         | the `machine` lease `/private/tmp/claude/perf-heavy.lock`     |
+| the emulator, its bridge, chains | every wipe, re-seed, chain reset or container removal, and every session relying on the seeded device                                                                                                     | the `emulator` lease `/private/tmp/claude/tenv-emulator.lock` |
+| CDP port 9222                    | the app an agent's MCP attaches to: `web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run` (until `rc.sh quit`), `suite-env launch` (until `suite-env quit`), suite-perf-ab's `open.mjs` (until it closes) | the `cdp` lease `/private/tmp/claude/cdp-9222.lock`           |
+| the tenv container               | `up` of any skill (it reuses a running one), `down` (refused while another session holds the emulator)                                                                                                    | the `tenv-up` queue lock, the emulator lease                  |
 
 ## The tenv container
 
@@ -131,6 +132,21 @@ under a lock, so sessions starting at once get one container.
   `open.mjs --port=auto` opts out and takes the next free port (then point the MCP there).
 - 9222 answering while nobody holds the lease is outside these skills, usually the user's Chrome or dev
   app: the launchers stop and say so. Ask the user; never kill it.
+- Every app `web-e2e.sh serve` and `desktop-e2e.sh run` start (and so `rc.sh run` and `suite-env launch`) quits by
+  itself after `E2E_APP_MINUTES` (default 90, up to 720) and frees what it held, so a session that ends without
+  `quit` blocks the others for at most that long.
+- `suite-env launch` takes the machine and, with a device, the emulator before the driver takes the port, and waits
+  for the emulator at most 5 minutes while it holds the machine; then it lets the machine go and starts over once the
+  emulator is free. Its app keeper (`shared/app-keeper.ts`) holds a CDP session of its own for the app's life, so the
+  automation tools' gate (`window.automationTools`) is set on every page whoever navigates it.
+
+## The build cache
+
+`shared/builds.ts` (through `suite-env build` and `variant`) keeps one APFS clone per commit and profile in
+`$PERF_AB_HOME/clones/<sha12>.e2e` or `.plain`, built in place with CI's recipe; suite-perf-ab's clones next to them
+are `.release` and `.preview`. A clone is built by one session at a time (queue `clone-<name>`), each install and
+yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
+`suite-perf-ab/rig/cleanup.mjs --clones --older-than=<days>` removes old ones of both kinds.
 
 ## The locks
 

@@ -38,7 +38,9 @@
 # One check at a time on the machine: the lock spans build → run → the hands-on checks → quit, and bundle A/B runs
 # (other skills' builds and checks) take the same lock. Never curl, mv, pgrep or kill by hand for these checks: those commands stop
 # the session for an approval, the subcommands here do not. Env: CDP_PORT_KEY (the port's lease key; default
-# cdp:<worktree>), PERF_E2E_WAIT_MIN, heavy-lock.sh's variables.
+# cdp:<worktree>), PERF_E2E_WAIT_MIN, E2E_APP_MINUTES on `run` (the app quits by itself after that many minutes,
+# default 90), E2E_AUTOMATION_TOOLS=1 on `run` (turns the app's automation tools on: --automation-tools),
+# heavy-lock.sh's variables.
 set -uo pipefail
 
 CMD="${1:-}"
@@ -175,9 +177,12 @@ case "$CMD" in
     fi
     FRESH=(--remove-user-data-on-start)
     if [ "${PERF_E2E_KEEP_PROFILE:-}" = 1 ]; then FRESH=(); echo "keeping the profile from the previous run"; fi
+    TOOLS=()
+    if [ "${E2E_AUTOMATION_TOOLS:-}" = 1 ]; then TOOLS=(--automation-tools); echo "automation tools on (--automation-tools)"; fi
+    app_watchdog "$OUT" "$0"
     echo "launching $APP (profile $OUT/userdata)"
     # ${FRESH[@]+…}: macOS bash 3.2 treats an empty array as unbound under `set -u`.
-    cd "$APP" && "$ELECTRON" . ${FRESH[@]+"${FRESH[@]}"} \
+    cd "$APP" && "$ELECTRON" . ${FRESH[@]+"${FRESH[@]}"} ${TOOLS[@]+"${TOOLS[@]}"} \
       --use-mock-keychain \
       --remote-debugging-port=$PORT \
       --expose-store \

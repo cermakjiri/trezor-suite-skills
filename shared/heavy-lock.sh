@@ -126,6 +126,28 @@ app_locks_release() {
   heavy_release "${APPLOCK_KEY:-}"
 }
 
+# app_watchdog <OUT> <driver script>: every app a driver starts quits by itself after E2E_APP_MINUTES (default 90,
+# 1 to 720), so a session that ends without `quit` cannot keep the machine, the emulator and port 9222 from everyone.
+# Call it from the launcher that waits on the app: the watchdog ends with that launcher when the app goes first.
+app_watchdog() {
+  local out="$1" script="$2" min="${E2E_APP_MINUTES:-90}" launcher=$$
+  case "$min" in '' | *[!0-9]*) echo "FATAL: E2E_APP_MINUTES is a whole number of minutes, not '$min'" >&2; exit 2 ;; esac
+  if [ "$min" -lt 1 ] || [ "$min" -gt 720 ]; then echo "FATAL: E2E_APP_MINUTES is 1 to 720, not $min" >&2; exit 2; fi
+  (
+    deadline=$(( $(date +%s) + min * 60 ))
+    while kill -0 "$launcher" 2>/dev/null; do
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        echo "[cap] $(date '+%F %T') $min min are up: quitting the app (E2E_APP_MINUTES)"
+        bash "$script" quit "$out"
+        exit 0
+      fi
+      sleep 10
+    done
+  ) >> "$out/watchdog.log" 2>&1 &
+  disown $! 2>/dev/null || true
+  echo "the app quits by itself in $min min (E2E_APP_MINUTES; quit it earlier when done)"
+}
+
 lock_hold() { # queue label
   local out pid rc
   out="$(mktemp "${TMPDIR:-/tmp}/lock-hold.XXXXXX")"

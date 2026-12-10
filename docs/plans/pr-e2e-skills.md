@@ -60,8 +60,8 @@ flowchart TD
 - `launch`: a thin layer over `shared/e2e/{web,desktop}-e2e.sh` that always turns the automation-tools gate on
   (`--automation-tools` on desktop, `window.automationTools` on web), uses an isolated desktop profile (never the
   dev profile) and keeps web on `http://localhost`, the only local origin the bridge admits (never `127.0.0.1`).
-  With `--device` it takes machine, emulator and cdp in one go (Q1) and sets the device up only once it holds all
-  three.
+  With `--device` it takes machine and emulator in one go (Q1), sets the device up, and only then lets the app take
+  cdp (waited for beforehand while holding nothing); a lost race for the port releases everything and starts over.
 - `device <model> <seed> [--passphrase]`: `shared/tenv.ts` inside a launch's emulator hold (never ahead of a launch,
   which would hold the emulator while the launcher waits for cdp), with the known recoveries (T3W1 first-launch death,
   stale bridge sessions).
@@ -204,8 +204,8 @@ Issue #1 questions this plan settles:
 - **Q1 (a resource held idle while waiting):** new code takes its resources in the lock order and waits in line for
   each (a ticket keeps its place, so nobody is starved). It waits for a later resource while holding an earlier one
   for at most 5 minutes; then it releases everything, waits for that resource while holding nothing (`wait-free`) and
-  starts over. An idle hold lasts minutes, not an app's lifetime. `suite-env launch` takes machine, emulator and cdp
-  this way and sets the device up only once it holds all three; `rig/open.mjs` and `rig/run.mjs` move onto the same
+  starts over. An idle hold lasts minutes, not an app's lifetime. `suite-env launch` takes machine and emulator
+  this way, after waiting for cdp while holding nothing, and sets the device up before the app takes cdp; `rig/open.mjs` and `rig/run.mjs` move onto the same
   take in P7.
 - **Q2 (no time cap for apps):** every app a driver starts gets a cap, 90 minutes by default (as `open.mjs`). When it
   runs out, the driver quits the app and releases everything it took. `suite-env launch --minutes <n>` sets it;

@@ -13,6 +13,7 @@ skills/
   suite-bundle-ab/       bundle size and load-time A/B (scripts/, references/)
   record-changes/        before/after UI clips of a change (scripts/rc.sh, references/)
   perf-code-splitting/   lazy-loading PR workflow (scripts/ are thin wrappers around shared/)
+  suite-env/             builds of a PR's sides, an app with the automation tools on, a device, a backend
 shared/
   lib.sh                 sourced by every bash script: finds shared/ by its real path, Node preflight, shared_node
   node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
@@ -20,6 +21,10 @@ shared/
   heavy-lock.sh          bash adapter for lock.ts (heavy_*, emulator_*, lock_hold, tree_hold)
   tenv.ts                trezor-user-env: the one container (suite-tenv), up/down/regtest, websocket client, status
   worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
+  builds.ts              the build cache: one clone per commit and profile, built in place, with provenance
+  suite-env.ts           suite-env's CLI: variant, build, launch (the Q1 take), device, backend, quit, status
+  cdp.ts, app-keeper.ts  a minimal CDP client; the per-app CDP session that sets the automation tools' gate
+  mock/                  trezor-suite's BlockbookMock served outside Playwright (a @playwright/test stub)
   clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
@@ -89,7 +94,7 @@ The agents load the skills from this checkout (not from a separate install), so 
 ```bash
 repo=/Users/jiri.cermak/dev/satoshilabs/trezor/suite-skills
 for root in ~/.claude/skills ~/.copilot/skills; do
-  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting; do
+  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env; do
     ln -sfn "$repo/skills/$name" "$root/.$name.tmp" && mv -fh "$root/.$name.tmp" "$root/$name"
   done
 done

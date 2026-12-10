@@ -42,7 +42,8 @@
 # Never curl, mv or kill by hand for these checks: those commands stop the session for an approval, the subcommands
 # here do not. Env: CDP_PORT_KEY (the port's lease key; default cdp:<worktree>), PERF_WEB_CHROME (Chrome binary), PERF_WEB_PORT (default 8000; pass the same value to every
 # subcommand of a run), PERF_WEB_CSP=deployed on `serve` (adds suite.trezor.io's 'unsafe-eval' to script-src, so
-# WebAssembly works as in production), PERF_E2E_WAIT_MIN, heavy-lock.sh's variables.
+# WebAssembly works as in production), PERF_E2E_WAIT_MIN, E2E_APP_MINUTES on `serve` (the app quits by itself after
+# that many minutes, default 90), heavy-lock.sh's variables.
 set -uo pipefail
 
 CMD="${1:-}"
@@ -224,6 +225,7 @@ EOF
     for _ in $(seq 1 60); do web_busy && break; sleep 1; done
     web_busy || { echo "FATAL: preview server did not come up, see $OUT/preview.log" >&2; exit 1; }
     echo "serving $APP/build on http://localhost:$WEB_PORT/ with $HEADERS_NOTE"
+    app_watchdog "$OUT" "$0"
     rm -rf "$OUT/chrome"
     "$CHROME" \
       --user-data-dir="$OUT/chrome" \
