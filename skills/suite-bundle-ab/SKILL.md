@@ -1,29 +1,17 @@
 ---
 name: suite-bundle-ab
 description: >
-  Compare the production bundle size of two Trezor Suite revisions — by default the current commit
-  against its parent — for both the web app and the Electron desktop renderer, and report what
-  actually changed: the boot set (what a user downloads before the app renders), total JS, and a
-  per-chunk breakdown, each in raw and gzip bytes with relative deltas. It also answers "does it
-  load faster": for web, real-HTTP boots of both release builds (production cache headers, brotli,
-  Fast 4G) timing the loading screen, the BundleLoader and the first page; for the desktop app,
-  launches of both release apps timed from the process spawn through the main process, the window
-  and the renderer boot to the first page; both with Suite's own lifecycle marks (suite:init,
-  suite:ready, suite:interactive, also as Sentry times them), in ABBA sessions with a positive control. Use it
-  whenever someone asks whether a change grew or shrank the bundle, wants a
-  lazy-loading, code-splitting, dynamic-import, preload/prefetch or tree-shaking change verified,
-  asks how much a dependency costs, wonders why the app got heavier or slower to open, wants chunk or
-  vendor sizes compared across commits or branches, or claims a bundle or loading win that should be
-  checked before merging — even when they only advertise a saving, since a "win" that merely moves
-  bytes between chunks, or quietly grows the total, is the thing worth catching. Reach for it on
-  phrasings like bundle size, bundle bloat, initial/first load, boot cost, chunk size, gzip size,
-  code splitting, lazy load, loading speed, time to first page, "loads faster", chunk waterfall,
-  BundleLoader flash, desktop startup or launch time, suite:ready or suite:interactive timings,
-  "the app opens slowly", or "did this make the
-  download smaller". Loading-speed questions, web or desktop, belong here, not in suite-perf-ab. It measures only production webpack output and ignores dev builds entirely.
-  Do not use it for runtime CPU or rendering performance after the app has loaded (that is
-  suite-perf-ab), for suite-native/React Native bundles, for timing builds or CI, or for writing the
-  optimization itself.
+  Compare production bundle size and load speed of two Trezor Suite revisions (default: current
+  commit vs its parent) for web and the Electron desktop renderer: boot set, total JS and
+  per-chunk deltas in raw and gzip bytes, plus real-HTTP web boots and desktop launches timed with
+  Suite's lifecycle marks (suite:init, suite:ready, suite:interactive) in ABBA sessions. Use it
+  whenever someone asks whether a change grew or shrank the bundle, wants lazy-loading,
+  code-splitting, dynamic-import, preload or tree-shaking changes verified, asks what a dependency
+  costs or why the app got heavier or slower to open, or claims a bundle or loading win (one that
+  only moves bytes between chunks is worth catching). Triggers: bundle size or bloat, initial
+  load, chunk or gzip size, "loads faster", time to first page, BundleLoader flash, desktop
+  startup time. Production webpack output only. Not for runtime CPU or rendering after load
+  (suite-perf-ab), suite-native, build or CI timing, or writing the fix.
 ---
 
 # Suite production bundle A/B
