@@ -114,7 +114,9 @@ case "$CMD" in
 
   status)
     shared_node tenv status --profile e2e
-    ws
+    # The controller's firmware line. With no container serving it (Docker down, tenv not up) `ws` would retry for
+    # 5 minutes; say so at once instead.
+    if shared_node tenv serving >/dev/null; then ws; else echo "emulator API :9001: no container serves it (tenv.sh up starts one)"; fi
     ;;
 
   *)

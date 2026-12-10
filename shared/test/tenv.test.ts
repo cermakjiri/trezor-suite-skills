@@ -414,6 +414,18 @@ describe('the emulator between sessions', () => {
         );
     });
 
+    test('tenv.sh status answers at once when no container serves the controller', async () => {
+        const b = box();
+        const t0 = Date.now();
+        const r = await finished('bash', [TENV_SH, 'status'], {
+            env: { ...b.env, TENV_WS_URL: `ws://127.0.0.1:${closedPort}/` },
+            cwd: b.repo('suite'),
+        });
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /emulator API :9001: no container serves it/);
+        assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`);
+    });
+
     test('ws prints the firmware line and each reply as tenv-ws.mjs did', async () => {
         const b = box();
         const r = await finished(
