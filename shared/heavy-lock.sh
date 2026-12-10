@@ -15,6 +15,7 @@
 #   emulator_acquire / emulator_release / emulator_holds / emulator_owner / emulator_keepalive /
 #   emulator_keepalive_stop         the same for the emulator lease (wipes, re-seeds, chain resets, container removal)
 #   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
+#   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time
 #
 # Env: PERF_HEAVY_LOCK (default /private/tmp/claude/perf-heavy.lock), PERF_HEAVY_STALE_MIN (45), TENV_EMULATOR_LOCK
 # (default /private/tmp/claude/tenv-emulator.lock), PERF_HEAVY_KEY / TENV_EMULATOR_KEY (a parent's key to run inside).
@@ -81,4 +82,11 @@ lock_hold() { # queue label
     sleep 0.3
   done
   rm -f "$out"
+}
+
+# tree_hold <checkout> <label>: one revision switch or in-place build per checkout at a time, until this script exits.
+tree_hold() {
+  local id
+  id="$(cd -P "$1" && pwd | shasum | cut -c1-12)"
+  lock_hold "tree-$id" "$2"
 }

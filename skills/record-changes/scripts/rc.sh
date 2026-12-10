@@ -183,7 +183,35 @@ restore_checkout() {
   fi || echo "FATAL: could not put the checkout back on $BACK" >&2
   BACK=""
 }
-trap restore_checkout EXIT
+# A run holds the machine (and with a device or a chain the emulator) from before it touches the build folder until
+# its driver has the app up and takes them over; if it stops before that, they are freed here.
+RC_HOLD=""
+hold_machine_and_emulator() { # key, then whether the emulator is needed (1/0)
+  RC_HOLD="$1"
+  step "machine"
+  heavy_acquire "$RC_HOLD" "record-changes $LABEL ($TARGET) in $WT"
+  heavy_keepalive "$RC_HOLD"
+  if [ "$2" = 1 ]; then
+    step "emulator"
+    emulator_acquire "$TENV_EMULATOR_KEY" "record-changes $LABEL in $WORK"
+    emulator_keepalive "$TENV_EMULATOR_KEY"
+  fi
+}
+handed_over() {
+  heavy_keepalive_stop
+  emulator_keepalive_stop
+  RC_HOLD=""
+}
+on_exit() {
+  local key="$RC_HOLD"
+  if [ -n "$key" ]; then
+    handed_over
+    heavy_release "$key" >/dev/null
+    emulator_release "$TENV_EMULATOR_KEY" >/dev/null
+  fi
+  restore_checkout
+}
+trap on_exit EXIT
 
 # build_at <rev or empty>: builds that revision (empty: HEAD), keeps it as $LABEL, frees the heavy-work lock and
 # puts the checkout back where it was. The tracked tree must be clean, so the commit kept with the build is the
@@ -283,6 +311,8 @@ case "$CMD" in
     PAIR="${3:-}"; BEFORE="${4:-}"; AFTER="${5:-}"
     [ -n "$BEFORE" ] || die "usage: rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]"
     behind_check "${AFTER:-HEAD}" "${RC_TARGET_BRANCH:-origin/develop}"
+    # Both builds switch this checkout: one switch at a time per checkout (a web and a desktop pair at once wait).
+    tree_hold "$WT" "rc.sh pair $TARGET in $WORK"
     need_label "$PAIR-before"; build_at "$BEFORE" || exit 1
     need_label "$PAIR-after"; build_at "$AFTER" || exit 1
     git -C "$WT" status -sb | head -1
@@ -290,6 +320,7 @@ case "$CMD" in
 
   build)
     need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    tree_hold "$WT" "rc.sh build $TARGET $LABEL in $WORK"
     build_at "${4:-}" || exit 1
     ;;
 
@@ -373,6 +404,13 @@ case "$CMD" in
 
     step "quit this WORK's apps"
     quit_apps
+    # Before anything touches the build folder, the emulator or a chain: the machine-wide heavy-work lock under the key
+    # the driver takes it with (it re-enters it), then, with a device or a chain, the emulator (the lock order every
+    # skill follows). Another session's build, check or timed run, and another session's device, wait for this run.
+    export TENV_EMULATOR_KEY="rc:$WORK"
+    NEED_EMULATOR=0
+    if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
+    case "$TARGET" in web) hold_machine_and_emulator "web:$OUT" "$NEED_EMULATOR" ;; *) hold_machine_and_emulator "e2e:$OUT" "$NEED_EMULATOR" ;; esac
     step "build"
     use_build || exit 1
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then
@@ -435,6 +473,8 @@ case "$CMD" in
       stop_driver "$OUT"
       die "the app did not come up: $(tail -1 "$WAIT_LOG"); see $WORK/logs/" 1
     fi
+    # The driver holds the machine (and the emulator) from here, and frees them when its app quits.
+    handed_over
     if [ "$SETUP" != - ]; then
       step "setup (not recorded)"
       (cd "$WT" && node "$SETUP") || die "SETUP FAILED on $LABEL" 1
@@ -497,7 +537,10 @@ case "$CMD" in
 
   quit)
     need_work "${1:-}"
+    # the drivers free this WORK's emulator lease with the machine
+    export TENV_EMULATOR_KEY="rc:$WORK"
     quit_apps
+    emulator_release "rc:$WORK" >/dev/null
     ;;
 
   *)

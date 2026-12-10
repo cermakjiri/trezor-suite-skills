@@ -42,17 +42,24 @@ checks them).
   of the run) or wait; do not kill someone else's app.
 - **The emulator: reuse it or start one, without asking.** `run` reuses whatever emulator container
   is up (this rig's, `tenv.sh`'s, another session's) and starts its own when none is. There is only
-  ever one, since Suite always talks to the bridge on 21328. When `run` warns that another session's
-  app is on the bridge, go on: either session's wipe can disconnect the other, so check the clip
-  and record again if it shows a disconnect. `RC_DEVICE_KEEP=1` uses the running emulator as it is,
-  with no wipe or re-seed. That is fine for flows whose state is synthetic (step 3), and it disturbs
-  the other session least.
+  ever one, since Suite always talks to the bridge on 21328. With a device or a chain, `run` holds the
+  emulator from before its wipe until `rc.sh quit`, so the sessions of these skills (record-changes,
+  perf-code-splitting's checks, suite-perf-ab, suite-bundle-ab) wait for each other instead of wiping
+  it under each other; it prints `[lock] waiting … for the emulator, held by:` meanwhile. When `run`
+  still warns that another app is on the bridge, that app is outside these skills (a manual Suite, a
+  Playwright e2e run): go on, check the clip and record again if it shows a disconnect.
+  `RC_DEVICE_KEEP=1` uses the running emulator as it is, with no wipe or re-seed. That is fine for
+  flows whose state is synthetic (step 3).
+- **`run` holds the machine until `quit`.** Before it touches the build folder it waits for the
+  machine-wide heavy-work lock (other sessions' builds, app checks and timed perf sessions), and its app
+  keeps it until `rc.sh quit`, as builds do; quit as soon as the clips are saved.
 - **Long steps in the background** (`pair`, `build`: about a minute per web build, two or three per
   desktop build) and wait for the completion notice. A build waits its turn for the machine-wide
   heavy-work lock that other sessions' builds and checks take; it prints `[lock] waiting` while it
   does.
 - **Do not edit repo files while a build or a run is going**, and expect `pair` to switch the
-  checkout: it needs a clean tracked tree and puts the branch back when it ends.
+  checkout: it needs a clean tracked tree and puts the branch back when it ends. One `pair` or `build`
+  switches a checkout at a time: a second one (the other target, started in parallel) waits for it.
 - **Questions only up front, none mid-run.** Two things may be asked before any build: a rebase
   when the branch is far behind (step 1), and synthetic state when a real wallet cannot reach the
   changed code (step 3). Ask both in one question, together. After that, choose, go on, and report

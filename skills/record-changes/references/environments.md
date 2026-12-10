@@ -27,8 +27,11 @@ regtest run stops and says so: when no other session is using that container, re
 `rc.sh env up`; when one is, wait or pick mainnet.
 
 There is only one emulator on the machine at a time, because Suite (web and desktop) always talks to
-the bridge on `127.0.0.1:21328`. `run` reuses whichever one is up and starts one when none is. When
-`run` warns that another app is on the bridge, both sessions share the device. A Playwright "Chrome
+the bridge on `127.0.0.1:21328`. `run` reuses whichever one is up and starts one when none is. With a
+device or a chain it holds the emulator lease (`/private/tmp/claude/tenv-emulator.lock`, shared with
+`tenv.sh device`, suite-perf-ab and suite-bundle-ab) until `rc.sh quit`, so other sessions of these
+skills wait instead of wiping it; `env down` refuses while another session holds it (`--force`
+overrides). When `run` still warns that another app is on the bridge, both share the device. A Playwright "Chrome
 for Testing" there is another session's e2e run, and a `Claude` process is another session's
 trezor-emulator MCP. A wipe by either side shows in the other's app as "Acquire error Initialize
 failed" and the switch-device screen. `RC_DEVICE_KEEP=1` skips this run's wipe and re-seed.
