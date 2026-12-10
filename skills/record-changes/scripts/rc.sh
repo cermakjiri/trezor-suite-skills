@@ -275,7 +275,8 @@ electrs_reset() {
   docker rm -f "$ELECTRS" >/dev/null 2>&1
   docker run -d --name "$ELECTRS" -p 50001:50001 "$image" >/dev/null 2>&1 || return 2
   for _ in $(seq 1 90); do
-    if docker logs "$ELECTRS" 2>&1 | grep -q 'serving Electrum RPC\|finished full compaction' && nc -z 127.0.0.1 50001 2>/dev/null; then
+    # not `docker logs | grep -q`: grep stops at the first match, docker logs gets SIGPIPE, and pipefail fails the test
+    if grep -q 'serving Electrum RPC\|finished full compaction' < <(docker logs "$ELECTRS" 2>&1) && nc -z 127.0.0.1 50001 2>/dev/null; then
       echo "electrs ready on 127.0.0.1:50001"
       return 0
     fi
