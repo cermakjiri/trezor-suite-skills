@@ -450,6 +450,43 @@ describe('lock order and inheritance', () => {
     });
 });
 
+describe('heavy_hold (a script holding the machine to its end)', () => {
+    const holdScript = (b: Box, body: string): string =>
+        write(
+            path.join(b.dir, `hold-${Math.random().toString(36).slice(2, 8)}.sh`),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+heavy_hold "ab:$$" "bundle A/B"
+trap 'heavy_keepalive_stop; heavy_release "ab:$$" >/dev/null' EXIT
+${body}
+`,
+        );
+
+    test("its children's machine locks run inside the hold instead of waiting for it", async () => {
+        const b = box();
+        const script = holdScript(b, `node ${JSON.stringify(tsWorker(b))} ${JSON.stringify(b.log)} boot 10`);
+        const t0 = Date.now();
+        const r = await finished(run('bash', [script], b.env));
+        assert.equal(r.code, 0, r.out);
+        assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`);
+        assert.match(fs.readFileSync(b.log, 'utf8'), /enter boot/);
+        assert.ok(!fs.existsSync(b.heavy), 'released at the end');
+    });
+
+    test('a holder killed with SIGKILL frees the machine at once', async () => {
+        const b = box();
+        const script = holdScript(b, 'echo held; exec sleep 60');
+        const child = run('bash', [script], b.env);
+        await waitFor('the hold', () => fs.existsSync(path.join(b.heavy, 'owner')));
+        assert.equal(lockCli(b, 'acquire', 'next', 'x', '--no-wait').status, 1);
+        child.kill('SIGKILL');
+        await finished(child);
+        const r = lockCli(b, 'acquire', 'next', 'x', '--no-wait');
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.match(r.stdout, /whose holder is gone/);
+    });
+});
+
 describe('several sessions at once', () => {
     test('FIFO: waiters get the lock in the order they asked', async () => {
         const b = box();

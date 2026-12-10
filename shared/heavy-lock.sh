@@ -5,6 +5,8 @@
 #   heavy_acquire <key> <label>     returns once <key> holds the heavy-work lock, waiting in line while another key
 #                                   holds it; exits the script when the lock path is blocked (4) or the wait would
 #                                   break the lock order (5)
+#   heavy_hold <key> <label>        the same for a script holding it to its end: bound to its process, kept fresh,
+#                                   passed down to its children (PERF_HEAVY_KEY)
 #   heavy_release <key>             frees it if <key> holds it
 #   heavy_holds <key>               exit 0 when <key> holds it
 #   heavy_owner                     who holds it, on one line
@@ -24,6 +26,19 @@ _lease_acquire() { # lock key label
 }
 
 heavy_acquire() { _lease_acquire machine "$1" "$2"; }
+# heavy_hold <key> <label>: for a script that holds the lock from here to its end (an A/B run, an install). The hold is
+# bound to this script's process (broken at once if it dies), kept fresh, and exported as PERF_HEAVY_KEY so the
+# script's children run inside it instead of waiting for it. Inside a parent's hold it just goes on. Free it with
+# heavy_keepalive_stop and heavy_release <key> (an EXIT trap).
+heavy_hold() {
+  if [ -n "${PERF_HEAVY_KEY:-}" ] && heavy_holds "$PERF_HEAVY_KEY"; then
+    echo "[lock] already held for this run (by the caller: $PERF_HEAVY_KEY)"
+    return 0
+  fi
+  shared_node lock acquire "$1" "$2" --lock machine --mode process --pid "$$" ${WT:+--wt "$WT"} || exit $?
+  heavy_keepalive "$1"
+  export PERF_HEAVY_KEY="$1"
+}
 heavy_release() { shared_node lock release "$1" --lock machine; }
 heavy_holds() { shared_node lock holds "$1" --lock machine; }
 heavy_owner() { shared_node lock owner --lock machine; }

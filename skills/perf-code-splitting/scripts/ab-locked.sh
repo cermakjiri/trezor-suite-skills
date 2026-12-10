@@ -14,7 +14,9 @@ source "$SHARED/heavy-lock.sh"
 AB="${AB_SH:-$(dirname "$SHARED")/skills/suite-bundle-ab/scripts/ab.sh}"
 KEY="ab:$(pwd):$$"
 
-heavy_acquire "$KEY" "bundle A/B in $(pwd)"
-trap 'heavy_release "$KEY"' EXIT INT TERM
+# Bound to this script and kept fresh (an A/B run with --load outlasts the 45 min after which an untouched lock is
+# broken); ab.sh's own builds and boots run inside it.
+heavy_hold "$KEY" "bundle A/B in $(pwd)"
+trap 'heavy_keepalive_stop; heavy_release "$KEY"' EXIT INT TERM
 
 bash "$AB" "$@"
