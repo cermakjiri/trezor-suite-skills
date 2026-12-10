@@ -54,8 +54,8 @@
  *   node lock.ts keepalive <key> --parent <pid> [--lock …]
  *   node lock.ts hold <queue name> --parent <pid> [--label TEXT]   holds a queue lock until <pid> exits; prints HELD
  *   node lock.ts status [--json]
- * Exit codes: 0 ok, 1 not held / busy with --no-wait / lost, 2 usage, 4 a non-directory blocks the lock path,
- * 5 the wait would break the lock order.
+ * Exit codes: 0 ok, 1 not held / busy with --no-wait / lost / the --pid process died while waiting, 2 usage,
+ * 4 a non-directory blocks the lock path, 5 the wait would break the lock order.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -129,6 +129,10 @@ export class LockOrderError extends Error {
     readonly exitCode = 5;
 }
 export class LockBusyError extends Error {
+    readonly exitCode = 1;
+}
+/** The process a lease was being taken for died while it waited: taking it now would hold it for nobody. */
+export class LockCallerGoneError extends Error {
     readonly exitCode = 1;
 }
 
@@ -755,6 +759,11 @@ export const acquireLease = async (o: LeaseAcquireOptions): Promise<LeaseResult>
     };
     try {
         for (;;) {
+            // a bash script killed while its `lock.ts acquire` waited leaves this process behind: give up rather than
+            // take the lease for a dead pid, which would block everyone until the hold goes stale (45 min)
+            if (o.pid && o.pid !== process.pid && alive(o.pid) === false) {
+                throw new LockCallerGoneError(`the process it was waiting for (pid ${o.pid}) is gone`);
+            }
             const s = inspectLease(p);
             if (s.state === 'blocked') throw new LockBlockedError(blockedText(p, s, o.spec));
             const mine = s.state === 'held' && s.owner && keys.includes(s.owner.key) ? s.owner.key : null;
@@ -1146,6 +1155,11 @@ export const main = async (argv: string[]): Promise<number> => {
                 return 2;
         }
     } catch (e) {
+        if (e instanceof LockCallerGoneError) {
+            console.error(`[lock] GAVE UP: ${e.message}`);
+
+            return e.exitCode;
+        }
         if (e instanceof LockBlockedError || e instanceof LockOrderError || e instanceof LockBusyError) {
             console.error(`[lock] ${e instanceof LockBusyError ? 'BUSY' : 'FATAL'}: ${e.message}`);
 

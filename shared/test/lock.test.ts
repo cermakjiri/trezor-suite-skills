@@ -77,6 +77,16 @@ const write = (file: string, text: string): string => {
 
     return file;
 };
+/** A process-mode lease whose holder is gone: taken for a live process, which is then killed. */
+const deadHold = async (b: Box, key: string, ...args: string[]): Promise<void> => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+    await waitFor('the child', () => !!child.pid);
+    const r = lockCli(b, 'acquire', key, 'gone', '--mode', 'process', '--pid', String(child.pid), ...args);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const exited = new Promise(resolve => child.once('exit', resolve));
+    child.kill('SIGKILL');
+    await exited;
+};
 const age = (p: string, minutes: number): void => {
     const t = new Date(Date.now() - minutes * 60000);
     fs.utimesSync(p, t, t);
@@ -325,7 +335,7 @@ describe('stale and dead holders', () => {
         assert.match(r.stdout, /whose holder is gone \(pid \d+\)/);
     });
 
-    test('a hold whose process is gone keeps nothing busy (busyWith, which tenv down asks)', () => {
+    test('a hold whose process is gone keeps nothing busy (busyWith, which tenv down asks)', async () => {
         const b = box();
         const busy = (): string =>
             spawnSync(
@@ -346,7 +356,7 @@ describe('stale and dead holders', () => {
         hold('rc-env:live', process.pid);
         assert.match(busy(), /^rc-env:live reset/);
         lockCli(b, 'release', 'rc-env:live', '--lock', 'emulator');
-        hold('rc-env:gone', spawnSync('true').pid);
+        await deadHold(b, 'rc-env:gone', '--lock', 'emulator');
         assert.equal(busy(), 'null');
     });
 
@@ -360,6 +370,32 @@ describe('stale and dead holders', () => {
         const next = await finished(run(process.execPath, [tsWorker(b), b.log, 'next', '10'], b.env));
         assert.equal(next.code, 0, next.out);
         assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0} ms`);
+    });
+
+    test('an acquire whose script was killed while it waited gives up instead of taking the lease', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'holder', 'busy').status, 0);
+        const script = write(
+            path.join(b.dir, 'orphan.sh'),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+heavy_acquire orphan "killed while waiting"
+`,
+        );
+        // no pipes: the orphaned lock.ts would keep them open
+        const child = spawn('bash', [script], { env: b.env, stdio: 'ignore' });
+        const room = path.join(b.env.PERF_AB_HOME ?? '', 'locks', 'machine');
+        // its waiter's ticket (the holder's own is numbered 0)
+        await waitFor(
+            'the script in line',
+            () => fs.existsSync(room) && fs.readdirSync(room).some(f => !f.startsWith('0000')),
+        );
+        child.kill('SIGKILL');
+        await sleep(1000);
+        lockCli(b, 'release', 'holder');
+        await sleep(1000);
+        assert.equal(lockCli(b, 'owner').stdout.trim(), 'nobody');
+        assert.deepEqual(fs.readdirSync(room), [], 'its place in line is gone too');
     });
 
     test('several waiters breaking one stale lease end up one at a time', async () => {
@@ -486,22 +522,7 @@ describe('lock order and inheritance', () => {
     test("a killed launcher's port hold in the same worktree does not refuse a machine wait", async () => {
         const b = box();
         const wt = '/some/worktree';
-        const deadPid = spawnSync('true').pid;
-        assert.equal(
-            lockCli(
-                b,
-                'acquire',
-                `cdp:${wt}`,
-                'web check',
-                '--lock',
-                'cdp',
-                '--mode',
-                'process',
-                '--pid',
-                String(deadPid),
-            ).status,
-            0,
-        );
+        await deadHold(b, `cdp:${wt}`, '--lock', 'cdp');
         assert.equal(lockCli(b, 'acquire', 'other', 'another session building').status, 0);
         const waiter = finished(run(process.execPath, [LOCK_TS, 'acquire', 'web:out', 'build', '--wt', wt], b.env));
         await sleep(800);
