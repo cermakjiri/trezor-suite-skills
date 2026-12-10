@@ -224,6 +224,13 @@ on_exit() {
   local key="$RC_HOLD"
   if [ -n "$key" ]; then
     handed_over
+    # Stopped before the hand-over (a failure, or killed): a driver it started has re-entered these holds under the
+    # same keys, and its app would run on without them. It goes first (its trap frees the port), then the holds.
+    if [ -n "${WAIT_PID:-}" ]; then
+      pkill -TERM -P "$WAIT_PID" 2>/dev/null
+      kill "$WAIT_PID" 2>/dev/null
+    fi
+    stop_driver "$OUT"
     heavy_release "$key" >/dev/null
     emulator_release "$TENV_EMULATOR_KEY" >/dev/null
   fi
