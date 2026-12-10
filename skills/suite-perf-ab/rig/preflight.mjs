@@ -88,16 +88,14 @@ const main = async () => {
         add('checkout', 'fail', e.message);
     }
     if (repo) {
-        const nvm = exists(path.join(repo, '.nvmrc'))
-            ? (fs.readFileSync(path.join(repo, '.nvmrc'), 'utf8').match(/^\s*v?(\d+[\d.]*)/m) || [])[1] || null
-            : null;
+        const b = nvmrcNode(repo);
+        const nvm = b.want;
         const sameMajor = !nvm || nvm.split('.')[0] === process.versions.node.split('.')[0];
         add(
             'node',
             sameMajor ? 'ok' : 'warn',
             `${process.version}${process.release.lts ? ` (LTS ${process.release.lts})` : ''} — the rig is written for the latest LTS line (24); the checkout's .nvmrc is ${nvm}`,
         );
-        const b = nvmrcNode(repo);
         add(
             'build node',
             b.exact ? 'ok' : 'warn',
