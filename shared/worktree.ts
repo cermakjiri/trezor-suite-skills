@@ -572,6 +572,12 @@ export const main = async (argv: string[]): Promise<number> => {
                 return 0;
             }
             case 'install': {
+                const attempts = Number(v.attempts);
+                if (!Number.isInteger(attempts) || attempts < 1) {
+                    console.error(`--attempts is a whole number of at least 1, not ${v.attempts}\n${USAGE}`);
+
+                    return 2;
+                }
                 const online: Record<string, string> = { ...proxyEnv(v.proxy === 'always' ? 'always' : 'auto') };
                 if (v['global-folder']) online.YARN_GLOBAL_FOLDER = v['global-folder'];
                 if (v.registry) online.YARN_NPM_REGISTRY_SERVER = v.registry;
@@ -581,7 +587,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     repo,
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
-                    attempts: Number(v.attempts),
+                    attempts,
                     retry: v.retry === 'any' ? 'any' : 'transient',
                     online,
                     seedFrom: v.seed,

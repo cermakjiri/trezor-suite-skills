@@ -59,7 +59,9 @@ source "$SHARED/e2e/evidence.sh"
 
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
 # The desktop app's workspace at this revision: suite-app/ since November 2026, suite/ before (shared/worktree.ts).
-eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2
+# (captured first: `eval "$(…)" || exit` would never see the command fail)
+LAYOUT="$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2
+eval "$LAYOUT"
 # The emulator lease of this worktree's session (tenv.sh device takes it): refreshed while the app runs, freed with it.
 EMU_KEY="${TENV_EMULATOR_KEY:-tenv:$WT}"
 # CDP port 9222's lease (heavy-lock.sh): held by the app this script launches for its whole life.

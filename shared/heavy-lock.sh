@@ -103,18 +103,19 @@ app_machine_take() { # key label cdp-key
   heavy_keepalive "$1"
 }
 app_locks_take() { # key label emulator-key cdp-key [cleanup function]
-  local rc
+  local out rc
   APPLOCK_KEY="$1" APPLOCK_EMU_KEY="$3" APPLOCK_CDP_KEY="$4" APPLOCK_CLEANUP="${5:-}"
   app_machine_take "$1" "$2" "$4"
   if emulator_holds "$3"; then emulator_keepalive "$3"; fi
   trap app_locks_release EXIT INT TERM
-  cdp_acquire "$4" "$2" --no-wait || {
-    rc=$?
-    # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
-    [ "$rc" = 1 ] || exit "$rc"
-    echo "FATAL: CDP port 9222 is held by $(cdp_owner); this launcher holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): start it again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
-    exit 3
-  }
+  out="$(cdp_acquire "$4" "$2" --no-wait 2>&1)"
+  rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out"
+  [ "$rc" = 0 ] && return 0
+  # A busy port says BUSY; anything else (4: a non-directory at the lock path, a crash) is explained by the output above
+  case "$out" in *"[lock] BUSY"*) ;; *) exit "$rc" ;; esac
+  echo "FATAL: CDP port 9222 is held by $(cdp_owner); this launcher holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): start it again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
+  exit 3
 }
 app_locks_release() {
   [ -z "${APPLOCK_CLEANUP:-}" ] || "$APPLOCK_CLEANUP"

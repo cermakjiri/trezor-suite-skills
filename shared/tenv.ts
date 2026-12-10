@@ -203,12 +203,12 @@ export const pinnedImage = (repo: string): string => {
 
     return m[0];
 };
-/** Local trezor-user-env images as [name:tag, created]. */
+/** Local trezor-user-env images as [name:tag, created]; untagged (`<none>`) ones cannot be started by that name. */
 const localImages = (): string[][] =>
     docker(['images', '--format', '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}'], true)
         .split('\n')
         .map(l => l.split('\t'))
-        .filter(([n]) => n?.startsWith('ghcr.io/trezor/trezor-user-env:'));
+        .filter(([n]) => n?.startsWith('ghcr.io/trezor/trezor-user-env:') && !n.endsWith(':<none>'));
 /** docker, asynchronously: a long command must not stop this process's lock heartbeats. */
 const dockerAsync = (argv: string[]): Promise<void> =>
     new Promise((resolve, reject) => {

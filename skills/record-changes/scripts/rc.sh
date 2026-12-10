@@ -103,12 +103,16 @@ need_work() {
 }
 
 need_target() {
+  local layout
   TARGET="${1:-}"
   case "$TARGET" in
-    web) eval "$(shared_node worktree layout --repo "$WT" --app web-app --sh)" || exit 2; DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
-    desktop) eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2; DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
+    web) DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
+    desktop) DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
     *) die "the target is web or desktop" ;;
   esac
+  # APP and APP_PKG; captured first, since `eval "$(…)" || exit` would never see the command fail
+  layout="$(shared_node worktree layout --repo "$WT" --app "$TARGET-app" --sh)" || exit 2
+  eval "$layout"
   [ -f "$DRIVER" ] || die "missing $DRIVER (shared/e2e of the suite-skills repo; RC_E2E_SCRIPTS overrides the folder)"
   OUT="$WORK/$TARGET"
   STORE="$WORK/builds/$TARGET"

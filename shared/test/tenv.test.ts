@@ -291,6 +291,11 @@ describe('the tenv container', () => {
         assert.ok(!b.calls().some(c => c.startsWith('pull')));
         b = box();
         r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], {
+            env: { ...b.env, STUB_IMAGE_TAG: '<none>' },
+        });
+        assert.equal(r.code, 2, 'an untagged image cannot be started by name');
+        assert.match(r.out, /no trezor-user-env image is pulled/);
+        r = await finished(process.execPath, [TENV_TS, 'up', '--repo', b.repo('suite')], {
             env: { ...b.env, STUB_NO_IMAGES: '1' },
         });
         assert.equal(r.code, 2);
