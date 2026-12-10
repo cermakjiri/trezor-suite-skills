@@ -122,6 +122,8 @@ case "$CMD" in
   build)
     need_out
     heavy_acquire "$KEY" "web check in $WT"
+    # Keep the hold fresh while the build runs (a slow build must not look abandoned).
+    heavy_keepalive "$KEY"
     # .nvmrc pins Node 24; the shell default may be newer.
     shared_build_node "$WT"
     echo "node $(node -v), app $APP_PKG"
@@ -131,9 +133,11 @@ case "$CMD" in
     if ! (cd "$WT" && SENTRY_AUTH_TOKEN='' yarn workspace "$APP_PKG" build > "$OUT/build.log" 2>&1); then
       echo "FATAL: build failed, see $OUT/build.log" >&2
       tail -20 "$OUT/build.log" >&2
+      heavy_keepalive_stop
       heavy_release "$KEY"
       exit 1
     fi
+    heavy_keepalive_stop
     [ -f "$APP/build/index.html" ] || { echo "FATAL: no $APP/build/index.html" >&2; heavy_release "$KEY"; exit 1; }
     echo "build ok in $(( $(date +%s) - start ))s"
     echo "[lock] still held: serve and check now, it is freed when Chrome quits (or: web-e2e.sh release $OUT)"
@@ -159,9 +163,10 @@ case "$CMD" in
     [ -x "$CHROME" ] || { echo "FATAL: no Chrome at $CHROME (set PERF_WEB_CHROME)" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] || { echo "FATAL: build first" >&2; exit 2; }
     heavy_acquire "$KEY" "web check in $WT"
-    ( while sleep 60; do touch "$HEAVY_LOCK" 2>/dev/null || exit 0; done ) &
-    TOUCHER=$!
-    trap 'kill "$TOUCHER" 2>/dev/null; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"' EXIT INT TERM
+    # Refreshes only a lock directory this run holds: a `touch` would create a FILE at the path once the directory is
+    # gone, and that file blocks every session's heavy work.
+    heavy_keepalive "$KEY"
+    trap 'heavy_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"' EXIT INT TERM
     # Ports held outside this lock are someone else's (often the user's dev server or Chrome): never take them over.
     if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and is not ours; ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi

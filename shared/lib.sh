@@ -12,14 +12,16 @@ SHARED="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARED_NODE="${SHARED_NODE:-$(command -v node)}"
 SHARED_NODE_OK="${SHARED_NODE_OK:-}"
 
+shared_node_check() {
+  [ -z "$SHARED_NODE_OK" ] || return 0
+  [ -n "$SHARED_NODE" ] || { echo "FATAL: no node on PATH (the suite skills need Node >= 22.18)" >&2; exit 3; }
+  "$SHARED_NODE" "$SHARED/node-version.mjs" || exit 3
+  SHARED_NODE_OK=1
+}
 shared_node() {
   local module="$1"
   shift
-  if [ -z "$SHARED_NODE_OK" ]; then
-    [ -n "$SHARED_NODE" ] || { echo "FATAL: no node on PATH (the suite skills need Node >= 22.18)" >&2; exit 3; }
-    "$SHARED_NODE" "$SHARED/node-version.mjs" || exit 3
-    SHARED_NODE_OK=1
-  fi
+  shared_node_check
   "$SHARED_NODE" "$SHARED/$module.ts" "$@"
 }
 

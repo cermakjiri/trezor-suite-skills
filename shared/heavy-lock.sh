@@ -27,10 +27,13 @@ heavy_acquire() { _lease_acquire machine "$1" "$2"; }
 heavy_release() { shared_node lock release "$1" --lock machine; }
 heavy_holds() { shared_node lock holds "$1" --lock machine; }
 heavy_owner() { shared_node lock owner --lock machine; }
+# Node itself goes to the background (not a subshell running it), so $! is the refresher and stopping it stops it.
 heavy_keepalive() {
   heavy_keepalive_stop
-  shared_node lock keepalive "$1" --lock machine --parent "$$" &
+  shared_node_check
+  "$SHARED_NODE" "$SHARED/lock.ts" keepalive "$1" --lock machine --parent "$$" &
   HEAVY_KEEPALIVE_PID=$!
+  disown "$HEAVY_KEEPALIVE_PID" 2>/dev/null || true
 }
 heavy_keepalive_stop() {
   [ -z "${HEAVY_KEEPALIVE_PID:-}" ] || kill "$HEAVY_KEEPALIVE_PID" 2>/dev/null
@@ -43,8 +46,10 @@ emulator_holds() { shared_node lock holds "$1" --lock emulator; }
 emulator_owner() { shared_node lock owner --lock emulator; }
 emulator_keepalive() {
   emulator_keepalive_stop
-  shared_node lock keepalive "$1" --lock emulator --parent "$$" &
+  shared_node_check
+  "$SHARED_NODE" "$SHARED/lock.ts" keepalive "$1" --lock emulator --parent "$$" &
   EMULATOR_KEEPALIVE_PID=$!
+  disown "$EMULATOR_KEEPALIVE_PID" 2>/dev/null || true
 }
 emulator_keepalive_stop() {
   [ -z "${EMULATOR_KEEPALIVE_PID:-}" ] || kill "$EMULATOR_KEEPALIVE_PID" 2>/dev/null

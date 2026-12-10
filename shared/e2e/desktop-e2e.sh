@@ -101,6 +101,8 @@ case "$CMD" in
   build)
     need_out
     heavy_acquire "$KEY" "desktop check in $WT"
+    # Keep the hold fresh while the build runs (a slow build must not look abandoned).
+    heavy_keepalive "$KEY"
     # .nvmrc pins Node 24; the shell default may be newer.
     shared_build_node "$WT"
     echo "node $(node -v), app $APP_PKG"
@@ -113,11 +115,13 @@ case "$CMD" in
       if ! (cd "$WT" && SENTRY_AUTH_TOKEN='' yarn workspace "$APP_PKG" "$target" > "$OUT/$target.log" 2>&1); then
         echo "FATAL: $target failed, see $OUT/$target.log" >&2
         tail -20 "$OUT/$target.log" >&2
+        heavy_keepalive_stop
         heavy_release "$KEY"
         exit 1
       fi
       echo "$target ok in $(( $(date +%s) - start ))s"
     done
+    heavy_keepalive_stop
     ls "$APP/build/index.html" "$APP/dist" >/dev/null || { heavy_release "$KEY"; exit 1; }
     echo "[lock] still held: run the check now, it is freed when Electron quits (or: desktop-e2e.sh release $OUT)"
     ;;
@@ -143,10 +147,11 @@ case "$CMD" in
     [ -x "$ELECTRON" ] || { echo "FATAL: no Electron binary at $ELECTRON" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] && [ -d "$APP/dist" ] || { echo "FATAL: build first" >&2; exit 2; }
     heavy_acquire "$KEY" "desktop check in $WT"
-    # Keep the lock fresh, however long the check takes; free it when Electron quits.
-    ( while sleep 60; do touch "$HEAVY_LOCK" 2>/dev/null || exit 0; done ) &
-    TOUCHER=$!
-    trap 'kill "$TOUCHER" 2>/dev/null; restore_hidden >/dev/null; heavy_release "$KEY"' EXIT INT TERM
+    # Keep the lock fresh, however long the check takes; free it when Electron quits. The refresher touches only a
+    # lock directory this run holds: a `touch` would create a FILE at the path once the directory is gone, and that
+    # file blocks every session's heavy work.
+    heavy_keepalive "$KEY"
+    trap 'heavy_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"' EXIT INT TERM
     if port_busy; then
       # Someone else's Chrome or Electron (often the user's dev app) holds the port outside this lock.
       echo "FATAL: :$PORT already answers and is not ours; ask the user to free it" >&2
