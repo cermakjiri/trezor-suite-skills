@@ -183,7 +183,7 @@ subject like `perf(<scope>): lazy load <library> to decrease initial bundle size
 
 ### 3. Measure with suite-bundle-ab
 
-Read `~/.claude/skills/suite-bundle-ab/SKILL.md` and `references/pitfalls.md`, then run through the lock
+Read `~/.claude/skills/suite-bundle-ab/SKILL.md` and `~/.claude/skills/suite-bundle-ab/references/pitfalls.md`, then run through the lock
 wrapper, from the worktree, with `run_in_background: true` and `allowed_domains: ["registry.npmjs.org", "registry.yarnpkg.com"]`:
 
 ```bash
