@@ -144,7 +144,8 @@ fi
 CODE=""
 [ -z "$CLONES" ] && CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://localhost:8000/ 2>/dev/null)"
 if [ "$CODE" = "200" ]; then
-  if curl -s --max-time 3 http://localhost:8000/ | grep -q '@vite/client'; then
+  # grep -q stops at the first match; fed from a pipe, curl's SIGPIPE would fail the test under pipefail
+  if grep -q '@vite/client' < <(curl -s --max-time 3 http://localhost:8000/); then
     say "preflight: a Vite dev server is on :8000 — it serves from memory, harmless here"
   else
     say "ABORT a webpack dev server appears to be on :8000; it writes into the same build directory."
