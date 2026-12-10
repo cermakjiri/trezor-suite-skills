@@ -64,8 +64,12 @@ const waitFor = async (what: string, check: () => boolean, ms = 10000): Promise<
         await sleep(50);
     }
 };
+/** Workers started at once write the same script while others already run it: never truncate a file in use. */
 const write = (file: string, text: string): string => {
-    fs.writeFileSync(file, text);
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return file;
+    const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
 
     return file;
 };
