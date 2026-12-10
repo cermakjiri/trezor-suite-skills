@@ -278,7 +278,7 @@ const runYarn = (
     logFile: string | null,
 ): Promise<{ code: number; out: string }> => {
     const env: NodeJS.ProcessEnv = { ...(o.baseEnv ?? process.env) };
-    for (const [k, v] of Object.entries({ ...(o.env ?? {}), ...extraEnv })) {
+    for (const [k, v] of Object.entries({ ...o.env, ...extraEnv })) {
         if (v === null || v === undefined) delete env[k];
         else env[k] = v;
     }

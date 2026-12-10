@@ -323,7 +323,9 @@ export const acquire = async (
         }
         let lease: { release(): void } | null = null;
         if (spec) {
-            const label = String(info.label || info.kind || 'a process') + (info.run ? ` of ${String(info.run)}` : '');
+            const text = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+            const label =
+                (text(info.label) || text(info.kind) || 'a process') + (text(info.run) ? ` of ${text(info.run)}` : '');
             const key = `${name}:${os.hostname()}:${process.pid}:${rand()}`;
             await acquireLease({
                 spec,

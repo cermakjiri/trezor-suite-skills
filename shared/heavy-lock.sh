@@ -19,9 +19,6 @@
 #
 # Env: PERF_HEAVY_LOCK (default /private/tmp/claude/perf-heavy.lock), PERF_HEAVY_STALE_MIN (45), TENV_EMULATOR_LOCK
 # (default /private/tmp/claude/tenv-emulator.lock), PERF_HEAVY_KEY / TENV_EMULATOR_KEY (a parent's key to run inside).
-HEAVY_LOCK="${PERF_HEAVY_LOCK:-/private/tmp/claude/perf-heavy.lock}"
-EMULATOR_LOCK="${TENV_EMULATOR_LOCK:-/private/tmp/claude/tenv-emulator.lock}"
-
 _lease_acquire() { # lock key label
   shared_node lock acquire "$2" "$3" --lock "$1" --pid "$$" ${WT:+--wt "$WT"} || exit $?
 }

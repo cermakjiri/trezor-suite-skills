@@ -412,7 +412,7 @@ export const status = async (profile?: Profile): Promise<Status> => {
 
 // ------------------------------------------------------------------ controller client
 export interface Hello {
-    firmwares?: Record<string, string[] | unknown>;
+    firmwares?: Record<string, unknown>;
     [key: string]: unknown;
 }
 export interface Reply {
@@ -443,10 +443,10 @@ export const openSocket = async (timeoutMs = 90000, log: Log = say, retryMs = 15
 export interface Controller {
     hello: Promise<Hello>;
     /** the raw reply */
-    send(type: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<Reply>;
+    send: (type: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<Reply>;
     /** the reply's response; throws on a failed command (a debug-link ReadTimeout is not one) */
-    request(type: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
-    close(): void;
+    request: (type: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
+    close: () => void;
 }
 export const connect = async (timeoutMs = 90000, log: Log = say, retryMs = 1500): Promise<Controller> => {
     const ws = await openSocket(timeoutMs, log, retryMs);
@@ -489,10 +489,9 @@ export const connect = async (timeoutMs = 90000, log: Log = say, retryMs = 1500)
     };
     const request = async (type: string, params: Record<string, unknown> = {}, ms = 180000): Promise<unknown> => {
         const r = await send(type, params, ms);
-        const err = (r.error as { message?: string } | undefined)?.message ?? r.error;
-        if (r.success === false && !String(err).includes('ReadTimeout')) {
-            throw new TenvError(`${type}: ${String(err ?? JSON.stringify(r))}`);
-        }
+        const err = (r.error as { message?: unknown } | undefined)?.message ?? r.error;
+        const why = typeof err === 'string' ? err : JSON.stringify(err ?? r);
+        if (r.success === false && !why.includes('ReadTimeout')) throw new TenvError(`${type}: ${why}`);
 
         return r.response ?? r;
     };
