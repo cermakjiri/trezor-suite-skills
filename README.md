@@ -73,7 +73,8 @@ them (a wait out of this order is refused with exit 5 instead of risking a deadl
 - A child runs inside its parent's hold when `PERF_HEAVY_KEY` / `TENV_EMULATOR_KEY` / `CDP_PORT_KEY` name the holding
   key.
 - App launchers (`web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run`) wait for `cdp` before they take `machine`
-  (holding nothing), then take it last, so a launcher never holds the machine while another app has the port.
+  (holding nothing), then take it last without waiting: a launcher that already holds the machine stops on a busy
+  port instead of holding the machine idle.
 - The lease path and format are those of the pre-monorepo bash lock, and a bash hold also writes a ticket in the
   queue, so copies of the old scripts still running elsewhere and this code exclude each other.
 

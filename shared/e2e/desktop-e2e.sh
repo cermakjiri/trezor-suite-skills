@@ -10,9 +10,11 @@
 #                                       <app>/dist (~2 min, run_in_background: the wait can be long)
 #   desktop-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when an initial chunk has it
 #   desktop-e2e.sh run <OUT>            re-enters the lock this OUT holds, takes CDP port 9222 (waiting while
-#                                       another session's app or open.mjs exploration has it), launches Electron
-#                                       with a fresh profile, refreshes the lock while it runs and frees the lock
-#                                       and the port when Electron quits (run_in_background); PERF_E2E_KEEP_PROFILE=1 keeps <OUT>/userdata from the
+#                                       another session's app or open.mjs exploration has it, but only when this
+#                                       OUT holds no lock yet: after a build that kept it, a busy port stops the
+#                                       run and frees the lock), launches Electron with a fresh profile, refreshes
+#                                       the lock while it runs and frees the lock and the port when Electron quits
+#                                       (run_in_background); PERF_E2E_KEEP_PROFILE=1 keeps <OUT>/userdata from the
 #                                       previous run (upgrade / migration checks across two builds)
 #   desktop-e2e.sh wait <OUT>           returns once the app window is up and CDP lists the Suite page (file://…/build/
 #                                       index.html, or suite://app/index.html since PR #34924); prints the
@@ -153,8 +155,12 @@ case "$CMD" in
     need_out
     [ -x "$ELECTRON" ] || { echo "FATAL: no Electron binary at $ELECTRON" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] && [ -d "$APP/dist" ] || { echo "FATAL: build first" >&2; exit 2; }
-    # Another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
-    cdp_wait_free "$CDP_KEY"
+    # `wait` trusts this log: the previous run's must be gone before anything here can wait, or another app on
+    # :9222 would read as this one.
+    rm -f "$OUT/electron.log"
+    # Another session's app or exploration on :9222: waited for only while this run holds nothing. After a build that
+    # kept the heavy-work lock (or inside rc.sh run) a busy port stops the check below instead of holding the lock idle.
+    heavy_holds "$KEY" || cdp_wait_free "$CDP_KEY"
     heavy_acquire "$KEY" "desktop check in $WT"
     # Keep the lock fresh, however long the check takes; free it when Electron quits. The refresher touches only a
     # lock directory this run holds: a `touch` would create a FILE at the path once the directory is gone, and that
@@ -162,13 +168,15 @@ case "$CMD" in
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
     trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
-    cdp_acquire "$CDP_KEY" "desktop check in $WT"
+    cdp_acquire "$CDP_KEY" "desktop check in $WT" --no-wait || {
+      echo "FATAL: CDP port 9222 is held by $(cdp_owner); this check holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): run again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
+      exit 3
+    }
     if port_busy; then
       # Someone else's Chrome or Electron (often the user's dev app) holds the port outside these locks.
       echo "FATAL: :$PORT already answers and no session of these skills holds it (the user's dev app?); ask the user to free it" >&2
       exit 3
     fi
-    rm -f "$OUT/electron.log"
     FRESH=(--remove-user-data-on-start)
     if [ "${PERF_E2E_KEEP_PROFILE:-}" = 1 ]; then FRESH=(); echo "keeping the profile from the previous run"; fi
     echo "launching $APP (profile $OUT/userdata)"

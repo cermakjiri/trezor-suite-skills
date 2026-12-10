@@ -123,10 +123,12 @@ under a lock, so sessions starting at once get one container.
 
 - The `chrome-devtools-electron` and `playwright` MCPs, as configured, attach to `127.0.0.1:9222` only,
   and record-changes' flows connect there too. Whatever listens there is the app the agent drives.
-- The app launchers hold the `cdp` lease for their app's whole life, bound to their process: a second
-  launcher waits for it (taking nothing, before it takes the machine) instead of failing or leaving its
-  agent's MCP on another session's app. suite-perf-ab's `open.mjs --port=auto` opts out and takes the
-  next free port (then point the MCP there).
+- The app launchers hold the `cdp` lease for their app's whole life, bound to their process, so a
+  second launcher never leaves its agent's MCP on another session's app. One that holds nothing yet
+  waits for the port before it takes the machine; one that already holds the heavy-work lock (after a
+  `build` that kept it, inside `rc.sh run`) never waits with it: a busy port stops it and frees its locks,
+  and it is started again once `lock.ts status` shows `cdp` free. `open.mjs` holds no machine and waits;
+  `open.mjs --port=auto` opts out and takes the next free port (then point the MCP there).
 - 9222 answering while nobody holds the lease is outside these skills, usually the user's Chrome or dev
   app: the launchers stop and say so. Ask the user; never kill it.
 

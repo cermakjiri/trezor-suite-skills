@@ -12,10 +12,11 @@
 #   web-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when the entry chunk (main) has it. The rest
 #                                   of the web boot set (the `app` chunk group) is checked at runtime.
 #   web-e2e.sh serve <OUT>          re-enters the lock this OUT holds, takes CDP port 9222 (waiting while another
-#                                   session's app or open.mjs exploration has it), serves the build on :8000 and launches
-#                                   Chrome with a fresh profile on about:blank; refreshes the lock while Chrome runs,
-#                                   stops the server and frees the lock and the port when Chrome quits
-#                                   (run_in_background)
+#                                   session's app or open.mjs exploration has it, but only when this OUT holds no lock
+#                                   yet: after a build that kept it, a busy port stops the check and frees the lock),
+#                                   serves the build on :8000 and launches Chrome with a fresh profile on about:blank;
+#                                   refreshes the lock while Chrome runs, stops the server and frees the lock and the
+#                                   port when Chrome quits (run_in_background)
 #   web-e2e.sh wait <OUT>           returns once :8000 serves the app and CDP lists the Chrome page; prints the Chrome
 #                                   version for the Test results
 #   web-e2e.sh hide <OUT> <chunk>   failed-load check: hides build/js/<chunk> (an id like 9040 or the file name) and
@@ -169,15 +170,21 @@ case "$CMD" in
     need_out
     [ -x "$CHROME" ] || { echo "FATAL: no Chrome at $CHROME (set PERF_WEB_CHROME)" >&2; exit 2; }
     [ -f "$APP/build/index.html" ] || { echo "FATAL: build first" >&2; exit 2; }
-    # Another session's app or exploration on :9222: wait for it before taking the machine, not while holding it.
-    cdp_wait_free "$CDP_KEY"
+    # `wait` trusts chrome.pid: a dead one from the previous serve of this OUT must not stand for this one's Chrome.
+    pid_alive "$OUT/chrome.pid" || rm -f "$OUT/chrome.pid"
+    # Another session's app or exploration on :9222: waited for only while this run holds nothing. After a build that
+    # kept the heavy-work lock (or inside rc.sh run) a busy port stops the check below instead of holding the lock idle.
+    heavy_holds "$KEY" || cdp_wait_free "$CDP_KEY"
     heavy_acquire "$KEY" "web check in $WT"
     # Refreshes only a lock directory this run holds: a `touch` would create a FILE at the path once the directory is
     # gone, and that file blocks every session's heavy work.
     heavy_keepalive "$KEY"
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
     trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; stop_server; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
-    cdp_acquire "$CDP_KEY" "web check in $WT"
+    cdp_acquire "$CDP_KEY" "web check in $WT" --no-wait || {
+      echo "FATAL: CDP port 9222 is held by $(cdp_owner); this check holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): serve again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
+      exit 3
+    }
     # Ports held outside these locks are someone else's (often the user's dev server or Chrome): never take them over.
     if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and no session of these skills holds it (the user's Chrome?); ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi

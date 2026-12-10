@@ -16,8 +16,10 @@
 #   emulator_keepalive_stop         the same for the emulator lease (wipes, re-seeds, chain resets, container removal)
 #   cdp_wait_free <key>             waits, holding nothing, until CDP port 9222 is free (or <key>'s): before the
 #                                   machine lock, so a launcher does not hold the machine while another app has the port
-#   cdp_acquire <key> <label>       CDP port 9222 for an app's whole life, bound to this script's process (taken last,
-#                                   after the machine and the emulator); cdp_release / cdp_holds / cdp_owner
+#   cdp_acquire <key> <label> [--no-wait]
+#                                   CDP port 9222 for an app's whole life, bound to this script's process (taken last,
+#                                   after the machine and the emulator); RETURNS non-zero when it cannot (1 busy with
+#                                   --no-wait), so the caller says why; cdp_release / cdp_holds / cdp_owner
 #   lock_hold <queue> <label>       holds a queue lock (tree-…, tenv-up, …) until this script exits; returns once held
 #   tree_hold <checkout> <label>    lock_hold for one checkout: one revision switch or in-place build at a time
 #
@@ -76,7 +78,7 @@ emulator_keepalive_stop() {
 
 cdp_wait_free() { shared_node lock wait-free "$1" --lock cdp || exit $?; }
 cdp_acquire() {
-  shared_node lock acquire "$1" "$2" --lock cdp --mode process --pid "$$" ${WT:+--wt "$WT"} || exit $?
+  shared_node lock acquire "$1" "$2" --lock cdp --mode process --pid "$$" ${WT:+--wt "$WT"} "${@:3}"
 }
 cdp_release() { shared_node lock release "$1" --lock cdp; }
 cdp_holds() { shared_node lock holds "$1" --lock cdp; }

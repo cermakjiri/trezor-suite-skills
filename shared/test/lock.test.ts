@@ -490,7 +490,7 @@ describe('lock order and inheritance', () => {
 });
 
 describe('CDP port 9222', () => {
-    test('launchers take turns on the port: the second waits for the first app to quit instead of failing', async () => {
+    test('the port admits one app at a time, bash launchers and in-process explorations alike', async () => {
         const b = box();
         const launcher = write(
             path.join(b.dir, 'launcher.sh'),
@@ -512,6 +512,29 @@ echo "enter $ID" >> "$LOG"; sleep 0.4; echo "exit $ID" >> "$LOG"
         for (const r of results) assert.equal(r.code, 0, r.out);
         assertExclusive(b.log, ['a', 'b', 'explore']);
         assert.equal(lockCli(b, 'owner', '--lock', 'cdp').stdout.trim(), 'nobody', 'freed as each launcher exited');
+    });
+
+    test('a launcher that already holds the machine stops on a busy port at once and frees the machine', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'cdp:/wt/other', 'exploration', '--lock', 'cdp').status, 0);
+        const launcher = write(
+            path.join(b.dir, 'held-launcher.sh'),
+            `source ${JSON.stringify(path.join(SHARED, 'lib.sh'))}
+source ${JSON.stringify(path.join(SHARED, 'heavy-lock.sh'))}
+WT=/wt/x
+heavy_acquire web:x "build x" >/dev/null
+trap 'heavy_release web:x >/dev/null; cdp_release cdp:/wt/x >/dev/null' EXIT
+heavy_holds web:x || cdp_wait_free cdp:/wt/x
+cdp_acquire cdp:/wt/x "web check x" --no-wait || { echo "FATAL: port busy: $(cdp_owner)"; exit 3; }
+echo "launched"
+`,
+        );
+        const t0 = Date.now();
+        const r = await finished(run('bash', [launcher], b.env));
+        assert.equal(r.code, 3, r.out);
+        assert.match(r.out, /FATAL: port busy: cdp:\/wt\/other exploration/);
+        assert.ok(Date.now() - t0 < 8000, 'stopped at once, not after a wait');
+        assert.equal(lockCli(b, 'owner').stdout.trim(), 'nobody', 'the machine is free again');
     });
 
     test('wait-free returns once the port is free and takes nothing', async () => {

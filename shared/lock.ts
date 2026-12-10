@@ -32,10 +32,11 @@
  *              /private/tmp/claude/tenv-emulator.lock (TENV_EMULATOR_LOCK) with the `emulator` queue as waiting room.
  *   cdp        CDP port 9222, the one the MCPs (chrome-devtools-electron, playwright) and record-changes attach to:
  *              held for an app's whole life by the app it launches (web-e2e.sh serve, desktop-e2e.sh run, open.mjs),
- *              so a second launcher waits instead of failing or leaving its agent's MCP on another session's app. The
+ *              so a second launcher never leaves its agent's MCP on another session's app. The
  *              lease /private/tmp/claude/cdp-9222.lock (CDP_PORT_LOCK), bound to the launcher's process, with the
  *              `cdp` queue as waiting room. Taken last, after the device is up (the desktop app starts its own bridge
- *              when tenv's is not answering yet); wait-free lets a launcher wait for it before taking the machine.
+ *              when tenv's is not answering yet); wait-free lets a launcher that holds nothing wait for it before
+ *              taking the machine, and one that already holds the machine takes it with --no-wait or stops.
  *   others     (tenv-up, cdp-port, …) short mutexes that never wait for anything while held
  * A wait out of that order is refused (LockOrderError) instead of risking two sessions waiting for each other.
  * A child process runs inside its parent's lease when PERF_HEAVY_KEY / TENV_EMULATOR_KEY / CDP_PORT_KEY names the
