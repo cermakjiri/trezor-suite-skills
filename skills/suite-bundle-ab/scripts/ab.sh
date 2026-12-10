@@ -77,6 +77,11 @@ LOG="$OUT/run.log"
 : > "$LOG"
 say() { echo "[$(date +%T)] $*" | tee -a "$LOG"; }
 
+# Checkout mode switches this checkout between the sides: one such run (or record-changes pair/build) per checkout.
+# Taken before anything below reads the checkout, so the revisions, the clean-tree check and the ref to return to are
+# the ones left by whoever held it before.
+[ -n "$CLONES" ] || tree_hold "$REPO" "bundle A/B in $REPO"
+
 # --- what we return to ------------------------------------------------------------------------
 START_REF="$(git symbolic-ref --quiet --short HEAD || git rev-parse HEAD)"
 START_SHA="$(git rev-parse HEAD)"
@@ -415,8 +420,6 @@ fi
 
 trap restore EXIT
 trap 'exit 130' INT TERM
-# Checkout mode switches this checkout between the sides: one such run (or record-changes pair/build) per checkout.
-[ -n "$CLONES" ] || tree_hold "$REPO" "bundle A/B in $REPO"
 
 if [ -n "$CLONES" ]; then
   # Nothing in the working tree changes: each side is prepared and built in its own clone.
