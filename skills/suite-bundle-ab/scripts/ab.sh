@@ -32,6 +32,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shared/ is found from this file's real path: the skill is reached through ~/.claude/skills and ~/.copilot/skills links.
 # shellcheck source=../../../shared/lib.sh
 source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"
+# shellcheck source=../../../shared/heavy-lock.sh
+source "$SHARED/heavy-lock.sh"
 CALLER_PWD="$PWD"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "not in a git repo"; exit 2; }
 cd "$REPO" || exit 2
@@ -311,6 +313,16 @@ regen_message_system() { # label
   fi
 }
 
+# The machine-wide lock around each checkout-mode build: a production webpack build beside a timed session or another
+# skill's build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold a build just goes on.
+MACHINE_KEY="ab:$REPO:$$"
+machine_take() { heavy_hold "$MACHINE_KEY" "bundle A/B $1 in $REPO"; }
+machine_free() {
+  heavy_keepalive_stop
+  heavy_release "$MACHINE_KEY" >/dev/null
+  [ "${PERF_HEAVY_KEY:-}" != "$MACHINE_KEY" ] || unset PERF_HEAVY_KEY
+}
+
 build() { # label platform sha mode variant [release] [clone dir]
   local label="$1" p="$2" sha="$3" mode="$4" variant="$5" release="${6:-}" clone="${7:-}" dirty="" nocompiler="" stale="" codesign="" keep="" rc
   [ "$mode" = worktree ] && dirty=1
@@ -323,17 +335,22 @@ build() { # label platform sha mode variant [release] [clone dir]
     ALLOW_STALE_DEPS="$stale" NO_REACT_COMPILER="$nocompiler" CODESIGN="$codesign" KEEP_BUILD="$keep" \
       node "$SCRIPT_DIR/clones.mjs" build --clone "$clone" --sha "$sha" --platform "$p" --label "$label" --out "$OUT" \
       < /dev/null > "$OUT/$label-$p.log" 2>&1
-  elif [ "$p" = desktop-main ]; then
-    ALLOW_DIRTY="$dirty" CODESIGN="$codesign" NODE_OPTIONS=--max-old-space-size=8192 \
-      node "$SCRIPT_DIR/build-main.js" "$REPO" "$label" "$OUT" "$sha" \
-      < /dev/null > "$OUT/$label-$p.log" 2>&1
+    rc=$?
   else
-    ALLOW_DIRTY="$dirty" NO_REACT_COMPILER="$nocompiler" ALLOW_STALE_DEPS="$stale" CODESIGN="$codesign" KEEP_BUILD="$keep" \
-      NODE_OPTIONS=--max-old-space-size=8192 \
-      node "$SCRIPT_DIR/build-one.js" "$REPO" "$p" "$label" "$OUT" "$sha" "$OUT/babel-cache" \
-      < /dev/null > "$OUT/$label-$p.log" 2>&1
+    machine_take "$label/$p"
+    if [ "$p" = desktop-main ]; then
+      ALLOW_DIRTY="$dirty" CODESIGN="$codesign" NODE_OPTIONS=--max-old-space-size=8192 \
+        node "$SCRIPT_DIR/build-main.js" "$REPO" "$label" "$OUT" "$sha" \
+        < /dev/null > "$OUT/$label-$p.log" 2>&1
+    else
+      ALLOW_DIRTY="$dirty" NO_REACT_COMPILER="$nocompiler" ALLOW_STALE_DEPS="$stale" CODESIGN="$codesign" KEEP_BUILD="$keep" \
+        NODE_OPTIONS=--max-old-space-size=8192 \
+        node "$SCRIPT_DIR/build-one.js" "$REPO" "$p" "$label" "$OUT" "$sha" "$OUT/babel-cache" \
+        < /dev/null > "$OUT/$label-$p.log" 2>&1
+    fi
+    rc=$?
+    machine_free
   fi
-  rc=$?
   if [ $rc -ne 0 ] || ! grep -q '^OK ' "$OUT/$label-$p.log"; then
     say "[FAIL] $label/$p (exit $rc) — see $OUT/$label-$p.log"
     grep -E 'FATAL|ERROR in|Module not found|Error:' "$OUT/$label-$p.log" | head -15 | tee -a "$LOG"
@@ -395,6 +412,8 @@ fi
 
 trap restore EXIT
 trap 'exit 130' INT TERM
+# Checkout mode switches this checkout between the sides: one such run (or record-changes pair/build) per checkout.
+[ -n "$CLONES" ] || tree_hold "$REPO" "bundle A/B in $REPO"
 
 if [ -n "$CLONES" ]; then
   # Nothing in the working tree changes: each side is prepared and built in its own clone.

@@ -192,7 +192,12 @@ file recording the pid) and puts it back afterwards — also when the build fail
 a run killed with SIGKILL is healed by the next build, or by `node clones.mjs restore --clone <dir>`.
 It shares the rig's locks: `clone-<name>` around anything that touches a clone (the rig builds into
 the same ones), `machine` around the webpack build, so a build never runs next to any run's timed
-session. It refuses a rig clone whose build a live suite-perf-ab session is serving. The run still
+session. It refuses a rig clone whose build a live suite-perf-ab session is serving. Without
+`--clones`, `ab.sh` takes the same `machine` lock around each build itself and holds the checkout for
+the whole run, so another A/B or a record-changes `pair` on that checkout waits instead of switching it.
+The locks are the suite-skills repo's `shared/lock.ts`, shared by every suite skill: builds here wait
+for another skill's app check, recording or timed session, and the other way round; `[lock] waiting … held
+by:` lines say for whom. Inside perf-code-splitting's `ab-locked.sh` the builds run in its hold. The run still
 records `git status` before and after and fails loudly if the working tree changed. `--worktree`
 cannot combine with `--clones` (it measures the working tree itself).
 

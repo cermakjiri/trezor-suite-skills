@@ -354,17 +354,17 @@ const who = {
     run: `bundle-ab ${path.basename(path.resolve(a.out))}`,
     label: `load ${a.side} ${a.case} ${a.route}`,
 };
-// the rig's order: the emulator first, then the machine
-const emulatorLock = a.device
-    ? await locks.acquire('emulator', who, {
-          onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
-      })
-    : null;
+// the order every skill takes them in: the machine first, then the emulator
 const lock = locks.slotOff()
     ? null
     : await locks.acquire('machine', who, {
           onWait: ({ ahead, holder }) => log(`queued: ${ahead} ahead, held by ${locks.holderText(holder)}`),
       });
+const emulatorLock = a.device
+    ? await locks.acquire('emulator', who, {
+          onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
+      })
+    : null;
 try {
     await srv.listen(a.port);
     if (a.device) {

@@ -56,16 +56,7 @@ export const prepDesktop = async a => {
     let emulator = null;
     let app = null;
     try {
-        if (a.device) {
-            emulatorLock = await locks.acquire(
-                'emulator',
-                { kind: 'bundle-ab prep', label: `bundle-ab prep ${NAME}` },
-                {
-                    onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
-                },
-            );
-        }
-        // an Electron app beside another run's timed session would be in its numbers (the rig's order: emulator, machine)
+        // an Electron app beside another run's timed session would be in its numbers (every skill's order: the machine, then the emulator)
         machineLock = locks.slotOff()
             ? null
             : await locks.acquire(
@@ -75,6 +66,15 @@ export const prepDesktop = async a => {
                       onWait: ({ holder }) => log(`waiting for the machine: ${locks.holderText(holder)}`),
                   },
               );
+        if (a.device) {
+            emulatorLock = await locks.acquire(
+                'emulator',
+                { kind: 'bundle-ab prep', label: `bundle-ab prep ${NAME}` },
+                {
+                    onWait: ({ holder }) => log(`waiting for the emulator: ${locks.holderText(holder)}`),
+                },
+            );
+        }
         if (a.device) {
             if (!a.keepEmulator) {
                 const tenv = await import(path.join(RIG, 'tenv.mjs'));
