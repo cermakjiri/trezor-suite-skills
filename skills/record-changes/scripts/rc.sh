@@ -253,8 +253,9 @@ build_at() {
   # it, and save_build keeps it. Read after the switch, and again for every build (pair's second one may be HEAD's).
   need_target "$TARGET"
   echo "== build $TARGET $LABEL @ $(git -C "$WT" rev-parse --short HEAD)"
-  # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so.
-  bash "$DRIVER" build "$BUILD_OUT" 2>&1 | grep -E '^\[lock\] waiting|^node |^build ok|FATAL|rror' | tail -8
+  # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so, a
+  # line every 2 min: passed on as they come (the driver's own output is short; a failure ends with its last 20 lines).
+  bash "$DRIVER" build "$BUILD_OUT" 2>&1 | grep --line-buffered -E '^\[lock\] waiting|^node |^build ok|FATAL|rror'
   rc=${PIPESTATUS[0]}
   if [ "$rc" -eq 0 ]; then save_build || rc=1; fi
   # The driver keeps the lock after a build for a check that follows at once. Here the build is kept instead, and
