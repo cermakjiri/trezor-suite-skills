@@ -10,7 +10,8 @@
 #   rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]
 #                                        builds both revisions (after defaults to HEAD) and keeps them under the
 #                                        labels <pair>-before and <pair>-after (run_in_background, minutes).
-#                                        Needs a clean tracked tree; puts the checkout back when done.
+#                                        Needs a clean tracked tree; puts the checkout back when done. Stops while
+#                                        this WORK's app of that target is up (rc.sh quit first).
 #   rc.sh build <WORK> <web|desktop> <label> [rev]
 #                                        builds one revision and keeps it (a rebuilt "after" once a fix landed)
 #   rc.sh use <WORK> <web|desktop> <label>
@@ -111,6 +112,20 @@ need_target() {
   [ -f "$DRIVER" ] || die "missing $DRIVER (shared/e2e of the suite-skills repo; RC_E2E_SCRIPTS overrides the folder)"
   OUT="$WORK/$TARGET"
   STORE="$WORK/builds/$TARGET"
+  # The drivers name their machine hold after their OUT. This WORK's app runs under OUT and its builds under a folder
+  # of their own, so a build never re-enters or frees the app's hold, and quitting the app never frees a build's.
+  BUILD_OUT="$WORK/logs/build-$TARGET"
+  case "$TARGET" in
+    web) APP_KEY="web:$OUT"; BUILD_KEY="web:$BUILD_OUT" ;;
+    *) APP_KEY="e2e:$OUT"; BUILD_KEY="e2e:$BUILD_OUT" ;;
+  esac
+}
+
+# A build empties the app folder this WORK's app of the same target serves.
+need_app_down() {
+  if heavy_holds "$APP_KEY"; then
+    die "this WORK's $TARGET app is up (or a run is starting it), and a build would empty the folder it serves: rc.sh quit $WORK first" 1
+  fi
 }
 
 need_label() {
@@ -235,12 +250,13 @@ build_at() {
   fi
   echo "== build $TARGET $LABEL @ $(git -C "$WT" rev-parse --short HEAD)"
   # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so.
-  bash "$DRIVER" build "$OUT" 2>&1 | grep -E '^\[lock\] waiting|^node |^build ok|FATAL|rror' | tail -8
+  bash "$DRIVER" build "$BUILD_OUT" 2>&1 | grep -E '^\[lock\] waiting|^node |^build ok|FATAL|rror' | tail -8
   rc=${PIPESTATUS[0]}
   if [ "$rc" -eq 0 ]; then save_build || rc=1; fi
   # The driver keeps the lock after a build for a check that follows at once. Here the build is kept instead, and
-  # a held lock would block the other target of this WORK and every other session until it goes stale.
-  bash "$DRIVER" release "$OUT" >/dev/null 2>&1
+  # a held lock would block the other target of this WORK and every other session until it goes stale. Only the
+  # machine: the driver's `release` would also free this worktree's emulator and port holds.
+  heavy_release "$BUILD_KEY" >/dev/null
   restore_checkout
 
   return "$rc"
@@ -318,6 +334,7 @@ case "$CMD" in
     need_work "${1:-}"; need_target "${2:-}"
     PAIR="${3:-}"; BEFORE="${4:-}"; AFTER="${5:-}"
     [ -n "$BEFORE" ] || die "usage: rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]"
+    need_app_down
     behind_check "${AFTER:-HEAD}" "${RC_TARGET_BRANCH:-origin/develop}"
     # Both builds switch this checkout: one switch at a time per checkout (a web and a desktop pair at once wait).
     tree_hold "$WT" "rc.sh pair $TARGET in $WORK"
@@ -328,6 +345,7 @@ case "$CMD" in
 
   build)
     need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    need_app_down
     tree_hold "$WT" "rc.sh build $TARGET $LABEL in $WORK"
     build_at "${4:-}" || exit 1
     ;;
@@ -425,7 +443,7 @@ case "$CMD" in
     cdp_wait_free "$CDP_PORT_KEY"
     NEED_EMULATOR=0
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
-    case "$TARGET" in web) hold_machine_and_emulator "web:$OUT" "$NEED_EMULATOR" ;; *) hold_machine_and_emulator "e2e:$OUT" "$NEED_EMULATOR" ;; esac
+    hold_machine_and_emulator "$APP_KEY" "$NEED_EMULATOR"
     step "build"
     use_build || exit 1
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then

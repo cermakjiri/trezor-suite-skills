@@ -59,7 +59,9 @@ checks them).
 - **Long steps in the background** (`pair`, `build`: about a minute per web build, two or three per
   desktop build) and wait for the completion notice. A build waits its turn for the machine-wide
   heavy-work lock that other sessions' builds and checks take; it prints `[lock] waiting` while it
-  does.
+  does. A `pair` or `build` stops at once while this WORK's app of the same target is up (it would
+  empty the folder the app serves): `rc.sh quit` first. With this WORK's app of the other target up,
+  it waits for that app's `quit`.
 - **Do not edit repo files while a build or a run is going**, and expect `pair` to switch the
   checkout: it needs a clean tracked tree and puts the branch back when it ends. One `pair` or `build`
   switches a checkout at a time: a second one (the other target, started in parallel) waits for it.
