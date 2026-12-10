@@ -8,6 +8,10 @@
  *               holder or waiter, named by the time it was requested: the oldest live ticket holds the lock, the rest
  *               wait in that order (FIFO). A ticket is live while its pid runs and its heartbeat (refreshed every
  *               20 s) is younger than 3 min, so a killed process never wedges the queue. For holds inside a process.
+ *               A ticket is named before it is written, so a process that asked first can show up just after another
+ *               has seen the line empty: the turn is decided under a short mkdir gate (<lock dir>/.gate), and
+ *               tickets marked acquiredAt (inside) come first in line whatever their time (older copies decide
+ *               without the gate but mark their ticket as soon as they get in).
  *   lease       a directory taken with mkdir (atomic) whose `owner` file names the holder: line 1 the key, line 2
  *               "<label> since HH:MM:SS", line 3 `pid= start= host= mode= wt= since=` (older copies of the bash lock
  *               read lines 1-2 only). The same key takes it again without waiting, so one hold can span several
@@ -182,7 +186,7 @@ export interface Held {
 export const lockDir = (name: string): string => path.join(perfAbHome(), 'locks', name);
 const ticketTime = (id: string): number => Number(id.split('-')[0]);
 
-/** Live tickets of a lock, oldest first (the first one holds it); dead and frozen tickets are removed. */
+/** Live tickets of a lock, those inside (acquiredAt) first, then oldest first; dead and frozen tickets are removed. */
 export const queue = (name: string): Ticket[] => {
     const dir = lockDir(name);
     if (!exists(dir)) return [];
@@ -214,7 +218,12 @@ export const queue = (name: string): Ticket[] => {
         live.push({ ...t, id: f.slice(0, -5) });
     }
 
-    return live.sort((a, b) => ticketTime(a.id) - ticketTime(b.id) || a.id.localeCompare(b.id));
+    return live.sort(
+        (a, b) =>
+            Number(!a.acquiredAt) - Number(!b.acquiredAt) ||
+            ticketTime(a.id) - ticketTime(b.id) ||
+            a.id.localeCompare(b.id),
+    );
 };
 
 /** "main-2-A of pr32496-dash (pid 4242) since 16:02" */
@@ -226,7 +235,10 @@ export const holderText = (t: Partial<Ticket> | null | undefined): string =>
 /** A ticket file this process keeps fresh until drop(): a waiter's place in line, or a holder's. */
 interface OwnTicket {
     id: string;
+    /** Rewrite the ticket (a fresh heartbeat; brings it back after it was removed as stale). */
     write(): void;
+    /** Rewrite it marked as inside (acquiredAt), which every waiter respects. */
+    markAcquired(): void;
     drop(): void;
 }
 const ownTicket = (name: string, info: Record<string, unknown>, requestedAt: number): OwnTicket => {
@@ -268,12 +280,47 @@ const ownTicket = (name: string, info: Record<string, unknown>, requestedAt: num
 
     return {
         id,
-        write: () => {
+        write,
+        markAcquired: () => {
             ticket.acquiredAt ??= new Date().toISOString();
             write();
         },
         drop,
     };
+};
+
+const GATE_STALE_MS = 10000;
+/**
+ * Run a short synchronous step (read the line, mark the ticket) while no other copy of this code does the same for
+ * this lock: the gate is a directory taken with mkdir, held for a few milliseconds; one left by a killed process is
+ * removed after 10 s.
+ */
+const gated = async <T>(name: string, fn: () => T): Promise<T> => {
+    const gate = path.join(lockDir(name), '.gate');
+    for (;;) {
+        try {
+            fs.mkdirSync(gate);
+            break;
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+                fs.mkdirSync(lockDir(name), { recursive: true });
+                continue;
+            }
+            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+            try {
+                if (Date.now() - fs.statSync(gate).mtimeMs > GATE_STALE_MS)
+                    fs.rmSync(gate, { recursive: true, force: true });
+            } catch {
+                // released meanwhile
+            }
+            await sleep(2 + Math.random() * 8);
+        }
+    }
+    try {
+        return fn();
+    } finally {
+        fs.rmSync(gate, { recursive: true, force: true });
+    }
 };
 
 /**
@@ -308,17 +355,22 @@ export const acquire = async (
     const ticket = ownTicket(name, info, t0);
     try {
         for (;;) {
-            // a bash hold's ticket keeps older copies out; this process checks the lease itself below
-            const q = queue(name).filter(t => !isHolderTicket(t));
-            const pos = q.findIndex(t => t.id === ticket.id);
+            const turn = await gated(name, () => {
+                // a bash hold's ticket keeps older copies out; this process checks the lease itself below
+                const q = queue(name).filter(t => !isHolderTicket(t));
+                const pos = q.findIndex(t => t.id === ticket.id);
+                if (pos === 0) ticket.markAcquired();
+
+                return { pos, holder: q[0] ?? null };
+            });
             // removed as stale (a long freeze): queue again with the same request time
-            if (pos < 0) {
+            if (turn.pos < 0) {
                 ticket.write();
                 continue;
             }
-            if (pos === 0) break;
-            if (blocker) throw new LockOrderError(`${orderText(name, blocker)} (held by ${holderText(q[0])})`);
-            onWait?.({ ahead: pos, holder: q[0] ?? null, waitedMs: Date.now() - t0 });
+            if (turn.pos === 0) break;
+            if (blocker) throw new LockOrderError(`${orderText(name, blocker)} (held by ${holderText(turn.holder)})`);
+            onWait?.({ ahead: turn.pos, holder: turn.holder, waitedMs: Date.now() - t0 });
             await sleep(pollMs);
         }
         let lease: { release(): void } | null = null;
@@ -348,7 +400,6 @@ export const acquire = async (
             process.once('exit', drop);
             lease = { release: drop };
         }
-        ticket.write();
         noteHeld(name, 1);
         let released = false;
 

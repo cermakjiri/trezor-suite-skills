@@ -146,21 +146,25 @@ h.release();
 `,
     );
 
-/** The critical-section log must alternate enter X / exit X: any overlap shows as two enters in a row. */
-const assertExclusive = (log: string, ids: string[]): void => {
+/**
+ * The critical-section log must alternate enter X / exit X: any overlap shows as two enters in a row. `tolerated(a, b)`
+ * names overlaps this code cannot prevent (two copies of the old queue-only lock started in the same instant).
+ */
+const assertExclusive = (log: string, ids: string[], tolerated = (_a: string, _b: string): boolean => false): void => {
     const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
-    let inside: string | null = null;
+    const inside = new Set<string>();
     for (const line of lines) {
-        const [what, id] = line.split(' ');
+        const [what, id = ''] = line.split(' ');
         if (what === 'enter') {
-            assert.equal(inside, null, `${id} entered while ${inside} was inside:\n${lines.join('\n')}`);
-            inside = id ?? null;
+            for (const other of inside) {
+                assert.ok(tolerated(other, id), `${id} entered while ${other} was inside:\n${lines.join('\n')}`);
+            }
+            inside.add(id);
         } else {
-            assert.equal(id, inside, `${id} left without being inside:\n${lines.join('\n')}`);
-            inside = null;
+            assert.ok(inside.delete(id), `${id} left without being inside:\n${lines.join('\n')}`);
         }
     }
-    assert.equal(inside, null, 'a worker never left');
+    assert.equal(inside.size, 0, 'a worker never left');
     assert.deepEqual(
         lines
             .filter(l => l.startsWith('enter'))
@@ -183,7 +187,12 @@ const startWorker = (b: Box, kind: Kind, id: string, holdMs: number): ChildProce
             return run('bash', [legacyBashWorker(b), b.log, id, String(holdMs / 1000)], b.env);
     }
 };
-const stress = async (b: Box, kinds: Kind[], perKind: number): Promise<void> => {
+const stress = async (
+    b: Box,
+    kinds: Kind[],
+    perKind: number,
+    tolerated?: (a: string, b: string) => boolean,
+): Promise<void> => {
     const ids: string[] = [];
     const children: Promise<{ code: number | null; out: string }>[] = [];
     for (let i = 0; i < perKind; i++) {
@@ -195,7 +204,7 @@ const stress = async (b: Box, kinds: Kind[], perKind: number): Promise<void> => 
     }
     const results = await Promise.all(children);
     for (const r of results) assert.equal(r.code, 0, r.out);
-    assertExclusive(b.log, ids);
+    assertExclusive(b.log, ids, tolerated);
 };
 
 // ------------------------------------------------------------------ tests
@@ -538,7 +547,22 @@ describe('several sessions at once', () => {
     });
 
     test('new in-process, bash adapter and legacy perf-ab queue holders exclude each other', async () => {
-        await stress(box(), ['ts', 'bash', 'legacy-queue'], 4);
+        // two old copies started in the same instant can both get in (their own race, unchanged): only that is let pass
+        const legacy = (id: string): boolean => id.startsWith('legacy-queue-');
+        await stress(box(), ['ts', 'bash', 'legacy-queue'], 4, (x, y) => legacy(x) && legacy(y));
+    });
+
+    test('queue-only locks started at once never admit two holders (cold start)', async () => {
+        // a ticket is named before it is visible: without the gate, one asking first could get in beside a later one
+        for (let round = 0; round < 6; round++) {
+            const b = box();
+            const ids = Array.from({ length: 8 }, (_, i) => `cold-${i}`);
+            const results = await Promise.all(
+                ids.map(id => finished(run(process.execPath, [tsWorker(b), b.log, id, '30', 'tree-cold'], b.env))),
+            );
+            for (const r of results) assert.equal(r.code, 0, r.out);
+            assertExclusive(b.log, ids);
+        }
     });
 
     test('the emulator lease excludes in-process holders and bash holders alike', async () => {
