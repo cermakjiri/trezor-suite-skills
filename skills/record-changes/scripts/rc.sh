@@ -418,10 +418,15 @@ case "$CMD" in
     SECONDS_MAX="${RC_SECONDS:-300}"
     [[ "$SECONDS_MAX" =~ ^[0-9]+$ ]] && [ "$SECONDS_MAX" -ge 5 ] && [ "$SECONDS_MAX" -le 600 ] || die "RC_SECONDS is 5–600 (the recorder's limit); split a longer flow"
     FLOWS=()
+    CLIPS=" "
     for f in "$@"; do
       [ -f "$f" ] || die "no such flow: $f"
-      clip="$PAIR-$(flow_name "$f")${VARIANT:+-$VARIANT}"
+      # `die` inside $(…) only leaves the subshell: stop here too
+      name="$(flow_name "$f")" || exit 2
+      clip="$PAIR-$name${VARIANT:+-$VARIANT}"
       [ ${#clip} -le 48 ] || die "the clip name $clip is over 48 characters (the recorder's limit): shorten the pair or the flow name"
+      case "$CLIPS" in *" $clip "*) die "two flows record as $clip (the second would replace the first's clip and dump): name them apart" ;; esac
+      CLIPS="$CLIPS$clip "
       FLOWS+=("$(abs "$f")")
     done
     if [ "$SETUP" != - ]; then
@@ -518,7 +523,7 @@ case "$CMD" in
       exit 0
     fi
     for flow in "${FLOWS[@]}"; do
-      name="$(flow_name "$flow")"
+      name="$(flow_name "$flow")" || exit 2
       stem="$PAIR-$name"
       clip="$stem${VARIANT:+-$VARIANT}"
       step "record $clip"
@@ -545,7 +550,7 @@ case "$CMD" in
     need_work "${1:-}"; need_target "${2:-}"
     [ -f "${3:-}" ] || die "usage: rc.sh trial <WORK> <web|desktop> <flow-<flow>.mjs>"
     FLOW_FILE="$(abs "$3")"
-    name="$(flow_name "$FLOW_FILE")"
+    name="$(flow_name "$FLOW_FILE")" || exit 2
     # Only this WORK's app of this target: whatever else is on :9222 is another session's (or this WORK's other
     # target). Its driver holds the port under rc:<WORK> and the machine under this target's app key.
     if ! cdp_holds "rc:$WORK" || ! heavy_holds "$APP_KEY"; then
