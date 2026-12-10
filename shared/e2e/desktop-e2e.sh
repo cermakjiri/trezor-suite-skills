@@ -169,6 +169,9 @@ case "$CMD" in
     if emulator_holds "$EMU_KEY"; then emulator_keepalive "$EMU_KEY"; fi
     trap 'heavy_keepalive_stop; emulator_keepalive_stop; restore_hidden >/dev/null; heavy_release "$KEY"; emulator_release "$EMU_KEY" >/dev/null; cdp_release "$CDP_KEY" >/dev/null' EXIT INT TERM
     cdp_acquire "$CDP_KEY" "desktop check in $WT" --no-wait || {
+      rc=$?
+      # 1 is a busy port; any other code (4: a non-directory at the lock path) the lock has already explained
+      [ "$rc" = 1 ] || exit "$rc"
       echo "FATAL: CDP port 9222 is held by $(cdp_owner); this check holds the heavy-work lock, so it stops instead of waiting with it (the lock is freed now): run again once \`node <suite-skills>/shared/lock.ts status\` shows cdp free" >&2
       exit 3
     }

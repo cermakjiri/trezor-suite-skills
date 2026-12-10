@@ -458,6 +458,34 @@ describe('lock order and inheritance', () => {
         assert.match(r.out, /waiting \d+s for the heavy-work lock/);
     });
 
+    test("a killed launcher's port hold in the same worktree does not refuse a machine wait", async () => {
+        const b = box();
+        const wt = '/some/worktree';
+        const deadPid = spawnSync('true').pid;
+        assert.equal(
+            lockCli(
+                b,
+                'acquire',
+                `cdp:${wt}`,
+                'web check',
+                '--lock',
+                'cdp',
+                '--mode',
+                'process',
+                '--pid',
+                String(deadPid),
+            ).status,
+            0,
+        );
+        assert.equal(lockCli(b, 'acquire', 'other', 'another session building').status, 0);
+        const waiter = finished(run(process.execPath, [LOCK_TS, 'acquire', 'web:out', 'build', '--wt', wt], b.env));
+        await sleep(800);
+        lockCli(b, 'release', 'other');
+        const r = await waiter;
+        assert.equal(r.code, 0, r.out);
+        assert.match(r.out, /waiting \d+s for the heavy-work lock/);
+    });
+
     test('in-process: machine after emulator is refused while the machine is busy, allowed while it is free', async () => {
         const b = box();
         const saved = { ...process.env };

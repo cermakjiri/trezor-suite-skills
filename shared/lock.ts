@@ -984,7 +984,8 @@ const sameTreeAbove = (name: Bridged, wt: string | undefined): string | null => 
     for (const spec of Object.values(LEASES)) {
         if ((rankOf(spec.name) ?? 0) <= r) continue;
         const s = inspectLease(spec.path());
-        if (s.state !== 'held' || !s.owner) continue;
+        // a hold whose holder is gone (a launcher killed before its trap ran) or that went stale is nobody's
+        if (s.state !== 'held' || !s.owner || staleReason(s)) continue;
         const mine = [process.env[spec.envKey], wt && spec.worktreeKey ? spec.worktreeKey(wt) : undefined];
         if (mine.includes(s.owner.key)) return spec.name;
     }
