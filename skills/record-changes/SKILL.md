@@ -286,7 +286,9 @@ final message lists the local files and says they are not on the PR.
 
 ## 10. Clean up
 
-`rc.sh quit <WORK>` (apps and lock), `rc.sh env down` (containers this rig started), then check
+`rc.sh quit <WORK>` (apps and lock); at the end of a batch, when no other session needs the emulator,
+`rc.sh env down` (the machine's one tenv container, `suite-tenv`, and this rig's electrs; it refuses while
+another session holds the emulator). Then check
 `git status -sb`: the branch is back and the tree is clean apart from the gitignored `tmp/` and build
 folders. Keep `WORK`: the builds make the next re-record a two-minute job. Leave the upload browser
 open only if more uploads are coming, and say so, since its profile holds the user's session.

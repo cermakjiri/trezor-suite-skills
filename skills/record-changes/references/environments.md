@@ -172,7 +172,7 @@ page):
 ## Recording
 
 - Chrome records mp4 natively; Electron has no recorder, so frames are streamed and encoded by a
-  small Swift tool (compiled once per `WORK`). Both end as `<WORK>/out/<flow>-<variant>.mp4`.
+  small Swift tool (compiled once per `WORK`). Both end as `<WORK>/out/<pair>-<flow>-<variant>.mp4`.
 - The recorder injects the pointer overlay: a dot that follows the mouse, a ripple on each click, a
   badge for Enter/Esc/arrows, an outline on the focused input, and `window.__aim(el, ms)`.
 - A window behind other windows stops painting on macOS and the clip freezes: keep the app window

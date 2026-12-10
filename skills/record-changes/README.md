@@ -55,13 +55,18 @@ Run `rc.sh` with the agent's sandbox off: it needs Docker, localhost and Chrome.
 
 ## Install
 
-The repo **is** the skill folder:
+The skill lives under `skills/record-changes/` in the
+[suite-skills repo](https://github.com/cermakjiri/trezor-suite-skills), and its scripts reach the repo's `shared/`
+(the locks, the tenv client, the worktree prep), so clone the repo and link the skill instead of copying the folder:
 
 ```bash
-git clone https://github.com/cermakjiri/suite-record-changes-skill.git ~/.claude/skills/record-changes
+git clone https://github.com/cermakjiri/trezor-suite-skills.git ~/dev/trezor-suite-skills
+ln -sfn ~/dev/trezor-suite-skills/skills/record-changes ~/.claude/skills/record-changes
+ln -sfn ~/dev/trezor-suite-skills/skills/record-changes ~/.copilot/skills/record-changes
 ```
 
-Start a new session, then check it is there by typing `/record-changes`.
+The repo's README ("Symlink setup") links every skill at once. Start a new session, then check it is there by
+typing `/record-changes`.
 
 ## Use it
 

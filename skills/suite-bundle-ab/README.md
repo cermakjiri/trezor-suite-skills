@@ -54,33 +54,38 @@ the measures that give the steps a duration in Sentry, and `suite:interactive` a
 ## What it will not do
 
 Measure runtime CPU or rendering after the app has loaded (that is
-[`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill)), compare suite-native
+[`suite-perf-ab`](https://github.com/cermakjiri/trezor-suite-skills/tree/main/skills/suite-perf-ab)), compare suite-native
 bundles or dev builds, time builds or CI, or write the optimization.
 
 ## Requirements
 
-|                                                                                                                    |                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| A `trezor-suite` checkout with `node_modules` (`yarn`)                                                             | builds run in it, or in clones of it                                                                                             |
-| Node.js, bash, git                                                                                                 | `ab.sh` and the zero-dependency scripts                                                                                          |
-| [`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill) installed at `~/.claude/skills/suite-perf-ab` | only for `--clones` and the loading part: they use its clones, its machine and emulator locks, its power gate and its statistics |
-| macOS on APFS                                                                                                      | clones and browser profiles are `clonefile()` copies                                                                             |
-| Playwright Chromium (`yarn playwright install chromium`)                                                           | the loading part                                                                                                                 |
-| Docker Desktop                                                                                                     | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`)                              |
-| Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`)                    | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it                                         |
+|                                                                                                                                             |                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| A `trezor-suite` checkout with `node_modules` (`yarn`)                                                                                      | builds run in it, or in clones of it                                                                                                  |
+| Node.js, bash, git                                                                                                                          | `ab.sh` and the zero-dependency scripts                                                                                               |
+| [`suite-perf-ab`](https://github.com/cermakjiri/trezor-suite-skills/tree/main/skills/suite-perf-ab), its neighbour in the suite-skills repo | only for `--clones` and the loading part: they use its clones, its power gate and its statistics (the locks are the repo's `shared/`) |
+| macOS on APFS                                                                                                                               | clones and browser profiles are `clonefile()` copies                                                                                  |
+| Playwright Chromium (`yarn playwright install chromium`)                                                                                    | the loading part                                                                                                                      |
+| Docker Desktop                                                                                                                              | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`)                                   |
+| Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`)                                             | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it                                              |
 
 Clones live in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`). Keep loading runs
 there too (`runs/<name>`), not in a temporary folder.
 
 ## Install
 
-The repo **is** the skill folder, so installing is one `git clone` into a skills directory:
+The skill lives under `skills/suite-bundle-ab/` in the
+[suite-skills repo](https://github.com/cermakjiri/trezor-suite-skills), and its scripts reach the repo's `shared/`
+(the locks, the tenv client, the worktree prep), so clone the repo and link the skill instead of copying the folder:
 
 ```bash
-git clone https://github.com/cermakjiri/suite-bundle-ab-skill.git ~/.claude/skills/suite-bundle-ab
+git clone https://github.com/cermakjiri/trezor-suite-skills.git ~/dev/trezor-suite-skills
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-bundle-ab ~/.claude/skills/suite-bundle-ab
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-bundle-ab ~/.copilot/skills/suite-bundle-ab
 ```
 
-Start a new session, then check it is there by typing `/suite-bundle-ab`.
+The repo's README ("Symlink setup") links every skill at once. Start a new session, then check it is there by
+typing `/suite-bundle-ab`.
 
 ## Use it
 

@@ -406,8 +406,7 @@ case "$CMD" in
       down)
         # refused while another session holds the emulator (--force removes them anyway)
         shared_node tenv down --profile rc ${1:+"$1"} || exit $?
-        docker rm -f "$ELECTRS" >/dev/null 2>&1
-        echo "removed what this rig started"
+        if docker rm -f "$ELECTRS" >/dev/null 2>&1; then echo "removed $ELECTRS"; fi
         ;;
       *) die "rc.sh env up [--pull] | regtest-reset | electrs-reset | electrs-fund <addr> <btc> | electrs-mine | ws '<json>'… | info | down [--force]" ;;
     esac

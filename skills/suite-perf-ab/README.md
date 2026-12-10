@@ -68,21 +68,27 @@ Runs and clones live in `$PERF_AB_HOME` (default `~/.local/share/suite-perf-ab`)
 
 ## 1. Install the skill
 
-The repo **is** the skill folder, so installing is one `git clone` straight into a skills directory.
+The skill lives under `skills/suite-perf-ab/` in the
+[suite-skills repo](https://github.com/cermakjiri/trezor-suite-skills), and its scripts reach the repo's `shared/`
+(the locks, the tenv client, the worktree prep), so clone the repo and link the skill instead of copying the folder:
+
+```bash
+git clone https://github.com/cermakjiri/trezor-suite-skills.git ~/dev/trezor-suite-skills
+```
 
 ### Claude Code
 
 Personal — available in every project:
 
 ```bash
-git clone https://github.com/cermakjiri/suite-perf-ab-skill.git ~/.claude/skills/suite-perf-ab
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-perf-ab ~/.claude/skills/suite-perf-ab
 ```
 
 Or project-only, from the root of your `trezor-suite` checkout (`.claude/` is gitignored there, so
 this stays local to you):
 
 ```bash
-git clone https://github.com/cermakjiri/suite-perf-ab-skill.git .claude/skills/suite-perf-ab
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-perf-ab .claude/skills/suite-perf-ab
 ```
 
 Start a new session, then check it is there by typing `/suite-perf-ab`.
@@ -96,20 +102,20 @@ above, Copilot picks it up automatically** and you can skip this.
 Personal — Copilot CLI, every repo:
 
 ```bash
-git clone https://github.com/cermakjiri/suite-perf-ab-skill.git ~/.copilot/skills/suite-perf-ab
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-perf-ab ~/.copilot/skills/suite-perf-ab
 ```
 
 Project — VS Code agent mode, coding agent, code review; run from your `trezor-suite` root:
 
 ```bash
-git clone https://github.com/cermakjiri/suite-perf-ab-skill.git .github/skills/suite-perf-ab
+ln -sfn ~/dev/trezor-suite-skills/skills/suite-perf-ab .github/skills/suite-perf-ab
 ```
 
 ⚠️ Unlike `.claude/`, `.github/` **is** tracked in `trezor-suite`. While this is alpha, keep it out
 of your commits:
 
 ```bash
-echo ".github/skills/suite-perf-ab/" >> .git/info/exclude
+echo ".github/skills/suite-perf-ab" >> .git/info/exclude
 ```
 
 ---
@@ -207,4 +213,4 @@ git -C ~/.claude/skills/suite-perf-ab pull
 - Parallel runs share one machine by taking turns: two plans at once each take about twice as long,
   and their numbers stay clean. Every pinned commit × profile is a clone of ~1-2 GiB.
 - Found something wrong, or a scenario it should cover?
-  [Open an issue](https://github.com/cermakjiri/suite-perf-ab-skill/issues).
+  [Open an issue](https://github.com/cermakjiri/trezor-suite-skills/issues).
