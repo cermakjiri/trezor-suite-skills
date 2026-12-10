@@ -42,12 +42,12 @@
 # device), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
 # `electrs` or both, comma separated: a fresh chain before the run; default none =
 # live backends), RC_SECONDS (longest clip, 5–600, default 300), RC_CSP (web, default `deployed`).
-# RC_E2E_SCRIPTS points at the perf-code-splitting skill's scripts (web-e2e.sh, desktop-e2e.sh, tenv.sh), which
+# scripts/e2e/ holds the helpers (web-e2e.sh, desktop-e2e.sh, tenv.sh, the recorder; RC_E2E_SCRIPTS overrides), which
 # build, serve, launch and record.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-E2E="${RC_E2E_SCRIPTS:-$HOME/.claude/skills/perf-code-splitting/scripts}"
+E2E="${RC_E2E_SCRIPTS:-$HERE/e2e}"
 TENV="${RC_TENV_NAME:-rc-tenv}"
 REGTEST="${RC_REGTEST_NAME:-rc-regtest}"
 ELECTRS="${RC_ELECTRS_NAME:-rc-electrs}"
@@ -101,7 +101,7 @@ need_target() {
     desktop) APP="$WT/suite-app/desktop-app"; [ -d "$APP" ] || APP="$WT/suite/desktop-app"; DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
     *) die "the target is web or desktop" ;;
   esac
-  [ -f "$DRIVER" ] || die "missing $DRIVER (the perf-code-splitting skill's scripts; RC_E2E_SCRIPTS overrides the folder)"
+  [ -f "$DRIVER" ] || die "missing $DRIVER (scripts/e2e of this skill; RC_E2E_SCRIPTS overrides the folder)"
   OUT="$WORK/$TARGET"
   STORE="$WORK/builds/$TARGET"
 }
@@ -228,7 +228,7 @@ regtest_reset() {
   local name out
   name="$(tenv_name)"
   [ -n "$name" ] || { echo "FATAL: no tenv container: rc.sh env up" >&2; return 2; }
-  docker port "$name" 19121 >/dev/null 2>&1 || { echo "FATAL: the container $name serves the emulator but does not publish 19121 (blockbook), and a port cannot be added to it. It is not this rig's: when no other session uses it, remove it (the perf-code-splitting one: tenv.sh down), then rc.sh env up" >&2; return 2; }
+  docker port "$name" 19121 >/dev/null 2>&1 || { echo "FATAL: the container $name serves the emulator but does not publish 19121 (blockbook), and a port cannot be added to it. It is not this rig's: when no other session uses it, remove it (one started by tenv.sh: scripts/e2e/tenv.sh down), then rc.sh env up" >&2; return 2; }
   docker rm -f "$REGTEST" >/dev/null 2>&1
   docker run -d --name "$REGTEST" --network "container:$name" ghcr.io/trezor/trezor-user-env-regtest >/dev/null || return 2
   for _ in $(seq 1 90); do
@@ -280,7 +280,7 @@ case "$CMD" in
     done
     echo "work dir: $WORK (flows/, out/, logs/, builds/)"
     for f in web-e2e.sh desktop-e2e.sh tenv.sh tenv-ws.mjs; do
-      [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (the perf-code-splitting skill's scripts)"
+      [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (scripts/e2e of this skill)"
     done
     (cd "$WT" && node -e "require.resolve('playwright')" 2>/dev/null) || echo "MISSING: playwright does not resolve from $WT (yarn install)"
     [ -x "${PERF_WEB_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}" ] || echo "MISSING: Google Chrome (web flows)"

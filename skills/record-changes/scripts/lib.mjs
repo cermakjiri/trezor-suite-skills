@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(path.join(process.cwd(), 'package.json'));
 const { chromium } = require('playwright');
-const E2E = process.env.RC_E2E_SCRIPTS ?? `${process.env.HOME}/.claude/skills/perf-code-splitting/scripts`;
+const E2E = process.env.RC_E2E_SCRIPTS ?? fileURLToPath(new URL('./e2e', import.meta.url));
 const RC_SH = process.env.RC_SH ?? fileURLToPath(new URL('./rc.sh', import.meta.url));
 
 export const WORK = process.env.RC_WORK;

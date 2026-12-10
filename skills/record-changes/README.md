@@ -46,8 +46,8 @@ It doesn't do the jobs of the other skills:
 | | |
 | --- | --- |
 | A `trezor-suite` checkout or worktree with `node_modules` matching the revisions' `yarn.lock` | builds run in it |
-| The `perf-code-splitting` skill's scripts at `~/.claude/skills/perf-code-splitting/scripts` (`web-e2e.sh`, `desktop-e2e.sh`, `tenv.sh`, `tenv-ws.mjs`) | building, serving, launching and recording. That skill is not published yet; `RC_E2E_SCRIPTS` points elsewhere. `rc.sh init` reports what is missing |
-| macOS, bash, Node.js, git | `rc.sh` and the flow scripts. Kept builds are `clonefile()` copies |
+| macOS, bash, Node.js, git | `rc.sh`, its helpers in `scripts/e2e/` and the flow scripts. Kept builds are `clonefile()` copies |
+| Xcode command line tools (`swiftc`) | the desktop recorder (`scripts/e2e/frames2mp4.swift`, compiled once per run folder) |
 | Google Chrome | the web app and its recording (CDP port 9222) |
 | Docker Desktop | the trezor-user-env emulator and the regtest and electrs chains |
 | The `gh` CLI, and a browser signed in to GitHub | posting the PR comment and uploading the clips |

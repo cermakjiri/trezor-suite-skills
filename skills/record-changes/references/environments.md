@@ -21,10 +21,10 @@ section for the environment you picked.
 the emulator view (6080), the websocket API (9001), the bridge (21328) and the regtest ports (19121,
 18021) published. macOS has no host networking, and a port cannot be added to a running container,
 which is why the regtest ports are published even when no chain is used. It starts Docker Desktop
-when Docker is not running. If another container already serves 9001 (the perf-code-splitting
-`tenv.sh up` one, or another session's), the rig reuses it. That one has no regtest ports, so a
+when Docker is not running. If another container already serves 9001 (one started by
+`scripts/e2e/tenv.sh up`, or another session's), the rig reuses it. That one has no regtest ports, so a
 regtest run stops and says so: when no other session is using that container, remove it (`bash
-~/.claude/skills/perf-code-splitting/scripts/tenv.sh down` for the perf-code-splitting one) and run
+~/.claude/skills/record-changes/scripts/e2e/tenv.sh down` for a `tenv.sh` one) and run
 `rc.sh env up`; when one is, wait or pick mainnet.
 
 There is only one emulator on the machine at a time, because Suite (web and desktop) always talks to
