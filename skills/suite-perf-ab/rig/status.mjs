@@ -38,7 +38,7 @@ import {
     estText,
     SESSION_FILE,
 } from './lib.mjs';
-import { queue, holderText } from './locks.mjs';
+import { bridgedQueue, holderText } from './locks.mjs';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -74,7 +74,7 @@ const snapshot = () => {
     const lastSessionAt = Math.max(0, ...sessionFiles.map(f => mtime(path.join(OUT, f)) || 0)) || null;
     const summaryAt = mtime(path.join(run.dir, 'summary.json'));
     // the machine slot, all runs: holder first, then the waiting line
-    const q = queue('machine');
+    const q = bridgedQueue('machine');
     const s = {
         run: run.id || path.basename(run.dir),
         at: iso(now),

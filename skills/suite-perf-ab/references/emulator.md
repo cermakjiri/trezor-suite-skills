@@ -137,9 +137,10 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
 - **Never poll the emulator screen during a device prompt** (`emulator-get-screen-content`, the MCP's
   screenshot): it broke a signing session in the QA harness. Wait on
   `selectedDevice.buttonRequests` in the store instead, and press with `tenv.mjs yes`.
-- One emulator serves the whole machine. A session takes the `emulator` lock before the machine
+- One emulator serves the whole machine. A session takes the `emulator` lock after the machine
   slot (`references/builds.md`), so emulator runs of several agents take turns, and `open.mjs` holds
-  it while an exploration is open. `tenv.mjs down` and `tenv.mjs prepare` refuse while someone else
+  it while an exploration is open. The other skills (record-changes, perf-code-splitting's
+  `tenv.sh device`, suite-bundle-ab) hold the same lock while they use the emulator. `tenv.mjs down` and `tenv.mjs prepare` refuse while someone else
   holds it (`--force` overrides).
 - After `bridge-stop`, web Connect falls back to WebUSB until a reload: restart the session instead.
 - **Docker Desktop quit mid-plan takes every later session with it**: each one waits 90 s for the

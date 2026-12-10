@@ -105,7 +105,7 @@ import {
     SESSION_FILE,
     powerState,
 } from './lib.mjs';
-import { queue, holderText } from './locks.mjs';
+import { bridgedQueue, holderText } from './locks.mjs';
 import { identicalTargets } from './bundlediff.mjs';
 
 const args = parseArgs();
@@ -577,7 +577,7 @@ const main = async () => {
         log(
             `warning: ${same.join(', ')} is code-identical between the sides (run.json bundles): ${onSame.join(', ')} time${onSame.length === 1 ? 's' : ''} a target the change does not reach — report it as unaffected instead of timing it`,
         );
-    const others = queue('machine').filter(t => t.run !== RUN_ID);
+    const others = bridgedQueue('machine').filter(t => t.run !== RUN_ID);
     if (others.length && todo.length)
         log(
             `machine: ${holderText(others[0])}${others.length > 1 ? ` and ${others.length - 1} more waiting` : ''} — this plan's sessions queue behind them and interleave (one session or build step at a time per machine)`,

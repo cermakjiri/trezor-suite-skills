@@ -179,9 +179,10 @@ command line or in plan.json — never makes a session stale. What does: the see
 `RUN.spares` = 8 spare targets (lib.mjs `SPARES`, independent of every flag) and records
 `meta.spares`; a record without it, or with another count, is stale.
 
-Sequence: register as a user of the side's clone → [device=emulator: the `emulator` lock] → the
-`machine` slot (stage `queued` while another session or build step of any run holds it; the wait is
-`meta.timing.queueMs`, left out of the overhead the ETA learns) → [device=emulator: wipe + seed the
+Sequence: register as a user of the side's clone → the `machine` slot (stage `queued` while another
+session or build step of any run, or another skill's build or app check, holds it; the wait is
+`meta.timing.queueMs`, left out of the overhead the ETA learns) → [device=emulator: the `emulator`
+lock] → [device=emulator: wipe + seed the
 emulator, start the bridge] → launch (web: headless
 Chromium, build served from disk at `http://suite.localhost/` through routes, every other host
 unresolvable; desktop: Electron on the side's app dir with its own profile, relaunched if the init
@@ -722,5 +723,5 @@ the Artifact tool.
 - `attr.mjs <x.cpuprofile> --run=<id> --side=A [--top=25] [--json=<f>]` — source-mapped self/inclusive time per file and function.
 - `bundlediff.mjs --run=<id> [--targets=web,desktop]` or `bundlediff.mjs <dirA> <dirB> [--shas=<a>,<b>]` — whether the sides built the same code: JS paired by hash-stripped name and compared with the commit, chunk hashes, the signed message-system config and short mangled identifiers masked, per part (web `build/`; desktop renderer `build/` and main `dist/`). build.mjs runs it after both sides of a target are built and writes run.json `bundles`; preflight shows it. `references/builds.md`.
 - `cleanup.mjs [--clones --older-than=3 | --clone=<name> | --apps | --refs] [--run=<id>] [--force]` — list (clones, runs, lock queues) or free disk; never removes a clone in use by a live session, exploration or build. A shared clone — its commit a side in another run's run.json than `--run` (without `--run`: in two or more runs, built or only pinned), or the tip of a local branch other local branches are based on — is kept with a warning unless `--force`. `--refs` drops the `refs/perf-ab/*` refs revs.mjs fetched.
-- `rig/locks.mjs` — the lock queues (`machine`, `clone-<name>`, `emulator`) and the clone-users registry; `PERF_AB_SLOT=off` or `--slot=off` skips the machine slot.
+- `rig/locks.mjs` — the lock queues (`machine`, `clone-<name>`, `emulator`) and the clone-users registry, re-exported from the suite-skills repo's `shared/lock.ts`, where `machine` and `emulator` are shared with the other skills; `PERF_AB_SLOT=off` or `--slot=off` skips the machine slot.
 - `scripts/analyze-trace.mjs <trace.json[.gz]>` — category breakdown of a DevTools trace (MCP traces too).

@@ -40,7 +40,7 @@ import {
     sideCommit,
     powerState,
 } from './lib.mjs';
-import { queue, holderText } from './locks.mjs';
+import { bridgedQueue, holderText } from './locks.mjs';
 import { fingerprint, fingerprintText, compilerText } from './fingerprint.mjs';
 import { compareRun, bundlesText, PARTS } from './bundlediff.mjs';
 
@@ -240,7 +240,7 @@ const main = async () => {
               : 'free (open.mjs + MCPs)',
     );
     // the machine slot: one page session or build step per machine, across runs (rig/locks.mjs)
-    const q = queue('machine');
+    const q = bridgedQueue('machine');
     const mine = run ? run.id || path.basename(run.dir) : null;
     const others = q.filter(t => t.run !== mine);
     add(

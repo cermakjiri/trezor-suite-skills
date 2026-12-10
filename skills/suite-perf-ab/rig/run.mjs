@@ -332,8 +332,9 @@ const main = async () => {
         // no other run may --rebuild the clone this session serves — from the moment it is queued
         held.push({ release: useClone(cloneOf(target === 'desktop' ? side.desktop : side.web), who) });
         // the emulator before the machine: nobody holds the machine while waiting for the emulator
-        if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
+        // the machine before the emulator: the order every skill takes them in, so no two sessions wait for each other
         if (!slotOff(args.slot)) held.push(await acquire('machine', who, { onWait: queued('machine') }));
+        if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
         QUEUE_MS = Date.now() - t0;
         if (QUEUE_MS >= 1000)
             sideLog(`waited ${dur(QUEUE_MS)} for the ${USES_EMULATOR ? 'emulator and the machine' : 'machine'}`);
