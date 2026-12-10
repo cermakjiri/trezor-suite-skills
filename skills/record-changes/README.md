@@ -34,10 +34,8 @@ the two dumps are compared byte for byte. The clips illustrate that comparison f
 
 ## What it will not do
 
-It doesn't do the jobs of the other skills:
+It doesn't:
 
-- measure runtime performance ([`suite-perf-ab`](https://github.com/cermakjiri/suite-perf-ab-skill));
-- measure bundle size or loading speed ([`suite-bundle-ab`](https://github.com/cermakjiri/suite-bundle-ab-skill));
 - record suite-native;
 - write Playwright e2e tests for the repo.
 
