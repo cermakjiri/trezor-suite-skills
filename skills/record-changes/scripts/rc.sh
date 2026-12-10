@@ -548,6 +548,13 @@ case "$CMD" in
     [ -f "${3:-}" ] || die "usage: rc.sh trial <WORK> <web|desktop> <flow-<flow>.mjs>"
     FLOW_FILE="$(abs "$3")"
     name="$(flow_name "$FLOW_FILE")"
+    # Only this WORK's app of this target: whatever else is on :9222 is another session's (or this WORK's other
+    # target). Its driver holds the port under rc:<WORK> and the machine under this target's app key.
+    if ! cdp_holds "rc:$WORK" || ! heavy_holds "$APP_KEY"; then
+      die "this WORK's $TARGET app is not up on CDP :9222 (rc.sh run $WORK $TARGET <label> <setup> starts it); :9222 is held by $(cdp_owner)" 1
+    fi
+    # A flow's rc('env', …) then runs inside this WORK's holds, as in `run`.
+    export TENV_EMULATOR_KEY="rc:$WORK" CDP_PORT_KEY="rc:$WORK"
     export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh" RC_FLOW="$name" RC_STEM="trial-$name"
     (cd "$WT" && node "$FLOW_FILE") || die "the flow $name failed (the error is above)" 1
     ;;
