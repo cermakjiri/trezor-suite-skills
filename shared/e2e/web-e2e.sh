@@ -2,7 +2,8 @@
 # Production Suite WEB app for a hands-on check: the production build served with the repo's production security
 # headers (vite preview, :8000), opened in a fresh Google Chrome whose CDP port :9222 the chrome-devtools MCP attaches to
 # (the `chrome-devtools-electron` server, `--browserUrl http://127.0.0.1:9222`). Run from inside the session worktree,
-# as ONE plain command with the sandbox OFF: `bash ~/.claude/skills/record-changes/scripts/e2e/web-e2e.sh <cmd> …`.
+# as ONE plain command with the sandbox OFF: `bash <skill>/scripts/…/web-e2e.sh <cmd> …` (record-changes: scripts/e2e/,
+# perf-code-splitting: scripts/; both run this file in shared/e2e/).
 # OUT is a scratch dir under /private/tmp/claude-<uid>/ (the session scratchpad) for logs and the Chrome profile.
 #
 #   web-e2e.sh build <OUT>          waits for the machine-wide heavy-work lock (heavy-lock.sh) and KEEPS it, empties
@@ -47,18 +48,20 @@ CDP_PORT=9222
 WEB_PORT="${PERF_WEB_PORT:-8000}"
 WAIT_MIN="${PERF_E2E_WAIT_MIN:-30}"
 CHROME="${PERF_WEB_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
-# shellcheck source=heavy-lock.sh
-source "$(dirname "$0")/heavy-lock.sh"
+# shared/ is found from this file's real path: the skills reach it through ~/.claude/skills and ~/.copilot/skills links.
+# shellcheck source=../lib.sh
+source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+# shellcheck source=../heavy-lock.sh
+source "$SHARED/heavy-lock.sh"
 EV_SCRIPT=web-e2e.sh
 EV_PORT=$CDP_PORT
 EV_MATCH="http://localhost:$WEB_PORT/"
 # shellcheck source=evidence.sh
-source "$(dirname "$0")/evidence.sh"
+source "$SHARED/e2e/evidence.sh"
 
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
-# The web app moved from suite/ to suite-app/ in November 2026; probe both layouts.
-if [ -f "$WT/suite-app/web-app/package.json" ]; then APP="$WT/suite-app/web-app"; else APP="$WT/suite/web-app"; fi
-APP_PKG="$(node -p "require('$APP/package.json').name")"
+# The web app's workspace at this revision: suite-app/ since November 2026, suite/ before (shared/worktree.ts).
+eval "$(shared_node worktree layout --repo "$WT" --app web-app --sh)" || exit 2
 JS="$APP/build/js"
 
 need_out() {
@@ -120,8 +123,7 @@ case "$CMD" in
     need_out
     heavy_acquire "$KEY" "web check in $WT"
     # .nvmrc pins Node 24; the shell default may be newer.
-    # shellcheck disable=SC1090
-    source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use 24 >/dev/null 2>&1
+    shared_build_node "$WT"
     echo "node $(node -v), app $APP_PKG"
     # The package's build script empties ./build itself (rimraf), so no truncated chunk of an interrupted build survives.
     start=$(date +%s)
@@ -163,8 +165,7 @@ case "$CMD" in
     # Ports held outside this lock are someone else's (often the user's dev server or Chrome): never take them over.
     if cdp_busy; then echo "FATAL: :$CDP_PORT already answers and is not ours; ask the user to free it" >&2; exit 3; fi
     if web_busy; then echo "FATAL: :$WEB_PORT already answers (a dev server?); ask the user to stop it" >&2; exit 3; fi
-    # shellcheck disable=SC1090
-    source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use 24 >/dev/null 2>&1
+    shared_build_node "$WT"
     # BROWSER=none: the preview config sets `open: true`, which would open the user's default browser.
     PREVIEW_CONFIG=./preview.vite.config.mts
     HEADERS_NOTE="the repo's production headers"

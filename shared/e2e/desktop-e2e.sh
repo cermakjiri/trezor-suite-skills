@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Production Suite desktop app for a hands-on check over the chrome-devtools-electron MCP (CDP on :9222).
 # Run from inside the session worktree, as ONE plain command with the sandbox OFF:
-# `bash ~/.claude/skills/record-changes/scripts/e2e/desktop-e2e.sh <cmd> …`. OUT is a scratch dir under
+# `bash <skill>/scripts/…/desktop-e2e.sh <cmd> …` (record-changes: scripts/e2e/, perf-code-splitting: scripts/; both run
+# this file in shared/e2e/). OUT is a scratch dir under
 # /private/tmp/claude-<uid>/ (the session scratchpad) for logs and the Electron profile.
 #
 #   desktop-e2e.sh build <OUT>          waits for the machine-wide heavy-work lock (heavy-lock.sh) and KEEPS it,
@@ -39,19 +40,21 @@ CMD="${1:-}"
 ARG="${2:-}"
 PORT=9222
 WAIT_MIN="${PERF_E2E_WAIT_MIN:-30}"
-# shellcheck source=heavy-lock.sh
-source "$(dirname "$0")/heavy-lock.sh"
+# shared/ is found from this file's real path: the skills reach it through ~/.claude/skills and ~/.copilot/skills links.
+# shellcheck source=../lib.sh
+source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib.sh"
+# shellcheck source=../heavy-lock.sh
+source "$SHARED/heavy-lock.sh"
 EV_SCRIPT=desktop-e2e.sh
 EV_PORT=$PORT
 # Suffix of both renderer URLs: file://…/build/index.html and suite://app/index.html (PR #34924).
 EV_MATCH=/index.html
 # shellcheck source=evidence.sh
-source "$(dirname "$0")/evidence.sh"
+source "$SHARED/e2e/evidence.sh"
 
 WT="$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null)" || { echo "FATAL: run inside the worktree" >&2; exit 2; }
-# The desktop app moved from suite/ to suite-app/ in November 2026; probe both layouts.
-if [ -f "$WT/suite-app/desktop-app/package.json" ]; then APP="$WT/suite-app/desktop-app"; else APP="$WT/suite/desktop-app"; fi
-APP_PKG="$(node -p "require('$APP/package.json').name")"
+# The desktop app's workspace at this revision: suite-app/ since November 2026, suite/ before (shared/worktree.ts).
+eval "$(shared_node worktree layout --repo "$WT" --app desktop-app --sh)" || exit 2
 ELECTRON="$WT/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
 JS="$APP/build/js"
 
@@ -99,8 +102,7 @@ case "$CMD" in
     need_out
     heavy_acquire "$KEY" "desktop check in $WT"
     # .nvmrc pins Node 24; the shell default may be newer.
-    # shellcheck disable=SC1090
-    source "$HOME/.nvm/nvm.sh" >/dev/null 2>&1 && nvm use 24 >/dev/null 2>&1
+    shared_build_node "$WT"
     echo "node $(node -v), app $APP_PKG"
     # Start from empty output: webpack never rewrites an existing content-hashed file, so a chunk an interrupted
     # build left truncated (a 0-byte 6434.<hash>.js on 2026-11-06) survives every later build and fails to load.

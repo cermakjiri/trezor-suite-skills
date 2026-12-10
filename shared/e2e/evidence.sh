@@ -10,7 +10,7 @@
 #                                   after [seconds] (default 120, at most 600)
 #   record-stop <OUT>               stops it and writes <OUT>/evidence/<name>.mp4 (Chrome records the mp4 itself;
 #                                   Electron streams frames that frames2mp4.swift encodes with AVFoundation)
-EV_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EV_HERE="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ev_alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 

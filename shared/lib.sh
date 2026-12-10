@@ -22,3 +22,10 @@ shared_node() {
   fi
   "$SHARED_NODE" "$SHARED/$module.ts" "$@"
 }
+
+# shared_build_node <repo>: puts the Node the repo's .nvmrc pins first on PATH (the newest installed one of its major
+# when that exact one is missing, as `nvm use 24` picked); shared_node keeps the Node it started with.
+shared_build_node() {
+  local bin
+  bin="$(shared_node worktree node --repo "$1" --same-major 2>/dev/null)" && PATH="$(dirname "$bin"):$PATH"
+}
