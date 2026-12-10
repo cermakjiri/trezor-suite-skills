@@ -623,6 +623,34 @@ echo "launched"
         assert.equal(lockCli(b, 'owner', '--lock', 'cdp').stdout.trim(), 'nobody');
     });
 
+    test('wait-free lets one already waiting in line for the port go first', async () => {
+        const b = box();
+        assert.equal(lockCli(b, 'acquire', 'cdp:/wt/a', 'app a', '--lock', 'cdp').status, 0);
+        const explore = finished(run(process.execPath, [tsWorker(b), b.log, 'explore', '300', 'cdp'], b.env));
+        const room = path.join(b.env.PERF_AB_HOME ?? '', 'locks', 'cdp');
+        await waitFor('the exploration in line', () => fs.existsSync(room) && fs.readdirSync(room).length > 0);
+        const launcher = finished(
+            run(
+                'bash',
+                [
+                    '-c',
+                    `node ${JSON.stringify(LOCK_TS)} wait-free cdp:/wt/b --lock cdp && echo "free b" >> "$1"`,
+                    '-',
+                    b.log,
+                ],
+                b.env,
+            ),
+        );
+        await sleep(300);
+        lockCli(b, 'release', 'cdp:/wt/a', '--lock', 'cdp');
+        for (const r of await Promise.all([explore, launcher])) assert.equal(r.code, 0, r.out);
+        assert.deepEqual(fs.readFileSync(b.log, 'utf8').trim().split('\n'), [
+            'enter explore',
+            'exit explore',
+            'free b',
+        ]);
+    });
+
     test("waiting for the emulator while this worktree's app holds the port is refused (exit 5)", () => {
         const b = box();
         const wt = '/some/worktree';

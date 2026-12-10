@@ -1004,7 +1004,11 @@ const sameTreeAbove = (name: Bridged, wt: string | undefined): string | null => 
     return null;
 };
 
-/** Wait, taking nothing, until a lease is free, stale or held by `key`: a launcher's wait before the machine lock. */
+/**
+ * Wait, taking nothing, until a lease is held by `key`, or is free (or stale) with nobody in its waiting room: a
+ * launcher's wait before the machine lock. One already waiting in line (open.mjs for the port) gets it first; returning
+ * before it does would only have the launcher take the machine and then lose the port to it.
+ */
 export const waitFree = async (spec: LeaseSpec, key: string, log: (line: string) => void): Promise<void> => {
     const keys = [key, process.env[spec.envKey]].filter(Boolean);
     const t0 = Date.now();
@@ -1012,11 +1016,16 @@ export const waitFree = async (spec: LeaseSpec, key: string, log: (line: string)
     for (;;) {
         const s = inspectLease(spec.path());
         if (s.state === 'blocked') throw new LockBlockedError(blockedText(spec.path(), s, spec));
-        if (s.state !== 'held' || (s.owner && keys.includes(s.owner.key)) || staleReason(s)) return;
+        if (s.state === 'held' && s.owner && keys.includes(s.owner.key)) return;
+        const free = s.state !== 'held' || staleReason(s) !== null;
+        const waiting = queue(spec.name).find(t => !isHolderTicket(t));
+        if (free && !waiting) return;
         const bucket = Math.floor((Date.now() - t0) / 120000);
         if (bucket !== lastSaid) {
             lastSaid = bucket;
-            log(`[lock] waiting ${Math.round((Date.now() - t0) / 1000)}s for ${spec.what}, held by: ${ownerText(s)}`);
+            log(
+                `[lock] waiting ${Math.round((Date.now() - t0) / 1000)}s for ${spec.what}, ${free ? `first in line: ${holderText(waiting)}` : `held by: ${ownerText(s)}`}`,
+            );
         }
         await sleep(leasePollMs());
     }
