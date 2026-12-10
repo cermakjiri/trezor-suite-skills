@@ -429,6 +429,8 @@ case "$CMD" in
       CLIPS="$CLIPS$clip "
       FLOWS+=("$(abs "$f")")
     done
+    # Nothing from an earlier run may pass as this run's evidence, also for flows a run that fails never reaches.
+    for clip in $CLIPS; do rm -f "$OUT/evidence/$clip.mp4" "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"; done
     if [ "$SETUP" != - ]; then
       [ -f "$SETUP" ] || die "no such setup script: $SETUP"
       SETUP="$(abs "$SETUP")"
@@ -533,8 +535,6 @@ case "$CMD" in
       stem="$PAIR-$name"
       clip="$stem${VARIANT:+-$VARIANT}"
       step "record $clip"
-      # Nothing from an earlier run may pass as this run's evidence.
-      rm -f "$OUT/evidence/$clip.mp4" "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"
       bash "$DRIVER" record "$OUT" "$clip" "$SECONDS_MAX" | tail -1
       [ "${PIPESTATUS[0]}" -eq 0 ] || die "the recording did not start" 1
       sleep 1

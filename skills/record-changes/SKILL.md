@@ -218,8 +218,8 @@ bash ~/.claude/skills/record-changes/scripts/rc.sh compare /private/tmp/claude/<
 ```
 
 Each `run` starts clean: this WORK's apps (web and desktop) are quit, the profile is fresh, the
-emulator is wiped and seeded (unless `RC_DEVICE_KEEP=1`), and the chain is recreated when `RC_CHAIN` names one. It removes the
-flow's earlier clip and dump before recording, so a failed run can never pass off old files as new.
+emulator is wiped and seeded (unless `RC_DEVICE_KEEP=1`), and the chain is recreated when `RC_CHAIN` names one. It removes
+every given flow's earlier clip and dump when it starts, so a failed run can never pass off old files as new.
 It prints which build it uses with its commit: keep those two lines, they are the proof of what
 each clip ran. Several flows can follow one setup in one `run`; put a flow that needs its own clean
 state in its own `run`. Environment settings go in front of the command (`RC_CHAIN=regtest bash
