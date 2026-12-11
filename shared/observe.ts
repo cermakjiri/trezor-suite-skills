@@ -18,7 +18,7 @@
  * The mock backend (suite-env backend mock) records its own calls (backend-calls.jsonl); summary folds them in, by
  * method, for the same time window, on both targets. Counts only: never time anything through this (or the MCPs).
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -68,15 +68,6 @@ export const methodOf = (payload: string): string | null => {
     }
 };
 
-/** The size of a sampled value: its length for an array, string or object, null for nothing, 1 otherwise. */
-export const sizeOf = (v: unknown): number | null => {
-    if (v === null || v === undefined) return null;
-    if (Array.isArray(v) || isStr(v)) return v.length;
-    if (isObj(v)) return Object.keys(v).length;
-
-    return 1;
-};
-
 const paths = (work: string, target: Target): { dir: string; file: string; pid: string } => {
     const dir = path.join(work, 'observe');
 
@@ -92,6 +83,33 @@ const TOOL = (name: string, params: object): string => `(() => {
     const tool = groups.find(g => g && g.name === 'suite')?.tools.find(t => t.name === ${JSON.stringify(name)});
     if (!tool) return { missing: true };
     return { value: tool.execute(${JSON.stringify(params)}) };
+})()`;
+
+/**
+ * The sampled paths that changed since the last call, with their sizes, compared by reference in the page (Redux
+ * state is never mutated, so a new reference is a change): nothing is serialized or sent but the paths and sizes.
+ */
+const SAMPLER = (samples: string[]): string => `(() => {
+    const groups = [];
+    const event = new CustomEvent('devtoolstooldiscovery');
+    event.respondWith = group => groups.push(group);
+    window.dispatchEvent(event);
+    const tool = groups.find(g => g && g.name === 'suite')?.tools.find(t => t.name === 'suite.services');
+    if (!tool) return [];
+    const state = tool.execute({ name: 'store' }).getState();
+    const last = (window.__suiteDriveSamples ??= new Map());
+    const changed = [];
+    for (const path of ${JSON.stringify(samples)}) {
+        const value = path.split('.').reduce((v, k) => (v == null ? undefined : v[k]), state);
+        const first = !last.has(path);
+        if (!first && last.get(path) === value) continue;
+        last.set(path, value);
+        if (first) continue;
+        const size = value == null ? null : Array.isArray(value) || typeof value === 'string' ? value.length
+            : typeof value === 'object' ? Object.keys(value).length : 1;
+        changed.push({ path, size });
+    }
+    return changed;
 })()`;
 
 export interface ObserveOptions {
@@ -145,7 +163,7 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
         );
     }
     // the clock the app's action times use: performance.now() from its time origin
-    const origin = Number(await evaluate(cdp, session, 'performance.timeOrigin'));
+    let origin = Number(await evaluate(cdp, session, 'performance.timeOrigin'));
     // a probe that changes nothing: the buffer is the app's, an agent may read it through the MCP meanwhile
     const probe = (await evaluate(
         cdp,
@@ -158,9 +176,21 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
         kind: 'info',
         text: hasActions ? 'actions from suite.actions' : 'no suite.actions in this build: actions are not recorded',
     });
+    // a cursor over the app's action log: the time of the last entry read and how many entries at that time were read,
+    // as several actions can share one performance.now() value (it is coarse)
     let since = Number(await evaluate(cdp, session, 'performance.now()'));
-    const last = new Map<string, string>();
+    // this observer's own baseline: an earlier observer of the same page left its samples behind
+    await evaluate(cdp, session, 'window.__suiteDriveSamples = new Map(); true');
+    let seenAtSince = 0;
     const poll = async (): Promise<void> => {
+        // a reload (Settings' reset, an MCP navigate) starts a new document: a new clock, a new action log
+        const pageOrigin = Number(await evaluate(cdp, session, 'performance.timeOrigin'));
+        if (pageOrigin !== origin) {
+            origin = pageOrigin;
+            since = 0;
+            seenAtSince = 0;
+            o.write({ t: now(), kind: 'info', text: 'the page reloaded: actions from its new log' });
+        }
         if (hasActions) {
             const r = (await evaluate(
                 cdp,
@@ -171,20 +201,31 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
             const entries = Array.isArray(value.entries) ? value.entries : [];
             if (value.truncated === true)
                 o.write({ t: now(), kind: 'info', text: 'actions came faster than read: some are missing' });
+            let skip = seenAtSince;
             for (const e of entries) {
                 if (!isObj(e) || !isStr(e.type) || typeof e.time !== 'number') continue;
+                if (e.time === since && skip > 0) {
+                    skip -= 1;
+                    continue;
+                }
                 o.write({ t: Math.round(origin + e.time), kind: 'action', type: e.type });
-                since = Math.max(since, e.time + 0.001);
+                if (e.time === since) seenAtSince += 1;
+                else {
+                    since = e.time;
+                    seenAtSince = 1;
+                }
             }
         }
-        for (const p of o.samples) {
-            const r = (await evaluate(cdp, session, TOOL('suite.state', { path: p, maxChars: 1 << 22 }))) as unknown;
-            const value = isObj(r) && isObj(r.value) ? r.value.value : undefined;
-            const text = JSON.stringify(value) ?? 'undefined';
-            if (last.get(p) !== text) {
-                if (last.has(p)) o.write({ t: now(), kind: 'state', path: p, size: sizeOf(value) });
-                last.set(p, text);
-            }
+        if (o.samples.length) {
+            const changed = await evaluate(cdp, session, SAMPLER(o.samples));
+            for (const c of Array.isArray(changed) ? changed : [])
+                if (isObj(c) && isStr(c.path))
+                    o.write({
+                        t: now(),
+                        kind: 'state',
+                        path: c.path,
+                        size: typeof c.size === 'number' ? c.size : null,
+                    });
         }
     };
     const closed = cdp.closed.then(() => true);
@@ -250,7 +291,8 @@ export const summarize = (
 
         return m.t;
     };
-    const a = markAt(from);
+    // without --from, from the observer's start: the mock's log may hold an earlier app's calls
+    const a = from ? markAt(from) : (lines.find(l => l.kind === 'info')?.t ?? null);
     const b = markAt(to);
     const inside = (t: number): boolean => (a === null || t >= a) && (b === null || t < b);
     const s: Summary = { window: { from: a, to: b }, actions: {}, state: {}, ws: {}, mock: {}, console: [], notes: [] };
@@ -283,6 +325,15 @@ const alive = (pid: number): boolean => {
     } catch {
         return false;
     }
+};
+
+/** The live observer the pid file names: its process must still be this file run as an observer. */
+const observerPid = (file: string): number | null => {
+    const pid = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0;
+    if (!alive(pid)) return null;
+    const cmd = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout;
+
+    return cmd.includes(import.meta.filename) && cmd.includes('--run-observer') ? pid : null;
 };
 
 export const main = async (argv: string[]): Promise<number> => {
@@ -323,13 +374,17 @@ export const main = async (argv: string[]): Promise<number> => {
         switch (cmd) {
             case 'start': {
                 if (o['run-observer']) {
-                    // the detached observer itself
-                    await observe({ target, webUrl: app?.url ?? null, samples: o.sample, ws: o.ws, write: append });
+                    // the detached observer itself; its pid file goes with it, so a reused pid is never taken for it
+                    try {
+                        await observe({ target, webUrl: app?.url ?? null, samples: o.sample, ws: o.ws, write: append });
+                    } finally {
+                        if (observerPid(p.pid) === process.pid) fs.rmSync(p.pid, { force: true });
+                    }
 
                     return 0;
                 }
                 if (!app) throw new PrepError(`no ${target} app runs for this WORK: suite-env launch first`, 2);
-                if (fs.existsSync(p.pid) && alive(Number(fs.readFileSync(p.pid, 'utf8'))))
+                if (observerPid(p.pid) !== null)
                     throw new PrepError(`an observer of ${target} runs already: observe stop first`, 1);
                 if (o.ws && target === 'desktop')
                     console.log(
@@ -373,10 +428,10 @@ export const main = async (argv: string[]): Promise<number> => {
 
                 return 0;
             case 'stop': {
-                const pid = fs.existsSync(p.pid) ? Number(fs.readFileSync(p.pid, 'utf8')) : 0;
-                if (alive(pid)) process.kill(pid, 'SIGTERM');
+                const pid = observerPid(p.pid);
+                if (pid !== null) process.kill(pid, 'SIGTERM');
                 fs.rmSync(p.pid, { force: true });
-                console.log(alive(pid) ? 'observer stopping' : 'no observer ran');
+                console.log(pid !== null ? 'observer stopping' : 'no observer ran');
 
                 return 0;
             }

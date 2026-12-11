@@ -72,7 +72,7 @@ const DRIVER: Record<Target, { script: string; verb: string; key: (out: string) 
     desktop: { script: path.join(import.meta.dirname, 'e2e', 'desktop-e2e.sh'), verb: 'run', key: out => `e2e:${out}` },
 };
 
-const isAlive = (pid: number): boolean => {
+export const isAlive = (pid: number): boolean => {
     // kill(0) would signal this process group and always succeed
     if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
@@ -109,6 +109,8 @@ export interface BackendState {
     calls?: string;
     source?: string;
     checkout?: string;
+    /** when the mock stops by itself (its --minutes) */
+    endsAt?: string;
 }
 export interface Work {
     v: 1;
@@ -152,7 +154,8 @@ export const isBackend = (v: unknown): v is BackendState =>
     optional(v.pid, x => Number.isInteger(x)) &&
     optional(v.calls, isStr) &&
     optional(v.source, isStr) &&
-    optional(v.checkout, isStr);
+    optional(v.checkout, isStr) &&
+    optional(v.endsAt, isStr);
 /** work.json as this suite-env writes it; anything else stops the command instead of being overwritten. */
 export const parseWork = (text: string, file: string): Work => {
     let v: unknown;
@@ -777,7 +780,11 @@ export const startMock = async (o: {
     }
     if (!isBackend(b) || b.kind !== 'mock' || !b.url || !b.pid)
         throw new PrepError(`the mock wrote an unexpected ${info}, see ${logFile}`, 1);
-    const state: BackendState = { ...b, checkout: o.checkout };
+    const state: BackendState = {
+        ...b,
+        checkout: o.checkout,
+        endsAt: new Date(Date.now() + o.minutes * 60000).toISOString(),
+    };
     updateWork(o.work, o.repo, ww => {
         ww.backend = state;
     });

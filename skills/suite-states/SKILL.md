@@ -57,6 +57,7 @@ checkout of that branch. Adding a state is a trezor-suite change: one file there
 
 - `a web app runs for this WORK`: a state needs a fresh app; `suite-env quit --work $W --target web` first.
 - `the eth mock … the state needs doge`: one mock per WORK; `suite-env backend stop --work $W` first.
-- `did not apply as expected` prints the check; the app stays up for a look through the MCP (suite-drive), so quit
-  it after.
+- `did not apply as expected: 0/eth: 1 accounts, 4 expected; …` names what differs: seed mode wants exactly the
+  seeded accounts, device mode at least one per wallet and network. The app stays up for a look through the MCP
+  (suite-drive); quit it after.
 - Onboarding or device-prompt timeouts: [references/device-flows.md](references/device-flows.md).

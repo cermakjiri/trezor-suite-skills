@@ -29,13 +29,24 @@ import {
     connectApp,
     onboard,
     prepareSettings,
-    readState,
+    projectState,
     setNetworks,
     suiteTool,
     until,
     waitForDiscovery,
+    waitForHydration,
 } from './drive.ts';
-import { type AppState, type Work, checkWork, launch, readWork, startMock, updateWork } from './suite-env.ts';
+import {
+    type AppState,
+    type Work,
+    checkWork,
+    isAlive,
+    launch,
+    readWork,
+    startMock,
+    stopBackend,
+    updateWork,
+} from './suite-env.ts';
 import { connect as tenvConnect, regtest as tenvRegtest, profileOf, up as tenvUp } from './tenv.ts';
 import { PrepError } from './worktree.ts';
 
@@ -83,31 +94,50 @@ const isBackend = (v: unknown): v is SuiteState['backend'] =>
     ((v.kind === 'mock' && isStr(v.symbol)) ||
         (v.kind === 'regtest' && (v.fundBtc === undefined || isStr(v.fundBtc))) ||
         v.kind === 'real');
-export const isSuiteState = (v: unknown): v is SuiteState =>
-    isObj(v) &&
-    isStr(v.name) &&
-    /^[a-z0-9-]+$/.test(v.name) &&
-    isStr(v.description) &&
-    isStr(v.model) &&
-    (v.deviceSetup === undefined ||
-        (isObj(v.deviceSetup) &&
-            (v.deviceSetup.mnemonic === undefined || isStr(v.deviceSetup.mnemonic)) &&
-            (v.deviceSetup.passphrase_protection === undefined ||
-                typeof v.deviceSetup.passphrase_protection === 'boolean'))) &&
-    isStrs(v.walletPassphrases) &&
-    v.walletPassphrases.length > 0 &&
-    v.walletPassphrases[0] === '' &&
-    isStrs(v.networks) &&
-    isBackend(v.backend) &&
-    (v.seedAccounts === undefined ||
-        (Array.isArray(v.seedAccounts) &&
-            v.seedAccounts.every(a => isAccount(a) && a.wallet < (v.walletPassphrases as string[]).length))) &&
-    (v.syntheticAccounts === undefined ||
-        (isObj(v.syntheticAccounts) &&
-            isStr(v.syntheticAccounts.symbol) &&
-            Number.isInteger(v.syntheticAccounts.count) &&
-            (v.syntheticAccounts.count as number) >= 0 &&
-            (v.syntheticAccounts.count as number) <= 1000));
+/** Why a value is no state this file can read, or null when it is one. */
+export const stateProblem = (v: unknown): string | null => {
+    if (!isObj(v)) return 'not an object';
+    if (!isStr(v.name) || !/^[a-z0-9-]+$/.test(v.name)) return 'name: kebab-case';
+    if (!isStr(v.description)) return 'description';
+    if (!isStr(v.model)) return 'model';
+    const setup = v.deviceSetup;
+    if (
+        setup !== undefined &&
+        !(
+            isObj(setup) &&
+            (setup.mnemonic === undefined || isStr(setup.mnemonic)) &&
+            (setup.passphrase_protection === undefined || typeof setup.passphrase_protection === 'boolean')
+        )
+    )
+        return 'deviceSetup';
+    if (!isStrs(v.walletPassphrases) || v.walletPassphrases[0] !== '')
+        return "walletPassphrases: a list starting with '' (the standard wallet)";
+    const wallets = v.walletPassphrases.length;
+    if (!isStrs(v.networks)) return 'networks';
+    if (!isBackend(v.backend)) return 'backend';
+    if (v.seedAccounts !== undefined) {
+        if (!Array.isArray(v.seedAccounts)) return 'seedAccounts';
+        for (const [i, a] of v.seedAccounts.entries()) {
+            if (!isAccount(a)) return `seedAccounts[${i}] (a descriptor holds no dash)`;
+            if (a.wallet < 0 || a.wallet >= wallets) return `seedAccounts[${i}].wallet: 0 to ${wallets - 1}`;
+        }
+    }
+    const synthetic = v.syntheticAccounts;
+    if (
+        synthetic !== undefined &&
+        !(
+            isObj(synthetic) &&
+            isStr(synthetic.symbol) &&
+            Number.isInteger(synthetic.count) &&
+            Number(synthetic.count) >= 0 &&
+            Number(synthetic.count) <= 1000
+        )
+    )
+        return 'syntheticAccounts: a symbol and a count of 0 to 1000';
+
+    return null;
+};
+export const isSuiteState = (v: unknown): v is SuiteState => stateProblem(v) === null;
 
 export const STATES_DIR = path.join('suite', 'e2e', 'support', 'states');
 export const STATES_BRANCH = 'test/e2e-named-states';
@@ -135,9 +165,12 @@ export const loadStates = async (checkout: string): Promise<SuiteState[]> => {
             const copy = path.join(tmp, file.replace(/\.ts$/, '.mts'));
             fs.copyFileSync(path.join(dir, file), copy);
             const mod: unknown = await import(pathToFileURL(copy).href);
-            const found = isObj(mod) ? Object.values(mod).filter(isSuiteState) : [];
-            if (found.length !== 1)
-                throw new PrepError(`${STATES_DIR}/${file} exports no state this skill can read`, 1);
+            const exported = isObj(mod) ? Object.values(mod) : [];
+            const found = exported.filter(isSuiteState);
+            if (found.length !== 1) {
+                const why = exported.map(stateProblem).find(p => p !== null) ?? 'no export';
+                throw new PrepError(`${STATES_DIR}/${file} exports no state this skill can read (${why})`, 1);
+            }
             states.push(...found);
         }
 
@@ -280,8 +313,8 @@ export const syntheticAccounts = (symbol: string, count: number, from: number): 
         accountType: 'normal',
     }));
 
-/** What `suite.seed` takes for a state: its remembered devices and accounts over an onboarded profile. */
-export const seedPayload = (state: SuiteState): { storage: Obj; selectedDevice: Obj } => {
+/** A state's seeded accounts, the generated ones included. */
+export const seedAccountsOf = (state: SuiteState): SuiteStateAccount[] => {
     const accounts = [...(state.seedAccounts ?? [])];
     if (state.syntheticAccounts) {
         const s = state.syntheticAccounts;
@@ -289,6 +322,13 @@ export const seedPayload = (state: SuiteState): { storage: Obj; selectedDevice: 
         const own = accounts.filter(a => a.wallet === 0 && a.symbol === s.symbol).length;
         accounts.push(...syntheticAccounts(s.symbol, s.count, own));
     }
+
+    return accounts;
+};
+
+/** What `suite.seed` takes for a state: its remembered devices and accounts over an onboarded profile. */
+export const seedPayload = (state: SuiteState): { storage: Obj; selectedDevice: Obj } => {
+    const accounts = seedAccountsOf(state);
     const devices = state.walletPassphrases.map((_, wallet) => deviceOf(state, wallet));
 
     return {
@@ -326,32 +366,67 @@ export interface StateCheck {
     selectedDevice: boolean;
     route: string | null;
 }
-interface AccountLike {
-    symbol?: unknown;
-    deviceState?: unknown;
-    visible?: unknown;
-}
-/** What the app holds after applying: counts only, never descriptors or balances. */
-export const checkApplied = async (page: Page): Promise<StateCheck> => {
-    const accounts = (await readState<AccountLike[]>(page, 'wallet.accounts')) ?? [];
-    const devices = (await readState<{ state?: { staticSessionId?: unknown } }[]>(page, 'device.devices')) ?? [];
-    const sessions = devices.map(d => d.state?.staticSessionId);
-    const counts: Record<string, number> = {};
-    for (const a of accounts) {
-        if (a.visible !== true) continue;
-        const wallet = sessions.indexOf(a.deviceState);
-        const k = `${wallet < 0 ? '?' : wallet}/${String(a.symbol)}`;
-        counts[k] = (counts[k] ?? 0) + 1;
-    }
-    const selected = await readState<unknown>(page, 'device.selectedDevice');
-    const route = await readState<{ name?: unknown } | null>(page, 'router.route');
+/** What the app holds after applying, counted in the page: counts only, never descriptors or balances. */
+export const checkApplied = (page: Page): Promise<StateCheck> =>
+    projectState<StateCheck>(
+        page,
+        `const sessions = (state.device.devices ?? []).map(d => d.state?.staticSessionId);
+        const accounts = {};
+        for (const a of state.wallet.accounts ?? []) {
+            if (a.visible !== true) continue;
+            const wallet = sessions.indexOf(a.deviceState);
+            const key = (wallet < 0 ? '?' : wallet) + '/' + a.symbol;
+            accounts[key] = (accounts[key] ?? 0) + 1;
+        }
+        const name = state.router?.route?.name;
+        return {
+            accounts,
+            devices: sessions.length,
+            selectedDevice: !!state.device.selectedDevice,
+            route: typeof name === 'string' ? name : null,
+        };`,
+    );
 
-    return {
-        accounts: counts,
-        devices: devices.length,
-        selectedDevice: !!selected,
-        route: route && isStr(route.name) ? route.name : null,
-    };
+export interface ExpectedAccounts {
+    /** seed mode knows every account; device mode only that discovery opens at least one */
+    exact: boolean;
+    /** per `<wallet>/<network>` */
+    counts: Record<string, number>;
+}
+/**
+ * The accounts a state gives: exactly its seeded ones in seed mode; in device mode at least one per wallet and network,
+ * as discovery opens the first account of each and finds more where there is history.
+ */
+export const expectedAccounts = (state: SuiteState, mode: 'seed' | 'device'): ExpectedAccounts => {
+    const counts: Record<string, number> = {};
+    if (mode === 'device') {
+        for (const network of state.networks)
+            for (const wallet of state.walletPassphrases.keys()) counts[`${wallet}/${network}`] = 1;
+
+        return { exact: false, counts };
+    }
+    for (const a of seedAccountsOf(state)) {
+        const key = `${a.wallet}/${a.symbol}`;
+        counts[key] = (counts[key] ?? 0) + 1;
+    }
+
+    return { exact: true, counts };
+};
+/** How the app differs from what the state gives; empty when it matches. */
+export const mismatches = (check: StateCheck, expected: ExpectedAccounts): string[] => {
+    const out: string[] = [];
+    if (!check.selectedDevice) out.push('no device selected');
+    if (check.route === null) out.push('no route');
+    for (const [key, want] of Object.entries(expected.counts)) {
+        const got = check.accounts[key] ?? 0;
+        if (expected.exact ? got !== want : got < want)
+            out.push(`${key}: ${got} accounts, ${expected.exact ? '' : 'at least '}${want} expected`);
+    }
+    if (expected.exact)
+        for (const [key, got] of Object.entries(check.accounts))
+            if (!(key in expected.counts)) out.push(`${key}: ${got} accounts, none expected`);
+
+    return out;
 };
 
 /** Which of the state's networks get the backend this WORK started, and its URL. */
@@ -362,12 +437,11 @@ const backendFor = (state: SuiteState, w: Work | null): { symbols: string[]; url
 };
 
 const fundRegtest = async (page: Page, btc: string, log: Log): Promise<void> => {
-    const accounts =
-        (await readState<{ symbol?: unknown; addresses?: { unused?: { address?: unknown }[] } }[]>(
-            page,
-            'wallet.accounts',
-        )) ?? [];
-    const address = accounts.find(a => a.symbol === 'regtest')?.addresses?.unused?.[0]?.address;
+    // the address is a public regtest one; it goes to the chain's controller and nowhere else
+    const address = await projectState<unknown>(
+        page,
+        `return (state.wallet.accounts ?? []).find(a => a.symbol === 'regtest')?.addresses?.unused?.[0]?.address ?? null;`,
+    );
     if (!isStr(address)) throw new PrepError('no regtest account with a fresh address to fund', 1);
     const c = await tenvConnect(30000, () => {});
     try {
@@ -388,12 +462,84 @@ export interface ApplyOptions {
     minutes: number;
     log?: Log;
 }
+
+/** The state's backend, up before the app starts: discovery and account syncs must never reach the defaults. */
+const prepareBackend = async (o: ApplyOptions, w: Work, state: SuiteState, clone: string, log: Log): Promise<void> => {
+    if (state.backend.kind === 'mock') {
+        // a mock that exited (its cap) or exits before this app's cap is replaced: the app is not up yet
+        const mock = w.backend?.kind === 'mock' ? w.backend : null;
+        const outlives = !!mock?.endsAt && Date.parse(mock.endsAt) > Date.now() + o.minutes * 60000;
+        if (mock && (!isAlive(mock.pid ?? 0) || !outlives)) {
+            log("the WORK's mock is gone or ends before this app would: starting a new one");
+            stopBackend(o.work, () => {});
+            w.backend = undefined;
+        }
+        if (w.backend?.kind !== 'mock')
+            await startMock({
+                work: o.work,
+                repo: w.repo,
+                checkout: clone,
+                symbol: state.backend.symbol,
+                // the app quits after o.minutes; the mock must answer it all that time
+                minutes: o.minutes + 5,
+                log,
+            });
+        else if (w.backend.symbol !== state.backend.symbol)
+            throw new PrepError(
+                `this WORK's mock serves ${String(w.backend.symbol)}, the state needs ${state.backend.symbol}: suite-env backend stop first`,
+                1,
+            );
+    }
+    if (state.backend.kind === 'regtest') {
+        await tenvUp({ profile: profileOf('e2e'), repo: w.repo, log });
+        await tenvRegtest({ profile: profileOf('e2e'), fresh: false, log });
+    }
+};
+
+/** Seed mode: the networks and their backend, then the remembered wallets through suite.seed, then Home. */
+const seedInto = async (
+    page: Page,
+    state: SuiteState,
+    backend: { symbols: string[]; url: string } | null,
+): Promise<void> => {
+    await waitForHydration(page);
+    await setNetworks(page, state.networks, backend);
+    const seeded = await suiteTool<{ selectedDevice: boolean; unknownKeys: string[] }>(
+        page,
+        'suite.seed',
+        seedPayload(state),
+    );
+    if (!seeded.selectedDevice || seeded.unknownKeys.length)
+        throw new PrepError(
+            `suite.seed: selected ${seeded.selectedDevice}, unknown keys ${seeded.unknownKeys.join(', ')}`,
+            1,
+        );
+    await suiteTool(page, 'suite.goto', { routeName: 'suite-index' });
+};
+
+/** Device mode: settings, networks, onboarding, discovery, hidden wallets, funding. */
+const onboardInto = async (
+    page: Page,
+    state: SuiteState,
+    backend: { symbols: string[]; url: string } | null,
+    log: Log,
+): Promise<void> => {
+    await prepareSettings(page, state.model);
+    await setNetworks(page, state.networks, backend);
+    await onboard(page, state.model, log);
+    await waitForDiscovery(page);
+    for (const passphrase of state.walletPassphrases.slice(1)) {
+        await addHiddenWallet(page, passphrase, log);
+        await waitForDiscovery(page);
+    }
+    if (state.backend.kind === 'regtest' && state.backend.fundBtc) await fundRegtest(page, state.backend.fundBtc, log);
+};
+
 export const apply = async (o: ApplyOptions): Promise<StateCheck> => {
     const log = o.log ?? say;
-    let w = readWork(o.work);
+    const w = readWork(o.work);
     if (!w) throw new PrepError(`nothing in ${o.work}: suite-env variant <pr> (or build) first`, 2);
-    const running = w.apps[o.target];
-    if (running)
+    if (w.apps[o.target])
         throw new PrepError(
             `a ${o.target} app runs for this WORK: suite-env quit --work ${o.work} --target ${o.target} first (a state needs a fresh app)`,
             1,
@@ -408,40 +554,17 @@ export const apply = async (o: ApplyOptions): Promise<StateCheck> => {
     if (!state) throw new PrepError(`no state ${o.name}; there are ${states.map(s => s.name).join(', ')}`, 2);
     if (!modesOf(state).includes(o.mode))
         throw new PrepError(`${state.name} has no ${o.mode} mode (it has: ${modesOf(state).join(', ')})`, 2);
-    // the backend first: discovery and account syncs must reach the mock, never the defaults
-    if (state.backend.kind === 'mock' && w.backend?.kind !== 'mock') {
-        await startMock({
-            work: o.work,
-            repo: w.repo,
-            checkout: record.clone,
-            symbol: state.backend.symbol,
-            minutes: o.minutes,
-            log,
-        });
-    } else if (state.backend.kind === 'mock' && w.backend?.symbol !== state.backend.symbol) {
-        throw new PrepError(
-            `this WORK's mock serves ${String(w.backend?.symbol)}, the state needs ${state.backend.symbol}: suite-env backend stop first`,
-            1,
-        );
-    }
-    if (state.backend.kind === 'regtest') {
-        await tenvUp({ profile: profileOf('e2e'), repo: w.repo, log });
-        await tenvRegtest({ profile: profileOf('e2e'), fresh: false, log });
-    }
-    w = readWork(o.work);
+    await prepareBackend(o, w, state, record.clone, log);
+    const setup = state.deviceSetup;
     const app: AppState = await launch({
         work: o.work,
-        repo: w?.repo ?? '',
+        repo: w.repo,
         ref: o.side,
         target: o.target,
         profile: side.profile,
         device:
-            o.mode === 'device' && state.deviceSetup?.mnemonic
-                ? {
-                      model: state.model,
-                      seed: state.deviceSetup.mnemonic,
-                      passphrase: !!state.deviceSetup.passphrase_protection,
-                  }
+            o.mode === 'device' && setup?.mnemonic
+                ? { model: state.model, seed: setup.mnemonic, passphrase: !!setup.passphrase_protection }
                 : null,
         isolate: o.mode === 'seed',
         minutes: o.minutes,
@@ -451,82 +574,34 @@ export const apply = async (o: ApplyOptions): Promise<StateCheck> => {
     const { browser, page } = await connectApp(app.clone, app.url);
     try {
         const backend = backendFor(state, readWork(o.work));
-        if (o.mode === 'seed') {
-            await until(
-                async () => (await suiteTool<{ route: unknown }>(page, 'suite.ready')).route !== undefined,
-                60000,
-            );
-            await setNetworks(page, state.networks, backend);
-            const payload = seedPayload(state);
-            const seeded = await suiteTool<{ selectedDevice: boolean; unknownKeys: string[] }>(
-                page,
-                'suite.seed',
-                payload,
-            );
-            if (!seeded.selectedDevice || seeded.unknownKeys.length)
-                throw new PrepError(
-                    `suite.seed: selected ${seeded.selectedDevice}, unknown keys ${seeded.unknownKeys.join(', ')}`,
-                    1,
-                );
-            await suiteTool(page, 'suite.goto', { routeName: 'suite-index' });
-        } else {
-            await prepareSettings(page, state.model);
-            await setNetworks(page, state.networks, backend);
-            await onboard(page, state.model, log);
-            await waitForDiscovery(page);
-            for (const passphrase of state.walletPassphrases.slice(1)) {
-                await addHiddenWallet(page, passphrase, log);
-                await waitForDiscovery(page);
-            }
-            if (state.backend.kind === 'regtest' && state.backend.fundBtc)
-                await fundRegtest(page, state.backend.fundBtc, log);
-        }
-        const expected = o.mode === 'seed' ? (seedPayload(state).storage.accounts as unknown[]) : [];
+        if (o.mode === 'seed') await seedInto(page, state, backend);
+        else await onboardInto(page, state, backend, log);
+        const expected = expectedAccounts(state, o.mode);
+        // the store has a seeded wallet at once and routes a moment later; discovery is already complete
         let check = await checkApplied(page);
-        // a seeded wallet's accounts are in the store at once; give a slow app a moment
-        if (o.mode === 'seed')
-            await until(async () => {
-                check = await checkApplied(page);
-
-                return Object.values(check.accounts).reduce((n, c) => n + c, 0) >= expected.length;
-            }, 30000);
         await until(async () => {
             check = await checkApplied(page);
 
-            return check.route !== null;
+            return mismatches(check, expected).length === 0;
         }, 15000);
-        const ok =
-            check.selectedDevice &&
-            state.networks.every(n =>
-                state.walletPassphrases.every(
-                    (_, i) => (check.accounts[`${i}/${n}`] ?? 0) > 0 || !accountsExpected(state, i, n, o.mode),
-                ),
-            );
-        updateWork(o.work, w?.repo ?? '', ww => {
+        const problems = mismatches(check, expected);
+        updateWork(o.work, w.repo, ww => {
             ww.state = {
                 name: state.name,
                 mode: o.mode,
                 target: o.target,
                 appliedAt: new Date().toISOString(),
-                ok,
+                ok: problems.length === 0,
                 check,
             };
         });
-        if (!ok) throw new PrepError(`${state.name} did not apply as expected: ${JSON.stringify(check)}`, 1);
+        if (problems.length) throw new PrepError(`${state.name} did not apply as expected: ${problems.join('; ')}`, 1);
 
         return check;
     } finally {
         await browser.close();
     }
 };
-
-/** Whether wallet `i` should have an account of `network` once the state is applied. */
-const accountsExpected = (state: SuiteState, wallet: number, network: string, mode: 'seed' | 'device'): boolean =>
-    mode === 'device'
-        ? // discovery opens the first account of every enabled network in every wallet
-          true
-        : (state.seedAccounts ?? []).some(a => a.wallet === wallet && a.symbol === network) ||
-          (wallet === 0 && state.syntheticAccounts?.symbol === network && state.syntheticAccounts.count > 0);
 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: suite-states <command> (see the header of shared/states.ts)

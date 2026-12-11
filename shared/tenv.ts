@@ -405,11 +405,13 @@ export const regtest = async (o: RegtestOptions): Promise<string> => {
         );
     } else {
         const st = stateOf(name);
-        if (o.fresh || st === 'absent') {
+        // A stopped sidecar is created anew, never started again: its image's setup fails on the wallet it made the
+        // first time ("Database already exists", exit 4), and its network namespace may be a tenv container's that
+        // was replaced since. Stopped, it serves nobody.
+        if (o.fresh || st !== 'running') {
+            if (st !== 'absent' && !o.fresh) log(`the regtest sidecar ${name} is ${st}: creating it again`);
             docker(['rm', '-f', name], true);
             docker(['run', '-d', '--name', name, '--network', `container:${container}`, REGTEST_IMAGE]);
-        } else if (st !== 'running') {
-            docker(['start', name]);
         }
     }
     const t0 = Date.now();

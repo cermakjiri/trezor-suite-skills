@@ -55,12 +55,12 @@ describe('states from a checkout', () => {
         fs.rmSync(path.join(statesDir, 'broken.ts'));
         await assert.rejects(states.loadStates(dir), /test\/e2e-named-states/);
     });
-    test('a descriptor with a dash, or an account of a wallet the state lacks, is no state', () => {
+    test('says which field makes a value no state: a dash in a descriptor, a wallet the state lacks', () => {
         const dash = { ...STATE, seedAccounts: [{ ...STATE.seedAccounts[0], descriptor: '0x-a' }] };
-        const wallet = { ...STATE, seedAccounts: [{ ...STATE.seedAccounts[0], wallet: 2 }] };
-        assert.equal(states.isSuiteState(STATE), true);
-        assert.equal(states.isSuiteState(dash), false);
-        assert.equal(states.isSuiteState(wallet), false);
+        const wallet = { ...STATE, seedAccounts: [{ ...STATE.seedAccounts[0], wallet: -1 }] };
+        assert.equal(states.stateProblem(STATE), null);
+        assert.match(String(states.stateProblem(dash)), /seedAccounts\[0\] \(a descriptor holds no dash\)/);
+        assert.match(String(states.stateProblem(wallet)), /seedAccounts\[0\]\.wallet: 0 to 1/);
     });
 });
 
@@ -92,6 +92,38 @@ describe('the seed payload', () => {
         assert.deepEqual(a, states.syntheticAccounts('eth', 50, 0));
         assert.equal(new Set(a.map(x => x.descriptor)).size, 50);
         assert.ok(a.every(x => /^0x[0-9a-f]{40}$/.test(x.descriptor)));
+    });
+});
+
+describe('the check after applying', () => {
+    const check = (accounts: Record<string, number>) => ({
+        accounts,
+        devices: 2,
+        selectedDevice: true,
+        route: 'suite-index',
+    });
+    test('seed mode wants exactly the seeded accounts, synthetic ones included', () => {
+        const expected = states.expectedAccounts(STATE as never, 'seed');
+        assert.deepEqual(expected, { exact: true, counts: { '0/eth': 4, '1/eth': 1 } });
+        assert.deepEqual(states.mismatches(check({ '0/eth': 4, '1/eth': 1 }), expected), []);
+        assert.deepEqual(states.mismatches(check({ '0/eth': 1, '1/eth': 1 }), expected), [
+            '0/eth: 1 accounts, 4 expected',
+        ]);
+        assert.deepEqual(states.mismatches(check({ '0/eth': 4, '1/eth': 1, '?/btc': 2 }), expected), [
+            '?/btc: 2 accounts, none expected',
+        ]);
+    });
+    test('device mode wants at least one account per wallet and network', () => {
+        const expected = states.expectedAccounts(STATE as never, 'device');
+        assert.deepEqual(states.mismatches(check({ '0/eth': 3, '1/eth': 1 }), expected), []);
+        assert.deepEqual(states.mismatches(check({ '0/eth': 3 }), expected), [
+            '1/eth: 0 accounts, at least 1 expected',
+        ]);
+    });
+    test('no selected device or no route is a mismatch', () => {
+        const expected = states.expectedAccounts(STATE as never, 'device');
+        const none = { accounts: { '0/eth': 1, '1/eth': 1 }, devices: 1, selectedDevice: false, route: null };
+        assert.deepEqual(states.mismatches(none, expected), ['no device selected', 'no route']);
     });
 });
 
@@ -136,9 +168,16 @@ describe('the observer', () => {
         assert.deepEqual(s.mock, { getAccountInfo: 1 });
         assert.throws(() => observe.summarize(lines, [], 'nope'), /no mark "nope"/);
     });
-    test('the size of a sampled value, never the value', () => {
-        assert.equal(observe.sizeOf([1, 2]), 2);
-        assert.equal(observe.sizeOf({ a: 1 }), 1);
-        assert.equal(observe.sizeOf(null), null);
+    test('without --from, the window starts with the observer: earlier mock calls belong to another run', () => {
+        const lines = [
+            { t: 100, kind: 'info' as const, text: 'actions from suite.actions' },
+            { t: 110, kind: 'action' as const, type: 'a/sync' },
+        ];
+        const s = observe.summarize(lines, [
+            { t: 50, method: 'getAccountInfo' },
+            { t: 120, method: 'getInfo' },
+        ]);
+        assert.deepEqual(s.mock, { getInfo: 1 });
+        assert.deepEqual(s.actions, { 'a/sync': 1 });
     });
 });

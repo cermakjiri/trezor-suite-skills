@@ -47,7 +47,7 @@ bash $D observe summary --work $W --target web --from reconnect --to done
 bash $D observe stop --work $W --target web
 ```
 
-The summary counts, for the window between the marks:
+The summary counts, for the window between the marks (without `--from`, from the observer's start):
 
 - **actions**: Redux action types, from `suite.actions` in builds whose automation tools have it (v2); older builds
   say so and record none;
@@ -56,5 +56,6 @@ The summary counts, for the window between the marks:
 - **websocket requests** by method with `--ws`, on web only: desktop's backends run in Electron's main process;
 - **console errors**, with addresses and ids redacted.
 
-Observe both sides the same way (same state, same steps, same marks) and compare the summaries. Counts on real
+A reload of the page (Settings' resets, an MCP `navigate_page`) is noted, and actions are read from the new page's
+log from then on. Observe both sides the same way (same state, same steps, same marks) and compare the summaries. Counts on real
 backends move with every new block: count on the mock.

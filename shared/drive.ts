@@ -94,6 +94,22 @@ export const suiteTool = async <T = unknown>(page: Page, name: string, params: o
         throw new Error('no ${name} tool: the automation tools gate is off');
     })()`)) as T;
 
+/**
+ * Runs `body` in the page with `state` bound to the live Redux state (suite.services' store), returning only what
+ * the body returns: a projection computed in the page instead of a whole slice serialized and sent over CDP.
+ */
+export const projectState = async <T = unknown>(page: Page, body: string): Promise<T> =>
+    (await page.evaluate(`(() => {
+        const groups = [];
+        const event = new CustomEvent('devtoolstooldiscovery');
+        event.respondWith = group => groups.push(group);
+        window.dispatchEvent(event);
+        const tool = groups.find(g => g && g.name === 'suite')?.tools.find(t => t.name === 'suite.services');
+        if (!tool) throw new Error('no suite.services tool: the automation tools gate is off');
+        const state = tool.execute({ name: 'store' }).getState();
+        ${body}
+    })()`)) as T;
+
 export const dispatch = (page: Page, action: { type: string; payload?: unknown }): Promise<unknown> =>
     suiteTool(page, 'suite.dispatch', { action });
 /** A state path's value; up to 4 MB of JSON (a discovered all-all wallet's accounts are ~200 KB). */
@@ -155,11 +171,24 @@ const SECURE_ELEMENT = ['T3B1', 'T3T1', 'T3W1'];
 const THP = ['T3W1'];
 
 /** Settings an emulator onboarding needs: its firmware trips the hash and revision checks, it has no authenticity. */
+/**
+ * Resolves once Suite hydrated its store. The tools answer before that, and hydration replaces the whole state, so
+ * anything dispatched earlier is lost. The app renders past its loading screen only after hydrating, and a fresh
+ * profile (every app suite-env launches) first shows the analytics consent screen.
+ */
+export const waitForHydration = async (page: Page, timeoutMs = 120000): Promise<void> => {
+    try {
+        await page.getByTestId('@analytics/continue-button').waitFor({ state: 'visible', timeout: timeoutMs });
+    } catch {
+        throw new PrepError(
+            `Suite showed no consent screen in ${timeoutMs / 1000} s: not hydrated, or not a fresh profile`,
+            1,
+        );
+    }
+};
+
 export const prepareSettings = async (page: Page, model: string | null): Promise<void> => {
-    await until(
-        async () => (await suiteTool<{ ready: boolean; route: unknown }>(page, 'suite.ready')).route !== undefined,
-        60000,
-    );
+    await waitForHydration(page);
     const actions = [
         { type: 'suiteSettings/toggleFirmwareHashCheck', payload: false },
         { type: 'suiteSettings/toggleFirmwareRevisionCheck', payload: false },
