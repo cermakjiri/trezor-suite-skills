@@ -24,6 +24,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { isObj, isStr } from './guards.ts';
 import { type Cdp, attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { checkWork, readWork } from './suite-env.ts';
 import { PrepError } from './worktree.ts';
@@ -40,8 +41,6 @@ export interface ObservedLine {
     label?: string;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isStr = (v: unknown): v is string => typeof v === 'string';
 /** A CDP RemoteObject as text: its primitive value, else its description. */
 const textOf = (v: unknown): string => {
     if (!isObj(v)) return '';

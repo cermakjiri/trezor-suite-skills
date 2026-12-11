@@ -26,6 +26,10 @@ The tests go into the trezor-suite checkout of the PR; the gate runs them agains
 
 ## 2. Writing
 
+- **One test per scenario, its assertions from the scenario.** Its state gives the setup, its steps the actions, and
+  its `expect.pr` with the `confirmed` counts the assertions: a count the exploration saw differ is the count the test
+  asserts (e.g. `getAccountInfo` once per account after a reconnect). Assert what the PR does; base failing those
+  assertions is how suite-ab-verify shows the change.
 - **The mocked backend for anything counted.** `blockbookMock` (fixtures.ts) serves fixtures; count requests on it,
   never on real backends, which push new blocks between runs.
 - **Wait for the cause, not for time.** Wait for discovery, for the request count to settle, for the element; a sleep
@@ -44,7 +48,8 @@ bash $G gate --work $W --side pr --from <the checkout> --repeat 3 --model T3W1,T
 In the PR's build clone, with `suite/e2e` of `--from` mirrored in (the clone's own comes back afterwards):
 
 1. ESLint on the files with `ESLINT_RULE_SET=all` (the type-aware rules CI enforces);
-2. the `@trezor/suite-e2e` type-check;
+2. the `@trezor/suite-e2e` type-check, after what `yarn build:essential` would make (the clone's builds made all of
+   it but the transport bridge's library when only web was built; the gate builds that one);
 3. every test on web and on desktop, each model, `--repeat` times, under the machine and emulator locks: web served
    from the build on a free localhost port, desktop with a profile of its own (suite/e2e's launcher would remove your
    desktop Suite's).
@@ -54,4 +59,5 @@ once among the repeats is flaky: find the race (references/shared/flakes.md), fi
 test that has not passed it.
 
 `bash $G run --work $W --side pr --target web --model T3W1 -- <files>` runs one target without the static checks;
-`bash $G show --work $W` lists earlier results.
+`bash $G show --work $W` lists earlier results. Running the same tests on base and sorting the failures is
+suite-ab-verify's job.

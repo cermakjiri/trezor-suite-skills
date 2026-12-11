@@ -22,6 +22,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { type Obj, isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import {
     type Page,
@@ -75,10 +76,6 @@ export interface SuiteState {
     seedAccounts?: SuiteStateAccount[];
     syntheticAccounts?: { symbol: string; count: number };
 }
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isStr = (v: unknown): v is string => typeof v === 'string';
-const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
 const isAccount = (v: unknown): v is SuiteStateAccount =>
     isObj(v) &&
     Number.isInteger(v.wallet) &&

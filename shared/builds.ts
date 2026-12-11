@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { isObj } from './guards.ts';
 import { cloneUsers, perfAbHome, withLock } from './lock.ts';
 import {
     PREP,
@@ -116,7 +117,6 @@ const readJson = (f: string): unknown => {
         return null;
     }
 };
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isTargetRecord = (v: unknown): v is TargetRecord =>
     isObj(v) &&
     typeof v.commit === 'string' &&

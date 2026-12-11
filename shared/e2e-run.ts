@@ -26,6 +26,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, type Target, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import { LEASES, refreshLease, withLock } from './lock.ts';
 import {
@@ -74,8 +75,6 @@ export interface RunSummary {
     setupError?: string;
 }
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 // ANSI colours Playwright puts in error messages
@@ -148,6 +147,27 @@ export const summarizeReport = (report: unknown): { tests: TestResult[]; setupEr
 
 const resultsDir = (work: string): string => path.join(work, 'e2e');
 const summaryFile = (work: string, label: string): string => path.join(resultsDir(work), `${label}.json`);
+const isTestResult = (v: unknown): v is TestResult =>
+    isObj(v) &&
+    isStr(v.file) &&
+    isStr(v.title) &&
+    isStr(v.project) &&
+    ['runs', 'passed', 'failed', 'skipped'].every(k => typeof v[k] === 'number') &&
+    Array.isArray(v.errors) &&
+    v.errors.every(e => isObj(e) && isStr(e.message) && (e.step === null || isStr(e.step)));
+/** A summary this file wrote; anything else in the dir is skipped. */
+export const isRunSummary = (v: unknown): v is RunSummary =>
+    isObj(v) &&
+    isStr(v.label) &&
+    isStr(v.side) &&
+    isStr(v.sha) &&
+    (v.target === 'web' || v.target === 'desktop') &&
+    isStrs(v.models) &&
+    typeof v.repeat === 'number' &&
+    typeof v.exitCode === 'number' &&
+    Array.isArray(v.tests) &&
+    v.tests.every(isTestResult) &&
+    (v.setupError === undefined || isStr(v.setupError));
 export const readSummaries = (work: string): RunSummary[] => {
     const dir = resultsDir(work);
     if (!exists(dir)) return [];
@@ -159,9 +179,7 @@ export const readSummaries = (work: string): RunSummary[] => {
             try {
                 const v: unknown = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
 
-                return isObj(v) && Array.isArray(v.tests) && typeof v.label === 'string'
-                    ? [v as unknown as RunSummary]
-                    : [];
+                return isRunSummary(v) ? [v] : [];
             } catch {
                 return [];
             }
@@ -223,6 +241,8 @@ export const patchElectronLauncher = (clone: string, userData: string): void => 
     fs.writeFileSync(file, text.replace(anchor, `$1appDir,$1${JSON.stringify(`--user-data-dir=${userData}`)},\n`));
 };
 
+/** The Node the clone was built with: yarn runs every bin and script on the Node that started it. */
+const clonesNode = (clone: string): string => nvmrcNode(clone, { sameMajor: true }).bin;
 const nodeEnv = (clone: string): NodeJS.ProcessEnv => {
     const node = nvmrcNode(clone, { sameMajor: true });
     const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${path.dirname(node.bin)}:${process.env.PATH ?? ''}` };
@@ -233,10 +253,43 @@ const nodeEnv = (clone: string): NodeJS.ProcessEnv => {
     return env;
 };
 
+/** Sleeps without returning to the event loop (a signal handler cannot await). */
+const sleepSync = (ms: number): void => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+const groupAlive = (pid: number): boolean => {
+    try {
+        process.kill(-pid, 0);
+
+        return true;
+    } catch {
+        return false;
+    }
+};
+/** Ends a detached child's whole process group and waits for it (10 s, then SIGKILL). */
+const stopGroupSync = (child: ChildProcess | null): void => {
+    const pid = child?.pid;
+    if (!pid || !groupAlive(pid)) return;
+    try {
+        process.kill(-pid, 'SIGTERM');
+    } catch {
+        return;
+    }
+    for (let i = 0; i < 50 && groupAlive(pid); i++) sleepSync(200);
+    if (groupAlive(pid))
+        try {
+            process.kill(-pid, 'SIGKILL');
+        } catch {
+            // gone meanwhile
+        }
+};
+
+/** How long vite preview may take to serve the build. */
+const WEB_START_MS = 60000;
 const serveWeb = async (clone: string, port: number, logFile: string): Promise<ChildProcess> => {
     const app = appPackage(clone, 'web-app').dir;
     const child = spawnDetached(
-        process.execPath,
+        clonesNode(clone),
         [
             yarnPathOf(clone),
             'vite',
@@ -253,24 +306,20 @@ const serveWeb = async (clone: string, port: number, logFile: string): Promise<C
         ],
         { cwd: app, env: { ...nodeEnv(clone), BROWSER: 'none' }, logFile },
     );
-    for (let i = 0; i < 120; i++) {
+    const deadline = Date.now() + WEB_START_MS;
+    while (Date.now() < deadline && child.exitCode === null) {
         try {
             if ((await fetch(`http://localhost:${port}/`, { signal: AbortSignal.timeout(2000) })).ok) return child;
         } catch {
             // not up yet
         }
-        if (child.exitCode !== null) break;
         await sleep(500);
     }
-    throw new PrepError(`the web build did not come up on :${port}, see ${logFile}`, 1);
-};
-const stopGroup = (child: ChildProcess | null): void => {
-    if (!child?.pid) return;
-    try {
-        process.kill(-child.pid, 'SIGTERM');
-    } catch {
-        // gone
-    }
+    stopGroupSync(child);
+    throw new PrepError(
+        `the web build did not come up on :${port} ${child.exitCode === null ? `in ${WEB_START_MS / 1000} s` : `(the server exited with ${child.exitCode})`}, see ${logFile}`,
+        1,
+    );
 };
 
 // ------------------------------------------------------------------ running
@@ -315,16 +364,23 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
     fs.mkdirSync(dir, { recursive: true });
     const report = path.join(dir, `${label}.report.json`);
     fs.rmSync(report, { force: true });
-    const key = `suite-e2e:${o.work}`;
-    let web: ChildProcess | null = null;
-    let held = false;
-    const offSignals = onSignals(() => {
-        stopGroup(web);
-        restoreE2e(record.clone);
-        if (held) releaseResources(key, key);
-    });
+    // this run's own key: two runs of one WORK (base and PR side by side) must not re-enter each other's leases
+    const key = `suite-e2e:${o.work}:${process.pid}`;
+    const node = clonesNode(record.clone);
     // the clone's lock for the whole run: no build of it changes the app, no other run mirrors its tests in
     return withLock(`clone-${record.name}`, { kind: 'e2e', label: `e2e ${label}` }, {}, async () => {
+        let web: ChildProcess | null = null;
+        let tests: ChildProcess | null = null;
+        const cleanUp = (): void => {
+            // the runner first: once the leases are free another session may take the emulator
+            stopGroupSync(tests);
+            stopGroupSync(web);
+            restoreE2e(record.clone);
+            // releases only what this key holds: also the machine taken while the emulator was still awaited
+            releaseResources(key, key);
+        };
+        // set while this process holds the clone: a run killed while it waits for it leaves the clone alone
+        const offSignals = onSignals(cleanUp);
         const refresh = setInterval(() => {
             refreshLease(LEASES.machine.path(), key);
             refreshLease(LEASES.emulator.path(), key);
@@ -344,7 +400,6 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
                 wt: record.clone,
                 log,
             });
-            held = true;
             const env: NodeJS.ProcessEnv = {
                 ...nodeEnv(record.clone),
                 PLAYWRIGHT_JSON_OUTPUT_NAME: report,
@@ -366,6 +421,8 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
                 ...o.models.map(m => `--project=${m}`),
                 `--repeat-each=${o.repeat}`,
                 '--reporter=line,json',
+                // a file tagged @webOnly or @desktopOnly has no tests on the other target: not a failure
+                '--pass-with-no-tests',
                 `--output=${path.join(dir, `${label}-artifacts`)}`,
                 ...(o.grep ? ['--grep', o.grep] : []),
                 ...o.files,
@@ -373,12 +430,15 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
             log(
                 `running ${o.files.join(' ')} on ${o.target} ${o.models.join(',')} × ${o.repeat} against ${record.name}`,
             );
-            const child = spawn(process.execPath, argv, {
+            // a group of its own, so a kill of this process stops yarn, the runner and its workers with it
+            tests = spawn(node, argv, {
                 cwd: record.clone,
                 env,
+                detached: true,
                 stdio: ['ignore', fs.openSync(path.join(dir, `${label}.log`), 'w'), 'inherit'],
             });
-            const exitCode = await waitExit(child);
+            const exitCode = await waitExit(tests);
+            tests = null;
             const parsed = exists(report)
                 ? summarizeReport(JSON.parse(fs.readFileSync(report, 'utf8')))
                 : { tests: [], setupError: `no report: see ${path.join(dir, `${label}.log`)}` };
@@ -399,9 +459,7 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
             return summary;
         } finally {
             clearInterval(refresh);
-            stopGroup(web);
-            restoreE2e(record.clone);
-            if (held) releaseResources(key, key);
+            cleanUp();
             offSignals();
         }
     });
@@ -412,12 +470,14 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
 export const staticChecks = async (o: {
     work: string;
     side: string;
+    /** a target the side is built for: only the clone is needed */
+    target: Target;
     from: string;
     files: string[];
     log?: Log;
 }): Promise<{ lint: number; typecheck: number }> => {
     const log = o.log ?? say;
-    const { record } = await sideRecord(o.work, o.side, 'web');
+    const { record } = await sideRecord(o.work, o.side, o.target);
     const dir = resultsDir(o.work);
     fs.mkdirSync(dir, { recursive: true });
 
@@ -428,7 +488,7 @@ export const staticChecks = async (o: {
             const sh = async (name: string, argv: string[], extra: NodeJS.ProcessEnv = {}): Promise<number> => {
                 const logFile = path.join(dir, `${name}.log`);
                 const code = await waitExit(
-                    spawn(process.execPath, argv, {
+                    spawn(clonesNode(record.clone), argv, {
                         cwd: record.clone,
                         env: { ...env, ...extra },
                         stdio: ['ignore', fs.openSync(logFile, 'w'), fs.openSync(logFile, 'a')],
@@ -446,6 +506,17 @@ export const staticChecks = async (o: {
                 ],
                 { ESLINT_RULE_SET: 'all' },
             );
+            // what `yarn build:essential` makes and the e2e type-check reads: a clone built for desktop has it all,
+            // one built for web only lacks the transport bridge's library
+            if (!exists(path.join(record.clone, 'packages', 'transport-bridge', 'dist')))
+                await withLock('machine', { kind: 'e2e', label: 'transport-bridge build:lib' }, {}, () =>
+                    sh('transport-bridge-build', [
+                        yarnPathOf(record.clone),
+                        'workspace',
+                        '@trezor/transport-bridge',
+                        'build:lib',
+                    ]),
+                );
             const typecheck = await sh('type-check', [
                 yarnPathOf(record.clone),
                 'workspace',
@@ -461,6 +532,13 @@ export const staticChecks = async (o: {
 };
 
 // ------------------------------------------------------------------ CLI
+/** The checkout the command runs in: a worktree's own files, not its main checkout's. */
+export const checkoutHere = (): string => {
+    const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+    if (r.status !== 0) throw new PrepError('not in a trezor-suite checkout: pass --from <checkout>', 2);
+
+    return r.stdout.trim();
+};
 const USAGE = `usage: suite-e2e <command> (see the header of shared/e2e-run.ts)
   run  --work W --side <side|rev> --target web|desktop [--model T3W1,T3T1] [--repeat N] [--grep RE] [--from DIR] [--label NAME] -- <files>
   gate --work W --side <side|rev> [--from DIR] [--repeat N] [--model T3W1,T3T1] [--target web,desktop] -- <files>
@@ -495,7 +573,7 @@ export const main = async (argv: string[]): Promise<number> => {
         const repeat = Number(o.repeat ?? 1);
         if (!Number.isInteger(repeat) || repeat < 1 || repeat > 50) throw new PrepError('--repeat is 1 to 50', 2);
         const models = (o.model ?? 'T3W1').split(',').filter(Boolean);
-        const from = o.from ? path.resolve(o.from) : repoOf(undefined);
+        const from = o.from ? path.resolve(o.from) : checkoutHere();
         switch (cmd) {
             case 'run': {
                 if (!o.side || !files.length) break;
@@ -518,9 +596,11 @@ export const main = async (argv: string[]): Promise<number> => {
             }
             case 'gate': {
                 if (!o.side || !files.length) break;
-                const checks = await staticChecks({ work, side: o.side, from, files });
+                const targets = parseTargets(o.target ?? 'web,desktop');
+                const checks = await staticChecks({ work, side: o.side, target: targets[0] as Target, from, files });
                 let failed = checks.lint !== 0 || checks.typecheck !== 0;
-                for (const target of parseTargets(o.target ?? 'web,desktop')) {
+                let ran = 0;
+                for (const target of targets) {
                     const s = await run({
                         work,
                         side: o.side,
@@ -531,8 +611,17 @@ export const main = async (argv: string[]): Promise<number> => {
                         files,
                         label: `gate-${target}`,
                     });
-                    say(summaryText(s));
+                    say(
+                        s.tests.length
+                            ? summaryText(s)
+                            : `${target}: no tests for this target (@webOnly or @desktopOnly)`,
+                    );
+                    ran += s.tests.reduce((n, t) => n + t.runs, 0);
                     failed ||= s.exitCode !== 0 || !!s.setupError || s.tests.some(t => t.failed > 0);
+                }
+                if (!ran) {
+                    say('no test ran on any target: check the files and their model tags');
+                    failed = true;
                 }
                 say(
                     failed

@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { isObj, isStr, isStrs } from './guards.ts';
 import { prRevisions } from './builds.ts';
 import { main as observeMain, readLines, summarize, type ObservedLine, type Summary } from './observe.ts';
 import { type SuiteState, apply, loadStates, statesCheckout } from './states.ts';
@@ -73,11 +74,6 @@ export const SCENARIO_SHAPE = `{ "v": 1, "pr": <number>, "scenarios": [{
   "observe": { "actions": ["action type prefix"], "mock": ["backend method"], "state": ["state.path"] },
   "expect": { "base": "what base does", "pr": "what the PR does" }, "expectDifference": true (false for a control),
   "existingTests": ["suite/e2e/... or unit test files that cover it already"] }] }`;
-
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isStr = (v: unknown): v is string => typeof v === 'string';
-const isStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
 
 /** Why a scenario is not one this skill can run, or null. */
 export const scenarioProblem = (v: unknown, i: number): string | null => {
@@ -197,6 +193,24 @@ export const touchedNames = (patch: string): string[] => {
 
     return [...names];
 };
+/** The files at `rev` that use each name as a word: one git grep for all of them. */
+export const usages = (repo: string, rev: string, names: string[]): Map<string, Set<string>> => {
+    const out = new Map<string, Set<string>>();
+    if (!names.length) return out;
+    const lines = sh(repo, ['grep', '-o', '-w', ...names.flatMap(n => ['-e', n]), rev, '--', '*.ts', '*.tsx']);
+    for (const line of lines.split('\n')) {
+        // <rev>:<file>:<name>
+        const rest = line.slice(rev.length + 1);
+        const at = rest.lastIndexOf(':');
+        if (at < 0) continue;
+        const name = rest.slice(at + 1);
+        const set = out.get(name) ?? new Set<string>();
+        set.add(rest.slice(0, at));
+        out.set(name, set);
+    }
+
+    return out;
+};
 const packageOf = (repo: string, rev: string, file: string): string => {
     for (let dir = path.dirname(file); dir && dir !== '.'; dir = path.dirname(dir)) {
         const text = sh(repo, ['show', `${rev}:${dir}/package.json`]);
@@ -241,35 +255,25 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
     out.push('## Changed files', '');
     for (const f of files) out.push(`- \`${f.file}\` +${f.added} −${f.removed}${isTest(f.file) ? ' (test)' : ''}`);
     out.push('', '## Changed code, its callers and the tests near it', '');
-    const allNames = new Set<string>();
-    for (const f of files.filter(x => isSource(x.file))) {
-        const patch = sh(repo, ['diff', '-U0', range, '--', f.file]);
-        const names = touchedNames(patch);
-        names.forEach(n => allNames.add(n));
+    const sources = files.filter(x => isSource(x.file));
+    const touched = new Map(sources.map(f => [f.file, touchedNames(sh(repo, ['diff', '-U0', range, '--', f.file]))]));
+    const allNames = new Set([...touched.values()].flat());
+    const usedIn = usages(repo, pr.head, [...allNames]);
+    for (const f of sources) {
+        const names = touched.get(f.file) ?? [];
         out.push(`### \`${f.file}\` (${packageOf(repo, pr.head, f.file)})`, '');
         if (names.length) out.push(`Touched: ${names.map(n => `\`${n}\``).join(', ')}`, '');
-        for (const n of names.slice(0, 8)) {
-            const callers = sh(repo, ['grep', '-l', '-w', n, pr.head, '--', '*.ts', '*.tsx'])
-                .split('\n')
-                .filter(Boolean)
-                .map(l => l.replace(`${pr.head}:`, ''))
-                .filter(c => c !== f.file);
-            const tests = callers.filter(isTest);
+        for (const n of names) {
+            const callers = [...(usedIn.get(n) ?? [])].filter(c => c !== f.file).sort();
+            const list = (xs: string[]): string =>
+                `${xs
+                    .slice(0, 10)
+                    .map(c => `\`${c}\``)
+                    .join(', ')}${xs.length > 10 ? `, +${xs.length - 10}` : ''}`;
             const code = callers.filter(c => !isTest(c));
-            if (code.length)
-                out.push(
-                    `- \`${n}\` is used in ${code
-                        .slice(0, 10)
-                        .map(c => `\`${c}\``)
-                        .join(', ')}${code.length > 10 ? `, +${code.length - 10}` : ''}`,
-                );
-            if (tests.length)
-                out.push(
-                    `- \`${n}\` is tested in ${tests
-                        .slice(0, 10)
-                        .map(c => `\`${c}\``)
-                        .join(', ')}`,
-                );
+            const tests = callers.filter(isTest);
+            if (code.length) out.push(`- \`${n}\` is used in ${list(code)}`);
+            if (tests.length) out.push(`- \`${n}\` is tested in ${list(tests)}`);
         }
         out.push('');
     }

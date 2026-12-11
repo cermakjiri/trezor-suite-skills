@@ -23,6 +23,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { isObj, isStr } from './guards.ts';
 import {
     type BuildRecord,
     type PrRevisions,
@@ -130,9 +131,6 @@ export interface Work {
     };
 }
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isStr = (v: unknown): v is string => typeof v === 'string';
 const optional = (v: unknown, is: (x: unknown) => boolean): boolean => v === undefined || is(v);
 const isSide = (v: unknown): boolean => isObj(v) && isStr(v.sha) && (v.profile === 'e2e' || v.profile === 'plain');
 const isApp = (v: unknown): v is AppState =>
