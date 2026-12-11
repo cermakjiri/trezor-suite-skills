@@ -1,0 +1,20 @@
+[
+  { "query": "does PR 36028 break any e2e tests compared to develop? run them on both builds", "should_trigger": true },
+  {
+    "query": "run the new tests on base and on the PR and tell me which failures the PR causes",
+    "should_trigger": true
+  },
+  { "query": "prove the new backend-connect-sync tests fail without the fix and pass with it", "should_trigger": true },
+  {
+    "query": "these e2e failures on my branch: are they mine, flaky, or already broken on develop?",
+    "should_trigger": true
+  },
+  { "query": "verify it didn't break anything compared to the target branch, web and desktop", "should_trigger": true },
+  { "query": "make me a table of base vs PR e2e results for the PR comment", "should_trigger": true },
+  { "query": "write e2e tests for the scenarios", "should_trigger": false },
+  { "query": "why did the e2e job fail on CI for my PR?", "should_trigger": false },
+  { "query": "is the PR faster than develop?", "should_trigger": false },
+  { "query": "did my last commit make the bundle bigger?", "should_trigger": false },
+  { "query": "run the jest unit tests of wallet-core", "should_trigger": false },
+  { "query": "fix the flaky send-doge e2e test", "should_trigger": false }
+]

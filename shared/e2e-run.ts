@@ -164,10 +164,24 @@ export const isRunSummary = (v: unknown): v is RunSummary =>
     (v.target === 'web' || v.target === 'desktop') &&
     isStrs(v.models) &&
     typeof v.repeat === 'number' &&
+    isStrs(v.files) &&
+    isStr(v.at) &&
     typeof v.exitCode === 'number' &&
     Array.isArray(v.tests) &&
     v.tests.every(isTestResult) &&
     (v.setupError === undefined || isStr(v.setupError));
+/** The summary of the run labelled `label` in WORK, or null. */
+export const readSummary = (work: string, label: string): RunSummary | null => {
+    try {
+        const v: unknown = JSON.parse(fs.readFileSync(summaryFile(work, label), 'utf8'));
+
+        return isRunSummary(v) ? v : null;
+    } catch {
+        return null;
+    }
+};
+export const removeSummary = (work: string, label: string): void =>
+    fs.rmSync(summaryFile(work, label), { force: true });
 export const readSummaries = (work: string): RunSummary[] => {
     const dir = resultsDir(work);
     if (!exists(dir)) return [];

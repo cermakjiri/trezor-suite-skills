@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "flakes": [
+    {
+      "id": "t3w1-autoconnect",
+      "title": "T3W1: automatic connection is not confirmed",
+      "models": ["T3W1"],
+      "step": "allowAutoconnect|enableAutoconnect",
+      "message": "confirm on device|connect automatically|Timeout",
+      "doc": "flakes.md#t3w1-automatic-connection-is-not-confirmed"
+    },
+    {
+      "id": "first-discovery-race",
+      "title": "Networks enabled while the first discovery runs are never offered for activation",
+      "step": "changeNetworks|activateCoins|activate",
+      "message": "Timeout|toBeVisible|activate",
+      "doc": "flakes.md#networks-enabled-while-the-first-discovery-runs-are-never-offered-for-activation"
+    },
+    {
+      "id": "t3t1-hidden-wallet-setup",
+      "title": "T3T1: the hidden wallet's setup stalls",
+      "models": ["T3T1"],
+      "step": "addUnusedHiddenWallet|addHiddenWallet|confirmPassphraseOnDevice",
+      "message": "The next screen shows your passphrase|Timeout|confirm on device",
+      "doc": "flakes.md#t3t1-the-hidden-wallets-setup-stalls"
+    }
+  ]
+}

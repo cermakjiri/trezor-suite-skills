@@ -3,7 +3,9 @@
 Failures of suite/e2e tests that come from the test setup or the environment, not from the change under test. Each
 has a signature (what the failure says), the cause and the guard that keeps a test clear of it. suite-ab-verify labels
 a failure that matches one of them as a known flake (`shared/flakes.json`, the same entries in machine form);
-suite-e2e-author's tests use the guards. Add an entry once a failure is understood, with the run that showed it.
+suite-e2e-author's tests use the guards. Add an entry once a failure is understood, with the run that showed it, here
+and in `shared/flakes.json` (its step and message patterns, case-insensitive regular expressions that must both match,
+and the models it happens on).
 
 ## T3W1: automatic connection is not confirmed
 
