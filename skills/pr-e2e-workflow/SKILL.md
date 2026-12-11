@@ -23,7 +23,10 @@ bash $F run  --work $W     # runs the steps it can, until one needs you
 ```
 
 Run each as one plain command with the sandbox off. After a session was killed, `next` (or `run`) says which step it
-was in, and `run` repeats that step: each one is safe to repeat.
+was in, and `run` repeats that step: each one is safe to repeat. A second `run` of the same WORK waits for the first.
+
+`--from` is the PR's branch: the builds are of the PR's head, and only its `suite/e2e` (the tests) is taken from the
+checkout, so other changes there stop the workflow at `tests`.
 
 ## The loop
 
@@ -40,7 +43,8 @@ was in, and `run` repeats that step: each one is safe to repeat.
      `bash $F start <pr> --work $W --from <checkout> --push [--comment --agent "<Model> <Version>"]`, then `run`.
 3. A step that fails stops the run with its log: fix the cause (a failing test, a lint error, a check) and `run` again.
    Steps after a changed input run again by themselves: an edited test reruns the gate and the verification, new
-   commits on the PR rebuild and recheck.
+   app commits on the PR rebuild and recheck (the workflow's own push of the tests does not). Exit 3: CI is still
+   pending, `run` again later.
 
 Nothing is pushed or commented unless `start` was given `--push` / `--comment`, which says the user asked. Follow the
 repo's GitHub write rules; never approve or merge.

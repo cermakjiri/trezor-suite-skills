@@ -29,8 +29,10 @@
  * chained with the step before it, so a change upstream (new commits on the PR, an edited test) makes the steps after
  * it run again. `run` marks the step it is in; when a later `next` or `run` finds the mark of a process that is gone,
  * it says the run was killed there, and that step runs again: each step is safe to repeat.
- * Exit codes: 0 done or waiting for the agent, 1 a step failed, 2 usage or a refusal, 3 another run is going.
+ * One run of a WORK at a time: a second `run` waits for the first.
+ * Exit codes: 0 done or waiting for the agent, 1 a step failed, 2 usage or a refusal, 3 CI still pending.
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +44,7 @@ import { type Target, find, parseTargets } from './builds.ts';
 import { isAgentName, main as deliverMain } from './deliver.ts';
 import { MODELS, main as e2eMain, testFiles } from './e2e-run.ts';
 import { check as checkScenarios, main as scenariosMain, readScenarios } from './scenarios.ts';
+import { withLock } from './lock.ts';
 import { main as envMain, checkWork, isAlive, readWork, updateWork } from './suite-env.ts';
 import { PrepError, git, mainCheckout } from './worktree.ts';
 
@@ -173,12 +176,31 @@ const existingE2e = (c: Ctx): string[] => {
     ].sort();
 };
 const dirtOf = (from: string): string => git(['status', '--porcelain', '--untracked-files=all'], from);
+const hasCommit = (from: string, sha: string): boolean =>
+    spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: from }).status === 0;
+/** Files that differ between two states of the checkout outside suite/e2e (null: a commit is not here). */
+const appFiles = (from: string, a: string, b?: string): string[] | null =>
+    hasCommit(from, a) && (!b || hasCommit(from, b))
+        ? git(['diff', '--name-only', a, ...(b ? [b] : [])], from)
+              .split('\n')
+              .filter(f => f && !f.startsWith('suite/e2e/'))
+        : null;
+/**
+ * The PR head whose app the builds are: the head GitHub has now, unless it adds only e2e tests to the head the builds
+ * were made of (the workflow's own push of the tests, say), which leaves the builds as they are.
+ */
+export const appHead = (c: Ctx): string => {
+    const built = readWork(c.work)?.pr?.head;
+    const live = c.head() ?? built ?? '?';
+
+    return built && live !== built && appFiles(c.s.from, built, live)?.length === 0 ? built : live;
+};
 
 export const STEPS: Step[] = [
     {
         id: 'env',
         by: 'run',
-        inputs: c => `${c.s.pr} ${c.head() ?? readWork(c.work)?.pr?.head ?? '?'} ${csv(c.s.targets)}`,
+        inputs: c => `${c.s.pr} ${appHead(c)} ${csv(c.s.targets)}`,
         valid: c => {
             const w = readWork(c.work);
 
@@ -266,11 +288,17 @@ export const STEPS: Step[] = [
                 return `write the tests in ${c.s.from}/suite/e2e (the suite-e2e-author skill), then pr-e2e-workflow tests --work ${c.work} -- <files>`;
             try {
                 testFiles(c.s.from, c.s.tests);
-
-                return null;
             } catch (e) {
                 return `${(e as Error).message}: name the tests again with pr-e2e-workflow tests`;
             }
+            // the gate and the verification run the builds of the PR's head with this checkout's suite/e2e only
+            const built = readWork(c.work)?.pr?.head;
+            const changed = built ? appFiles(c.s.from, built) : [];
+            if (changed === null) return `${c.s.from} lacks the PR's head ${built}: check out the PR's branch there`;
+            if (changed.length)
+                return `${c.s.from} differs from the PR's head ${built?.slice(0, 10)} outside suite/e2e (${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', …' : ''}), and the builds are of that head: bring the checkout to the PR's head plus the tests (an app change of its own goes to the PR first, with the user's ask), then run`;
+
+            return null;
         },
     },
     {
@@ -466,54 +494,70 @@ const statusText = (st: Status, s: WorkflowState, work: string): string => {
 };
 
 // ------------------------------------------------------------------ run
-export const runSteps = async (work: string, steps: Step[] = STEPS, log: Log = say): Promise<number> => {
-    for (;;) {
-        const c = ctxOf(work);
-        const r = runningOf(c.s);
-        if (r?.live) throw new PrepError(`another run of ${work} is in ${r.text}`, 3);
-        if (r) log(`the last run was killed in ${r.text}: it runs again`);
-        const st = await evaluate(steps, c);
-        if (!st.next) {
-            saveState(work, s => {
-                delete s.running;
-            });
-            log('ALL DONE');
+/**
+ * Runs the steps from the first one not done until one needs the agent, a step fails, or all are done. One run of a
+ * WORK at a time: a second one waits in line for the first (shared/lock.ts drops the place of a process that died).
+ */
+export const runSteps = (work: string, steps: Step[] = STEPS, log: Log = say): Promise<number> => {
+    let waiting = false;
 
-            return 0;
-        }
-        if (st.next.by === 'agent') {
-            saveState(work, s => {
-                delete s.running;
-            });
-            log(`NEXT for the agent: ${st.next.id}: ${st.next.task}`);
+    return withLock(
+        `workflow-${hash([work])}`,
+        { kind: 'workflow', label: `pr-e2e-workflow run ${work}` },
+        {
+            onWait: () => {
+                if (!waiting) log(`waiting for another run of ${work} to end`);
+                waiting = true;
+            },
+        },
+        async () => {
+            for (let first = true; ; first = false) {
+                const c = ctxOf(work);
+                // under the lock, another process's mark is one that was killed
+                if (first && c.s.running) log(`the last run was killed in ${runningOf(c.s)?.text}: it runs again`);
+                const st = await evaluate(steps, c);
+                if (!st.next || st.next.by === 'agent') {
+                    saveState(work, s => {
+                        delete s.running;
+                    });
+                    log(st.next ? `NEXT for the agent: ${st.next.id}: ${st.next.task}` : 'ALL DONE');
 
-            return 0;
-        }
-        const step = steps.find(x => x.id === st.next?.id);
-        if (!step?.run) throw new PrepError(`step ${st.next.id} has nothing to run`, 1);
-        const { id, fingerprint } = st.next;
-        saveState(work, s => {
-            s.running = { step: id, pid: process.pid, at: new Date().toISOString() };
-        });
-        log(`== ${id}: ${st.next.command ?? ''}`);
-        let code: number;
-        try {
-            code = await step.run(c);
-        } finally {
-            // a process killed here leaves the mark, which is how the next run knows
-            saveState(work, s => {
-                delete s.running;
-            });
-        }
-        if (code !== 0) {
-            log(`${id} FAILED (exit ${code}): fix it (or ask the user), then pr-e2e-workflow run --work ${work}`);
+                    return 0;
+                }
+                const step = steps.find(x => x.id === st.next?.id);
+                if (!step?.run) throw new PrepError(`step ${st.next.id} has nothing to run`, 1);
+                const { id, fingerprint } = st.next;
+                saveState(work, s => {
+                    s.running = { step: id, pid: process.pid, at: new Date().toISOString() };
+                });
+                log(`== ${id}: ${st.next.command ?? ''}`);
+                let code: number;
+                try {
+                    code = await step.run(c);
+                } finally {
+                    // a process killed here leaves the mark, which is how the next run knows
+                    saveState(work, s => {
+                        if (s.running?.pid === process.pid) delete s.running;
+                    });
+                }
+                if (id === 'ci' && code === 3) {
+                    log(`ci is still pending: pr-e2e-workflow run --work ${work} again later`);
 
-            return code === 2 ? 2 : 1;
-        }
-        saveState(work, s => {
-            s.steps[id] = { at: new Date().toISOString(), fingerprint };
-        });
-    }
+                    return 3;
+                }
+                if (code !== 0) {
+                    log(
+                        `${id} FAILED (exit ${code}): fix it (or ask the user), then pr-e2e-workflow run --work ${work}`,
+                    );
+
+                    return code === 2 ? 2 : 1;
+                }
+                saveState(work, s => {
+                    s.steps[id] = { at: new Date().toISOString(), fingerprint };
+                });
+            }
+        },
+    );
 };
 
 // ------------------------------------------------------------------ CLI

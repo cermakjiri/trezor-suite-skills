@@ -9,6 +9,34 @@ import { after, describe, test } from 'node:test';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-deliver-test-'));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
+process.env.PERF_AB_HOME = path.join(dir, 'home');
+
+/** A repo with an `app` file and suite/e2e, committed as `base`; `commit` adds a commit and returns its sha. */
+const repoAt = (name: string) => {
+    const repo = path.join(dir, name);
+    fs.mkdirSync(path.join(repo, 'suite', 'e2e'), { recursive: true });
+    const git = (...args: string[]) => {
+        const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+            cwd: repo,
+            encoding: 'utf8',
+        });
+        assert.equal(r.status, 0, r.stderr);
+
+        return r.stdout.trim();
+    };
+    git('init', '--quiet', '--initial-branch=main');
+    const commit = (file: string, text: string): string => {
+        fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(repo, file), text);
+        git('add', '-A');
+        git('commit', '--quiet', '-m', file);
+
+        return git('rev-parse', 'HEAD');
+    };
+    commit('app.ts', 'a\n');
+
+    return { repo, git, commit };
+};
 
 const deliver = await import('../deliver.ts');
 const workflow = await import('../workflow.ts');
@@ -40,12 +68,41 @@ describe('pr-deliver', () => {
         assert.equal(plan('r', false, true), 'force');
     });
     test('the comment starts with the agent’s name and version, once, and ends with the marker', () => {
-        assert.equal(deliver.isAgentName('Claude Opus 5.5'), true);
-        assert.equal(deliver.isAgentName('claude-opus-5.5'), false);
-        assert.equal(deliver.isAgentName('Claude'), false);
+        for (const name of ['Claude Opus 5.5', 'GPT-6.2 Sol', 'GPT-5.3-Codex', 'Gemini 3.8 Flash', 'MAI Code 2 Flash'])
+            assert.equal(deliver.isAgentName(name), true, name);
+        for (const name of ['claude-opus-5.5', 'Claude', 'Claude "5"'])
+            assert.equal(deliver.isAgentName(name), false, name);
         const body = deliver.commentBody('Claude Opus 5.5', 'Base `a`, PR `b`.\n');
         assert.equal(body, `🤖 Agent Claude Opus 5.5: Base \`a\`, PR \`b\`.\n\n${deliver.MARKER}\n`);
         assert.equal(deliver.commentBody('Claude Opus 5.5', body), body);
+    });
+    test('a branch with a merge commit is checked merged into the tip, which git replay refuses', () => {
+        const { repo, git, commit } = repoAt('merges');
+        git('checkout', '--quiet', '-b', 'pr');
+        commit('feature.ts', 'f\n');
+        git('checkout', '--quiet', 'main');
+        commit('develop1.ts', '1\n');
+        git('checkout', '--quiet', 'pr');
+        git('merge', '--quiet', '--no-edit', 'main');
+        const head = git('rev-parse', 'HEAD');
+        git('checkout', '--quiet', 'main');
+        const tip = commit('develop2.ts', '2\n');
+        const replay = spawnSync('git', ['replay', '--ref-action=print', '--onto', tip, `${tip}~1..${head}`], {
+            cwd: repo,
+            encoding: 'utf8',
+        });
+        assert.notEqual(replay.status, 0);
+        const merged = deliver.mergeInto(repo, head, tip);
+        assert.ok(merged);
+        assert.equal(git('rev-parse', `${merged}^1`), tip);
+        assert.equal(git('rev-parse', `${merged}^2`), head);
+        assert.equal(git('ls-tree', '--name-only', merged), 'app.ts\ndevelop1.ts\ndevelop2.ts\nfeature.ts');
+        // the same inputs give the same commit, which a ref keeps for the clone that checks it
+        assert.equal(deliver.mergeInto(repo, head, tip), merged);
+        assert.equal(git('rev-parse', `refs/suite-env/replayed/${merged}`), merged);
+        git('checkout', '--quiet', '-b', 'clash', `${tip}~2`);
+        commit('develop2.ts', 'other\n');
+        assert.equal(deliver.mergeInto(repo, git('rev-parse', 'HEAD'), tip), null);
     });
     test('CI fails on a failed or cancelled job, is pending while one runs or none reported, else passes', () => {
         const run = (bucket: string) => ({ name: bucket, bucket, link: 'https://github.com/o/r/actions/runs/1/job/2' });
@@ -87,7 +144,7 @@ describe('pr-e2e-workflow', () => {
             blocked: async () => (agentDone ? null : 'write the scenarios'),
         },
         { id: 'gate', by: 'run', inputs: () => inputs.b, run: async () => (ran.push('gate'), failB ? 1 : 0) },
-    ] as unknown as Parameters<typeof workflow.runSteps>[1];
+    ] as unknown as NonNullable<Parameters<typeof workflow.runSteps>[1]>;
     const work = path.join(dir, 'work');
     const state = () => JSON.parse(fs.readFileSync(path.join(work, 'work.json'), 'utf8')).workflow;
     const write = (extra: object = {}) => {
@@ -162,14 +219,44 @@ describe('pr-e2e-workflow', () => {
         assert.deepEqual(ran, ['gate']);
         assert.equal(state().running, undefined);
     });
-    test('a run of the same WORK in a live process is refused', async () => {
-        const sleeper = spawnSync('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8' });
-        const pid = Number(sleeper.stdout.trim());
-        try {
-            write({ running: { step: 'gate', pid, at: '2026-12-11T08:00:00.000Z' } });
-            await assert.rejects(workflow.runSteps(work, steps, log), /another run of .* is in gate/);
-        } finally {
-            process.kill(pid);
-        }
+    test('a second run of the same WORK waits for the first, and then finds its steps done', async () => {
+        ran.length = 0;
+        inputs.b = '4';
+        let release = (): void => undefined;
+        const held = new Promise<void>(resolve => {
+            release = resolve;
+        });
+        const slow = steps.map(x =>
+            x.id === 'gate' ? { ...x, run: async () => (ran.push('gate'), await held, 0) } : x,
+        ) as typeof steps;
+        const first = workflow.runSteps(work, slow, log);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        lines.length = 0;
+        const second = workflow.runSteps(work, slow, log);
+        await new Promise(resolve => setTimeout(resolve, 600));
+        assert.deepEqual(ran, ['gate']);
+        assert.match(lines.join('\n'), /waiting for another run of .* to end/);
+        release();
+        assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+        assert.deepEqual(ran, ['gate']);
+    });
+    test('a push of tests only leaves the builds as they are; a change to the app does not', () => {
+        const { repo, commit } = repoAt('pushed');
+        const built = commit('suite/e2e/tests/a.test.ts', 'a\n');
+        const tests = commit('suite/e2e/tests/b.test.ts', 'b\n');
+        const app = commit('app.ts', 'b\n');
+        const prWork = path.join(dir, 'pr-work');
+        fs.mkdirSync(prWork, { recursive: true });
+        fs.writeFileSync(
+            path.join(prWork, 'work.json'),
+            JSON.stringify({ v: 1, repo, sides: {}, apps: {}, pr: { pr: 1, head: built, base: built } }),
+        );
+        const ctx = (live: string) =>
+            ({ work: prWork, s: { from: repo }, head: () => live }) as unknown as Parameters<
+                typeof workflow.appHead
+            >[0];
+        assert.equal(workflow.appHead(ctx(tests)), built);
+        assert.equal(workflow.appHead(ctx(app)), app);
+        assert.equal(workflow.appHead(ctx('f'.repeat(40))), 'f'.repeat(40));
     });
 });

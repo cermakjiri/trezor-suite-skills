@@ -9,19 +9,23 @@
  *   pr-deliver status  --work W
  *
  * check    The checkout's HEAD, committed (a tree with changes is refused: they would not be pushed), against the
- *          base branch's tip now. When the base moved on, HEAD is replayed onto its tip (a conflict stops here) and
- *          the checks run on that commit, which is what CI merges. In a clone of it (shared/builds.ts: installed, no
- *          app build): message-system, app-assets and transport-bridge build:lib (what type-checks and tests read),
- *          then per changed package its type-check and the unit tests related to its changed files, then ESLint with
- *          ESLINT_RULE_SET=all on the changed files.
+ *          base branch's tip now. When the base moved on, HEAD is replayed onto its tip (merged into it, as CI does,
+ *          when HEAD has merge commits; a conflict stops here) and the checks run on that commit. In a clone of it
+ *          (shared/builds.ts: installed, no app build): the prerequisites (message-system's build:lib, app-assets
+ *          and transport-bridge as builds.ts prepares them; the guide only when the clone has none), then per changed
+ *          package its type-check and the unit tests related to its changed files, then ESLint with
+ *          ESLINT_RULE_SET=all on the changed files. Every check runs even after one failed, so one run lists all
+ *          failures; changed files under no package (the lockfile, root configs) are listed as not covered.
  * push     HEAD to the branch, after a passing check of this HEAD and while the branch is where the check saw it:
  *          fast-forward only. --force-with-lease (only when the user asked) for a branch HEAD does not contain,
  *          leased on the commit the check saw. --rebase first rebases HEAD onto the tip the check ran against and
- *          pushes only when the result is the tree the check passed.
+ *          pushes only when the result is the tree the check passed; a push it would refuse is refused before the
+ *          rebase, and a push that fails after it puts HEAD back.
  * comment  The PR comment, starting with the agent's prefix (`🤖 Agent <Model> <Version>:`), from --body-file or by
  *          default from WORK/abverify/results.md. A marker in it lets a later run edit that comment instead of adding
  *          another.
- * ci       The PR's checks for its current head; --wait polls until none is pending.
+ * ci       The PR's checks for its current head, once that head contains the last push; --wait polls until none
+ *          is pending.
  *
  * State: WORK/deliver/state.json; logs: WORK/deliver/*.log. Exit codes: 0 ok, 1 failed (a check, the push, a CI job),
  * 2 usage or a refusal, 3 CI still pending when --wait ran out.
@@ -38,7 +42,9 @@ import { checkoutHere } from './e2e-run.ts';
 import { withLock } from './lock.ts';
 import { checkWork } from './suite-env.ts';
 import {
+    PREP,
     PrepError,
+    appPackage,
     git,
     gitFetch,
     hasScript,
@@ -70,8 +76,11 @@ export interface CheckState {
     remote: string | null;
     tip: string;
     behind: number;
-    /** HEAD replayed onto the tip, when it was behind */
+    /** HEAD on the tip when it was behind: replayed onto it, or merged into it (`merged`) when it has merges */
     replayed: string | null;
+    merged?: boolean;
+    /** changed files under no package (the lockfile, root configs): no check covers them */
+    uncovered?: string[];
     /** the commit the checks ran on, and its tree */
     checked: string;
     checkedTree: string;
@@ -172,12 +181,66 @@ const CODE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const slug = (s: string): string => s.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|-+$/g, '');
 const readyClone = (r: BuildRecord | null): BuildRecord | null =>
     r && (r.installedAt || Object.keys(r.targets).length) ? r : null;
-// what type-checks and unit tests read that a fresh install lacks (yarn build:essential, and message-system's types)
-const PREREQS: [string, string, string][] = [
-    ['message-system build:lib', '@suite-common/message-system', 'suite-common/message-system'],
-    ['app-assets build:lib', '@app/app-assets', '@app/app-assets'],
-    ['transport-bridge build:lib', '@trezor/transport-bridge', 'packages/transport-bridge'],
+/**
+ * What type-checks and unit tests read that a fresh install lacks: message-system's build:lib (its types too), and
+ * app-assets and transport-bridge as builds.ts prepares them. The guide is cloned over the network, so only once.
+ */
+const prereqs = (clone: string): [string, string[], string][] => [
+    [
+        'message-system build:lib',
+        ['workspace', '@suite-common/message-system', 'build:lib'],
+        'suite-common/message-system',
+    ],
+    ...PREP['app-assets'].map(([label, argv, , dir]): [string, string[], string] => [label, argv, dir]),
+    ...(fs.existsSync(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json'))
+        ? []
+        : [
+              ['prep app-assets guide', ['workspace', '@app/app-assets', 'guide-pull-content'], '@app/app-assets'] as [
+                  string,
+                  string[],
+                  string,
+              ],
+          ]),
+    ...PREP['transport-bridge'].map(([label, argv, , dir]): [string, string[], string] => [label, argv, dir]),
 ];
+
+/**
+ * HEAD merged into the tip, as CI merges a PR (git replay takes no merge commits), as a fixed identity with HEAD's
+ * committer date so the same inputs give the same commit; null on a conflict.
+ */
+export const mergeInto = (from: string, head: string, tip: string): string | null => {
+    const tree = spawnSync('git', ['-c', 'core.fsmonitor=false', 'merge-tree', '--write-tree', tip, head], {
+        cwd: from,
+        encoding: 'utf8',
+    });
+    if (tree.status === 1) return null;
+    if (tree.status !== 0) throw new PrepError(`git merge-tree failed: ${tree.stderr.trim()}`, 1);
+    const date = git(['show', '-s', '--format=%cI', head], from);
+    const who = { NAME: 'pr-deliver', EMAIL: 'pr-deliver@localhost', DATE: date };
+    const c = spawnSync(
+        'git',
+        ['commit-tree', tree.stdout.split('\n')[0] ?? '', '-p', tip, '-p', head, '-m', `merge ${head} into ${tip}`],
+        {
+            cwd: from,
+            encoding: 'utf8',
+            env: {
+                ...process.env,
+                ...Object.fromEntries(
+                    Object.entries(who).flatMap(([k, v]) => [
+                        [`GIT_AUTHOR_${k}`, v],
+                        [`GIT_COMMITTER_${k}`, v],
+                    ]),
+                ),
+            },
+        },
+    );
+    if (c.status !== 0) throw new PrepError(`git commit-tree failed: ${c.stderr.trim()}`, 1);
+    const sha = c.stdout.trim();
+    // a ref keeps it from gc and lets a clone fetch it, as builds.ts's replays
+    git(['update-ref', `refs/suite-env/replayed/${sha}`, sha], from);
+
+    return sha;
+};
 
 export const check = async (o: { work: string; from: string; dest: Destination; log?: Log }): Promise<CheckState> => {
     const log = o.log ?? say;
@@ -223,17 +286,24 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
         `HEAD ${short(head)}, origin/${dest.branch} ${short(remote)}, ${dest.baseRef} ${short(tip)} (${behind} behind)`,
     );
     if (behind > 0) {
+        const mergeBase = git(['merge-base', head, tip], from);
+        state.merged = git(['rev-list', '--merges', '--count', `${mergeBase}..${head}`], from) !== '0';
         try {
-            state.replayed = replayOnto(from, git(['merge-base', head, tip], from), head, tip);
+            state.replayed = state.merged ? mergeInto(from, head, tip) : replayOnto(from, mergeBase, head, tip);
         } catch (e) {
             state.problem = `HEAD does not rebase onto ${dest.baseRef} without conflicts: ${(e as Error).message}`;
+        }
+        if (!state.replayed) {
+            state.problem ??= `HEAD does not merge into ${dest.baseRef} without conflicts`;
             log(state.problem);
 
             return save();
         }
         state.checked = state.replayed;
         state.checkedTree = git(['rev-parse', `${state.replayed}^{tree}`], from);
-        log(`checking HEAD replayed onto ${dest.baseRef}: ${short(state.replayed)}`);
+        log(
+            `checking HEAD ${state.merged ? 'merged into' : 'replayed onto'} ${dest.baseRef}: ${short(state.replayed)}`,
+        );
     }
     const changed = git(['diff', '--name-only', tip, state.checked], from).split('\n').filter(Boolean);
     const present = new Set(
@@ -280,9 +350,9 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
 
                     return s;
                 });
-            for (const [label, pkg, wsDir] of PREREQS) {
-                if (!hasScript(clone, resolveAppDir(clone, wsDir), 'build:lib')) continue;
-                const s = await step(label, [yarn, ...resolveAppArgv(clone, ['workspace', pkg, 'build:lib'])]);
+            for (const [label, argv, wsDir] of prereqs(clone)) {
+                if (!hasScript(clone, resolveAppDir(clone, wsDir), argv.at(-1) ?? '')) continue;
+                const s = await step(label, [yarn, ...resolveAppArgv(clone, argv)]);
                 if (s.code !== 0) {
                     state.problem = `${label} failed: the checks need it`;
 
@@ -295,6 +365,10 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
                 .map(f => path.dirname(f))
                 .filter(d => d !== '.');
             const groups = groupByPackage(changed, packageDirs);
+            const grouped = new Set([...groups.values()].flat());
+            state.uncovered = changed.filter(f => !grouped.has(f));
+            if (state.uncovered.length)
+                log(`not covered by any check (under no package): ${state.uncovered.join(', ')}`);
             for (const [pkgDir, files] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
                 if (!fs.existsSync(path.join(clone, pkgDir, 'package.json'))) continue;
                 const pkg = JSON.parse(fs.readFileSync(path.join(clone, pkgDir, 'package.json'), 'utf8')) as {
@@ -366,36 +440,35 @@ export const push = async (o: {
         throw new PrepError(`origin/${dest.branch} moved since the check (${short(c.remote)} → ${short(remote)})`, 2);
     let rebased = false;
     if (o.rebase && c.replayed) {
-        if (o.dryRun) log(`would rebase HEAD onto ${c.baseRef} ${short(c.tip)}`);
-        else {
-            const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'rebase', '--quiet', c.tip], {
-                cwd: from,
-                encoding: 'utf8',
-            });
-            if (r.status !== 0) {
-                spawnSync('git', ['rebase', '--abort'], { cwd: from });
-                throw new PrepError(`the rebase onto ${short(c.tip)} stopped, and was undone: ${r.stderr.trim()}`, 1);
-            }
-            if (git(['rev-parse', 'HEAD^{tree}'], from) !== c.checkedTree) {
-                // the tree was clean before the rebase: back to the commit the check ran for loses nothing
-                git(['reset', '--quiet', '--hard', c.head], from);
-                throw new PrepError('the rebase gave another tree than the check passed; HEAD is back where it was', 1);
-            }
-            head = git(['rev-parse', 'HEAD'], from);
-            rebased = true;
-            log(`rebased onto ${c.baseRef}: HEAD ${short(head)}`);
-        }
-    }
-    if (o.dryRun && o.rebase && c.replayed) {
-        // the rebased commit does not exist yet: say what the push would be
+        if (c.merged) throw new PrepError('HEAD has merge commits: a rebase would flatten them; rebase it by hand', 2);
+        // decided before the rebase: a refused push must not leave the branch rewritten
         const would = pushPlan({ remote, head: c.replayed, contains: remote === null, force: o.force });
-        log(
-            would === 'refuse'
-                ? `the rebased HEAD would replace origin/${dest.branch}: that push needs --force-with-lease, only when the user asked`
-                : `would push the rebased HEAD to ${dest.branch} (${would})`,
-        );
+        if (would === 'refuse')
+            throw new PrepError(
+                `the rebased HEAD would replace origin/${dest.branch}: that push needs --force-with-lease, only when the user asked`,
+                2,
+            );
+        if (o.dryRun) {
+            log(`would rebase HEAD onto ${c.baseRef} ${short(c.tip)} and push it to ${dest.branch} (${would})`);
 
-        return would === 'refuse' ? 2 : 0;
+            return 0;
+        }
+        const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'rebase', '--quiet', c.tip], {
+            cwd: from,
+            encoding: 'utf8',
+        });
+        if (r.status !== 0) {
+            spawnSync('git', ['rebase', '--abort'], { cwd: from });
+            throw new PrepError(`the rebase onto ${short(c.tip)} stopped, and was undone: ${r.stderr.trim()}`, 1);
+        }
+        if (git(['rev-parse', 'HEAD^{tree}'], from) !== c.checkedTree) {
+            // the tree was clean before the rebase: back to the commit the check ran for loses nothing
+            git(['reset', '--quiet', '--hard', c.head], from);
+            throw new PrepError('the rebase gave another tree than the check passed; HEAD is back where it was', 1);
+        }
+        head = git(['rev-parse', 'HEAD'], from);
+        rebased = true;
+        log(`rebased onto ${c.baseRef}: HEAD ${short(head)}`);
     }
     const plan = pushPlan({
         remote,
@@ -435,7 +508,10 @@ export const push = async (o: {
     log(`git ${argv.join(' ')}`);
     const r = spawnSync('git', argv, { cwd: from, encoding: 'utf8' });
     log(`${r.stdout}${r.stderr}`.trim());
-    if (r.status !== 0) throw new PrepError(`the push failed (exit ${r.status})`, 1);
+    if (r.status !== 0) {
+        if (rebased) git(['reset', '--quiet', '--hard', c.head], from);
+        throw new PrepError(`the push failed (exit ${r.status})${rebased ? '; HEAD is back where it was' : ''}`, 1);
+    }
     if (!o.dryRun)
         writeState(o.work, s => {
             s.push = {
@@ -453,8 +529,8 @@ export const push = async (o: {
 
 // ------------------------------------------------------------------ comment
 export const MARKER = '<!-- suite-skills:pr-deliver -->';
-/** A model name and version as people write it ("Claude Opus 5.5"), not a model id ("claude-opus-5.5"). */
-export const isAgentName = (s: string): boolean => /^[A-Z][\w.-]*( [\w.-]+)* \d[\w.]*$/.test(s);
+/** A model name and version as people write it ("Claude Opus 5.5", "GPT-5.3-Codex"), not a model id ("claude-opus-5.5"). */
+export const isAgentName = (s: string): boolean => /^[A-Z][\w.-]*( [\w.-]+)*$/.test(s) && /\d/.test(s);
 /** The comment: the agent's prefix on its first line (unless the text has one), and the marker at the end. */
 export const commentBody = (agent: string, text: string): string => {
     const body = text.trim().replace(MARKER, '').trim();
@@ -571,13 +647,21 @@ export const ci = async (o: {
     const pushed = readState(o.work).push?.sha;
     const until = Date.now() + o.minutes * 60000;
     let last = '';
+    // the PR's head contains the last push (someone may have pushed on top, or updated the branch from its base)
+    const seen = async (head: string): Promise<boolean> => {
+        if (!pushed || head === pushed) return true;
+        if (!hasCommit(o.from, head))
+            await gitFetch(o.from, ['--quiet', 'origin', `+refs/pull/${o.pr}/head:refs/remotes/origin/pr/${o.pr}`], {
+                log,
+            }).catch(() => undefined);
+
+        return hasCommit(o.from, head) && isAncestor(o.from, pushed, head);
+    };
     for (;;) {
         const head = gh(o.from, ['pr', 'view', String(o.pr), '--json', 'headRefOid', '--jq', '.headRefOid']).trim();
-        const s =
-            pushed && head !== pushed
-                ? { state: 'pending' as const, counts: {}, failed: [] }
-                : ciSummary(ciRuns(o.from, o.pr));
-        const line = `${short(head)}: ${s.state} ${JSON.stringify(s.counts)}${pushed && head !== pushed ? ` (GitHub has not seen ${short(pushed)} yet)` : ''}`;
+        const hasPush = await seen(head);
+        const s = hasPush ? ciSummary(ciRuns(o.from, o.pr)) : { state: 'pending' as const, counts: {}, failed: [] };
+        const line = `${short(head)}: ${s.state} ${JSON.stringify(s.counts)}${hasPush ? '' : ` (GitHub has not seen ${short(pushed ?? null)} yet)`}`;
         if (line !== last) log(line);
         last = line;
         if (s.state !== 'pending' || !o.wait || Date.now() > until) {
