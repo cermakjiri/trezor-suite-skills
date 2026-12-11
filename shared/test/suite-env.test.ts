@@ -32,7 +32,7 @@ describe('remove', () => {
             await builds.remove(name, () => {});
             assert.equal(fs.existsSync(path.join(builds.clonesRoot(), name)), false, name);
         }
-        for (const name of ['d01f5ae50196.release', 'd01f5ae5019.e2e', '../d01f5ae50196.e2e', 'd01f5ae50196.e2e.x'])
+        for (const name of ['d01f5ae50196.preview', 'd01f5ae5019.e2e', '../d01f5ae50196.e2e', 'd01f5ae50196.e2e.x'])
             await assert.rejects(
                 builds.remove(name, () => {}),
                 /not a clone name/,
@@ -53,6 +53,14 @@ describe('bundleCommit', () => {
         const b = write('b.js', `z="26.12.0.web.${sha('a')}"`);
         assert.equal(builds.bundleCommit([a, b], 'web'), sha('a'));
     });
+    test('a release build must be a codesign one', () => {
+        const signed = write('g.js', `"1.0.0.web.codesign.${sha('a')}"`);
+        assert.equal(builds.bundleCommit([signed], 'web', true), sha('a'));
+        assert.throws(
+            () => builds.bundleCommit([write('h.js', `"1.0.0.web.${sha('a')}"`)], 'web', true),
+            /not a codesign build/,
+        );
+    });
     test('refuses two commits, none, and a codesign build', () => {
         const two = [write('c.js', `"1.0.0.web.${sha('a')}"`), write('d.js', `"1.0.0.web.${sha('c')}"`)];
         assert.throws(() => builds.bundleCommit(two, 'web'), /names aaaaaaaaaa, cccccccccc/);
@@ -61,6 +69,16 @@ describe('bundleCommit', () => {
             () => builds.bundleCommit([write('f.js', `"1.0.0.web.codesign.${sha('a')}"`)], 'web'),
             /codesign/,
         );
+    });
+});
+
+describe('plannedSteps', () => {
+    test('lists each prep once, the targets in order, and no clone for a clone that exists', () => {
+        const steps = builds.plannedSteps(['web', 'desktop'], { cloned: true });
+        assert.equal(steps[0], 'checkout');
+        assert.equal(new Set(steps).size, steps.length);
+        assert.ok(steps.indexOf('web build') < steps.indexOf('desktop build:ui'));
+        assert.equal(builds.plannedSteps(['web'], { cloned: false })[0], 'clone');
     });
 });
 
@@ -107,6 +125,21 @@ describe('replayOnto', () => {
     });
     test('throws on a conflict', () => {
         assert.throws(() => builds.replayOnto(repo, base, clash, tip), /replaying .* failed/);
+    });
+    test('a variant is the patch on the commit, the same commit every time, the working tree untouched', () => {
+        const patch = path.join(dir, 'variant.patch');
+        fs.writeFileSync(patch, '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+A\n');
+        g('checkout', '-q', 'main');
+        const before = g('status', '--porcelain');
+        const one = builds.variantCommit(repo, base, patch, 'upper');
+        assert.equal(builds.variantCommit(repo, base, patch, 'upper'), one);
+        assert.equal(g('rev-parse', `${one}^`), base);
+        assert.equal(g('show', `${one}:a.txt`), 'A');
+        assert.equal(g('rev-parse', `refs/suite-env/variants/${base.slice(0, 12)}-upper`), one);
+        assert.equal(g('status', '--porcelain'), before);
+        assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'a\n');
+        fs.writeFileSync(patch, '--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-nope\n+A\n');
+        assert.throws(() => builds.variantCommit(repo, base, patch, 'bad'), /variant bad .* git apply failed/);
     });
 });
 

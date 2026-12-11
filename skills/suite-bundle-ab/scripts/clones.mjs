@@ -5,15 +5,14 @@
  *
  *   node clones.mjs prepare --sha <sha> [--source auto|rig|fresh] [--no-install] [--platforms "web desktop"]
  *       Finds or makes the clone and prints `CLONE=<dir>` as its last line:
- *         rig    the suite-perf-ab rig's $PERF_AB_HOME/clones/<sha12>.release (or .preview), as the
- *                rig built it: at <sha>, installed and prepped for it. Nothing in it is changed
+ *         rig    a clone of <sha> in the build cache every skill shares (shared/builds.ts,
+ *                $PERF_AB_HOME/clones/<sha12>.<profile>: the rig's release, or plain, or e2e), as its
+ *                build left it: at <sha>, installed and prepped for it. Nothing in it is changed
  *                except the build dir, which `build` parks and puts back.
- *         fresh  $BUNDLE_AB_HOME/clones/<sha12> (default ~/.local/share/suite-bundle-ab/clones),
- *                an APFS clonefile copy of the main checkout (shared/clonefile.py, ~20 s, no extra
- *                space until files change), checked out at <sha>, cleaned of untracked files,
- *                installed with `yarn install --immutable --mode=skip-build` and its message-system
- *                config regenerated. Reused by later runs.
- *         auto   rig when the rig has a clone of <sha>, else fresh (the default).
+ *         fresh  an install-only clone of <sha> in that cache (<sha12>.plain: an APFS clonefile copy of
+ *                the main checkout, checked out at <sha>, cleaned of untracked files, installed), its
+ *                message-system config regenerated. Reused by later runs and other skills.
+ *         auto   rig when the cache has a clone of <sha>, else fresh (the default).
  *   node clones.mjs build --clone <dir> --sha <sha> --platform web|desktop|desktop-main --label <label> --out <dir>
  *       Parks the clone's build dir, runs build-one.js on the clone, and puts the parked dir back,
  *       also when the build fails or is interrupted. build-one.js empties the build dir, and a rig
@@ -32,12 +31,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
 // The rig's clones, locks and clone copy are the suite-skills repo's shared/ (import.meta.url is this file's real path).
 import { acquire, alive, cloneUsers, holderText, perfAbHome as perfHome, slotOff } from '../../../shared/lock.ts';
-import { CLONEFILE, mainCheckout, messageSystem, proxyEnv, yarnInstall } from '../../../shared/worktree.ts';
+import { mainCheckout, messageSystem } from '../../../shared/worktree.ts';
+import { build as sharedBuild, readRecord } from '../../../shared/builds.ts';
 
 const SCRIPTS = import.meta.dirname;
 
@@ -79,13 +79,6 @@ const sayOnce = (() => {
         last = m;
     };
 })();
-const git = (args, cwd) =>
-    execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
-        cwd,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        maxBuffer: 1 << 28,
-    }).trim();
 const BUNDLE_HOME = process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
 const lockName = clone => `clone-${path.basename(clone)}`;
 const withCloneLock = async (clone, label, fn) => {
@@ -138,65 +131,15 @@ const recoverStalePark = clone => {
 };
 
 // ------------------------------------------------------------------ prepare
+/** A clone of the commit in the shared build cache, with its install: the rig's release first, then plain, then e2e. */
 const rigCloneOf = sha => {
-    const dir = path.join(perfHome(), 'clones');
-    if (!fs.existsSync(dir)) return null;
-    // the plain build of the commit: a variant clone (<sha12>-<variant>.<profile>) carries other code
-    const names = fs
-        .readdirSync(dir)
-        .filter(n => n === `${sha.slice(0, 12)}.release` || n === `${sha.slice(0, 12)}.preview`)
-        .sort();
-    for (const name of names) {
-        const clone = path.join(dir, name);
-        try {
-            if (git(['rev-parse', 'HEAD'], clone) === sha) return clone;
-        } catch {
-            // a half-made clone
-        }
+    for (const profile of ['release', 'plain', 'e2e']) {
+        const clone = path.join(perfHome(), 'clones', `${sha.slice(0, 12)}.${profile}`);
+        const rec = readRecord(clone);
+        if (rec && rec.sha === sha && (rec.installedAt || Object.keys(rec.targets).length)) return clone;
     }
+
     return null;
-};
-const run = (argv, { cwd, env, logFile }) => {
-    const r = spawnSync(argv[0], argv.slice(1), {
-        cwd,
-        env: { ...process.env, ...env },
-        encoding: 'utf8',
-        maxBuffer: 1 << 28,
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const out = `${r.stdout || ''}${r.stderr || ''}`;
-    if (logFile) fs.writeFileSync(logFile, out);
-    return { code: r.status, out };
-};
-// Yarn's cache zips are content-addressed, so packages the rig fetched for its own clones
-// ($PERF_AB_HOME/yarn-cache) serve these too, and what this install fetches goes back there.
-const sharedCache = () => path.join(perfHome(), 'yarn-cache');
-// The rig's recipe: offline first; yarn berry ignores HTTP(S)_PROXY, so a sandbox's proxy is handed over
-// explicitly, 8 downloads at a time, retried while the network aborts downloads; the global folder (mirror) under
-// $PERF_AB_HOME because ~/.yarn is not writable from the sandbox. Asynchronous: the clone and machine locks this
-// runs under keep their heartbeat while yarn works (a blocked process looks dead to the others after 3 min).
-const install = async (clone, logDir) => {
-    const r = await yarnInstall({
-        repo: clone,
-        env: { YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfHome(), 'yarn-global') },
-        offlineFirst: true,
-        fallback: 'yn0080',
-        attempts: 5,
-        retry: 'transient',
-        online: { ...proxyEnv(), YARN_NETWORK_CONCURRENCY: '8' },
-        seedFrom: [sharedCache()],
-        keepFetchedIn: sharedCache(),
-        repairManifests: true,
-        logFile: online => path.join(logDir, online ? 'install-network.log' : 'install.log'),
-        log: say,
-    });
-    if (r.seeded)
-        say(`${r.seeded} packages from $PERF_AB_HOME/yarn-cache (fetched by earlier rig or bundle-ab installs)`);
-    if (r.kept) say(`kept ${r.kept} fetched packages in $PERF_AB_HOME/yarn-cache for the next clones`);
-    if (!r.ok) fail(`yarn install in ${clone} failed — see ${logDir}`);
-    say(
-        `yarn install done in ${(r.ms / 1000).toFixed(0)} s: ${r.changes || 'no package changes'}${r.repaired.length ? ` · put back ${r.repaired.length} manifests yarn only reformatted` : ''}`,
-    );
 };
 const regenMessageSystem = async (clone, logDir) => {
     // the development key, like CI and the rig: sign-config throws on IS_CODESIGN_BUILD without the production one
@@ -217,41 +160,50 @@ const prepare = async () => {
     const platforms = opt.platforms.split(/[\s,]+/).filter(Boolean);
     let clone = source === 'fresh' ? null : rigCloneOf(sha);
     if (!clone && source === 'rig')
-        fail(`the rig has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`);
-    if (clone) {
-        // used as the rig left it: installed and prepped for this commit by build.mjs
-        await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
-            recoverStalePark(clone);
-            const state = JSON.parse(fs.readFileSync(path.join(clone, '.perf-ab-build.json'), 'utf8'));
-            if (state.buildSha && state.buildSha !== sha)
-                fail(`${clone} carries ${state.buildSha.slice(0, 12)}, not ${sha.slice(0, 12)}`);
-            if (!(state.install && state.prep && state.prep['message-system'] && state.prep['message-system'].ok)) {
-                fail(`${clone} was never installed and prepped by the rig; use --clones fresh`);
-            }
-            say(`rig clone ${clone} (installed ${state.install.at}, message-system prepped) — used as is`);
-        });
-    } else {
-        clone = path.join(BUNDLE_HOME, 'clones', sha.slice(0, 12));
-        const logDir = path.join(BUNDLE_HOME, 'logs', sha.slice(0, 12));
-        fs.mkdirSync(logDir, { recursive: true });
-        await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
-            // clonefile, install and sign-config load the disk and cores: not beside a timed session
-            const slot = slotOff()
-                ? null
-                : await acquire(
-                      'machine',
-                      { kind: 'build', label: `bundle-ab prepare ${sha.slice(0, 10)}` },
-                      {
-                          onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
-                      },
-                  );
-            try {
-                await prepareFresh(clone, sha, doInstall, logDir);
-            } finally {
-                if (slot) slot.release();
-            }
-        });
+        fail(
+            `the build cache has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`,
+        );
+    if (!clone) {
+        // an install-only clone of the shared build cache: its clone, checkout, clean and install are
+        // shared/builds.ts's (which takes its own clone and machine locks)
+        if (!doInstall)
+            say('--no-install: ignored, the shared build cache always installs (offline, seconds when unchanged)');
+        clone = (
+            await sharedBuild({
+                repo: mainCheckout(opt.repo || process.cwd()) || opt.repo || process.cwd(),
+                sha,
+                targets: [],
+                profile: 'plain',
+                log: say,
+            })
+        ).clone;
     }
+    const logDir = path.join(BUNDLE_HOME, 'logs', sha.slice(0, 12));
+    fs.mkdirSync(logDir, { recursive: true });
+    await withCloneLock(clone, `bundle-ab prepare ${sha.slice(0, 10)}`, async () => {
+        recoverStalePark(clone);
+        const rec = readRecord(clone);
+        if (!rec || rec.sha !== sha)
+            fail(`${clone} carries ${rec ? rec.sha.slice(0, 12) : 'no build record'}, not ${sha.slice(0, 12)}`);
+        const built = Object.keys(rec.targets);
+        if (built.length) {
+            say(`clone ${clone} (${rec.profile}, ${built.join('+')} built, so installed and prepped) — used as is`);
+            return;
+        }
+        // installed only: the message-system config, which a target's build would have regenerated
+        const slot = slotOff()
+            ? null
+            : await acquire(
+                  'machine',
+                  { kind: 'build', label: `bundle-ab prepare ${sha.slice(0, 10)}` },
+                  { onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`) },
+              );
+        try {
+            await regenMessageSystem(clone, logDir);
+        } finally {
+            if (slot) slot.release();
+        }
+    });
     if (platforms.includes('desktop')) {
         for (const d of ['packages/connect-data/files/firmware', 'packages/transport-bridge/dist/ui']) {
             if (!fs.existsSync(path.join(clone, d)))
@@ -259,32 +211,6 @@ const prepare = async () => {
         }
     }
     console.log(`CLONE=${clone}`);
-};
-
-/** A clonefile copy of the main checkout at <sha>, installed for its own lockfile. */
-const prepareFresh = async (clone, sha, doInstall, logDir) => {
-    if (!fs.existsSync(clone)) {
-        const repo = mainCheckout(opt.repo || process.cwd());
-        fs.mkdirSync(path.dirname(clone), { recursive: true });
-        const r = run(['python3', CLONEFILE, repo, clone], {});
-        if (r.code !== 0) {
-            fs.rmSync(clone, { recursive: true, force: true });
-            fail(`clonefile copy of ${repo} failed: ${r.out}`);
-        }
-        say(r.out.trim());
-        git(['config', 'core.fsmonitor', 'false'], clone);
-    } else {
-        say(`fresh clone ${clone} exists — reused`);
-    }
-    recoverStalePark(clone);
-    git(['checkout', '--quiet', '--force', '--detach', sha], clone);
-    if (git(['rev-parse', 'HEAD'], clone) !== sha) fail(`checkout of ${sha} did not land in ${clone}`);
-    // untracked files inherited from the main checkout can reach a bundle or break the install
-    const stray = git(['clean', '-fd', '-e', '.bundle-ab-*', '-e', '.env.local*'], clone).split('\n').filter(Boolean);
-    if (stray.length) say(`removed ${stray.length} untracked paths inherited from the checkout`);
-    if (doInstall) await install(clone, logDir);
-    else say('--no-install: node_modules as found (build-one.js still checks it against yarn.lock)');
-    await regenMessageSystem(clone, logDir);
 };
 
 // ------------------------------------------------------------------ build

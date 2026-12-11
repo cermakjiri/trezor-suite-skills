@@ -21,9 +21,9 @@
 # through an EXIT trap, also on failure. Writes report.md, run.log, one summary JSON per build
 # and a copy of each build's emitted JS into the output directory.
 #
-# --clones builds each side in its own clone instead (clones.mjs): the suite-perf-ab rig's
-# clone of that commit when it has one (auto, rig), else a clonefile copy of the main checkout
-# under ~/.local/share/suite-bundle-ab/clones (fresh), installed for its own lockfile. Use it
+# --clones builds each side in its own clone instead (clones.mjs): a clone of that commit in the
+# build cache every skill shares (shared/builds.ts) when it has one (auto, rig), else an install-only
+# clone of it made there (fresh), installed for its own lockfile. Use it
 # whenever another session shares the working tree. A clone's build dir is parked and put back
 # around each build.
 

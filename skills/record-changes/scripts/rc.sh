@@ -6,17 +6,19 @@
 # WORK is a task dir under /private/tmp/claude/ (it survives a session restart; the session scratchpad does not).
 #
 #   rc.sh init <WORK>                    folders, flows/lib.mjs, the setup templates (setup.mjs with the emulator,
-#                                        setup-synthetic.mjs seeded, RC_DEVICE=none) and the flow template; checks what the rig needs
+#                                        setup-synthetic.mjs seeding a named state, RC_DEVICE=none) and the flow template; checks what
+#                                        the rig needs
 #   rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]
-#                                        builds both revisions (after defaults to HEAD) and keeps them under the
-#                                        labels <pair>-before and <pair>-after (run_in_background, minutes).
-#                                        Needs a clean tracked tree; puts the checkout back when done. Stops while
-#                                        this WORK's app of that target is up (rc.sh quit first).
+#                                        builds both revisions (after defaults to HEAD) in the build cache every
+#                                        skill shares (shared/builds.ts, profile plain: a clone per commit, this
+#                                        checkout never switched) and keeps them under the labels <pair>-before
+#                                        and <pair>-after (run_in_background, minutes). A build of HEAD needs a
+#                                        clean tracked tree.
 #   rc.sh build <WORK> <web|desktop> <label> [rev]
 #                                        builds one revision and keeps it (a rebuilt "after" once a fix landed)
 #   rc.sh use <WORK> <web|desktop> <label>
-#                                        puts a kept build back into the app's build folder
-#   rc.sh ls <WORK>                      kept builds with their commits, flows, dumps and clips
+#                                        the clone a label runs from (`run` starts the app there)
+#   rc.sh ls <WORK>                      kept builds with their commits and clones, flows, dumps and clips
 #   rc.sh behind <rev> [target]          how far <rev> is behind the target branch (default origin/develop) and
 #                                        whether to suggest a rebase first (exit 3 when over RC_BEHIND_MAX)
 #   rc.sh env up [--pull]                Docker Desktop if needed, then the machine's one trezor-user-env container
@@ -42,7 +44,8 @@
 #
 # Names: <pair> and <flow> are lowercase letters, digits and dashes, and "<pair>-<flow>-before" must fit 48
 # characters (the recorder's limit). Env for `run`: RC_DEVICE (emulator model, default T2T1; `none` for no
-# device), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
+# device: the app kept off the bridge, web by blocking its URLs, desktop by holding the emulator stopped), RC_STATE
+# (the named state setup-synthetic.mjs seeds, with SUITE_STATES_CHECKOUT where the states are), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
 # `electrs` or both, comma separated: a fresh chain before the run; default none =
 # live backends), RC_SECONDS (longest clip, 5–600, default 300), RC_CSP (web, default `deployed`).
 # The helpers that build, serve, launch and record (web-e2e.sh, desktop-e2e.sh, tenv.sh, the recorder) are the suite-skills
@@ -103,33 +106,20 @@ need_work() {
 }
 
 need_target() {
-  local layout
   TARGET="${1:-}"
   case "$TARGET" in
-    web) DRIVER="$E2E/web-e2e.sh"; PARTS="build" ;;
-    desktop) DRIVER="$E2E/desktop-e2e.sh"; PARTS="build dist" ;;
+    web) DRIVER="$E2E/web-e2e.sh" ;;
+    desktop) DRIVER="$E2E/desktop-e2e.sh" ;;
     *) die "the target is web or desktop" ;;
   esac
-  # APP and APP_PKG; captured first, since `eval "$(…)" || exit` would never see the command fail
-  layout="$(shared_node worktree layout --repo "$WT" --app "$TARGET-app" --sh)" || exit 2
-  eval "$layout"
   [ -f "$DRIVER" ] || die "missing $DRIVER (shared/e2e of the suite-skills repo; RC_E2E_SCRIPTS overrides the folder)"
   OUT="$WORK/$TARGET"
   STORE="$WORK/builds/$TARGET"
-  # The drivers name their machine hold after their OUT. This WORK's app runs under OUT and its builds under a folder
-  # of their own, so a build never re-enters or frees the app's hold, and quitting the app never frees a build's.
-  BUILD_OUT="$WORK/logs/build-$TARGET"
+  # The drivers name their machine hold after their OUT.
   case "$TARGET" in
-    web) APP_KEY="web:$OUT"; BUILD_KEY="web:$BUILD_OUT" ;;
-    *) APP_KEY="e2e:$OUT"; BUILD_KEY="e2e:$BUILD_OUT" ;;
+    web) APP_KEY="web:$OUT" ;;
+    *) APP_KEY="e2e:$OUT" ;;
   esac
-}
-
-# A build empties the app folder this WORK's app of the same target serves.
-need_app_down() {
-  if heavy_holds "$APP_KEY"; then
-    die "this WORK's $TARGET app is up (or a run is starting it), and a build would empty the folder it serves: rc.sh quit $WORK first" 1
-  fi
 }
 
 need_label() {
@@ -163,46 +153,31 @@ stop_driver() {
 
 # Both apps of this WORK: either one would hold CDP :9222 and the heavy-work lock against the other.
 quit_apps() {
-  local d
-  [ ! -d "$WORK/web" ] || bash "$E2E/web-e2e.sh" quit "$WORK/web" 2>&1 | tail -2
-  [ ! -d "$WORK/desktop" ] || bash "$E2E/desktop-e2e.sh" quit "$WORK/desktop" 2>&1 | tail -2
-  for d in "$WORK/web" "$WORK/desktop"; do stop_driver "$d"; done
-}
-
-# ---------------------------------------------------------------- kept builds (clonefile copies, no rebuild to re-record)
-save_build() {
-  local part
-  mkdir -p "$STORE/$LABEL" || return 1
-  for part in $PARTS; do
-    [ -d "$APP/$part" ] || { echo "FATAL: no $APP/$part to keep" >&2; return 1; }
-    rm -rf "${STORE:?}/${LABEL:?}/${part:?}"
-    cp -c -R "$APP/$part" "$STORE/$LABEL/$part" 2>/dev/null || cp -R "$APP/$part" "$STORE/$LABEL/$part" || return 1
+  local d t
+  for t in web desktop; do
+    d="$WORK/$t"
+    [ -d "$d" ] || continue
+    # from the clone the app runs from (the driver knows its app by it), else this checkout
+    (cd "$(cat "$d/clone" 2>/dev/null || echo "$WT")" && bash "$E2E/$t-e2e.sh" quit "$d" 2>&1 | tail -2)
+    stop_driver "$d"
   done
-  git -C "$WT" rev-parse HEAD > "$STORE/$LABEL.rev"
-  echo "kept $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev")"
 }
 
-use_build() {
-  local part
-  [ -d "$STORE/$LABEL" ] || { echo "FATAL: no kept $TARGET build $LABEL (rc.sh ls $WORK)" >&2; return 1; }
-  for part in $PARTS; do
-    rm -rf "${APP:?}/${part:?}"
-    cp -c -R "$STORE/$LABEL/$part" "$APP/$part" 2>/dev/null || cp -R "$STORE/$LABEL/$part" "$APP/$part" || return 1
-  done
-  echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev")"
+# ---------------------------------------------------------------- kept builds (the shared build cache)
+# A label names a build of one commit in the build cache every skill shares (shared/builds.ts): a clone of the main
+# checkout per commit, built there, reused by any WORK and session. <WORK>/builds/<target>/<label>.rev and .clone say
+# which; this checkout is never switched or rebuilt.
+label_clone() {
+  local clone
+  [ -f "$STORE/$LABEL.clone" ] || { echo "FATAL: no kept $TARGET build $LABEL (rc.sh ls $WORK; rc.sh pair or build makes one)" >&2; return 1; }
+  clone="$(cat "$STORE/$LABEL.clone")"
+  if [ ! -d "$clone" ] || ! shared_node builds path "$(basename "$clone")" --target "$TARGET" >/dev/null 2>&1; then
+    echo "FATAL: the $TARGET build of $LABEL is gone from the cache ($clone): rc.sh build $WORK $TARGET $LABEL $(cat "$STORE/$LABEL.rev")" >&2
+    return 1
+  fi
+  printf '%s\n' "$clone"
 }
 
-BACK=""
-BACK_IS_BRANCH=0
-restore_checkout() {
-  [ -n "$BACK" ] || return 0
-  if [ "$BACK_IS_BRANCH" = 1 ]; then
-    git -C "$WT" -c submodule.recurse=false switch -q "$BACK"
-  else
-    git -C "$WT" -c submodule.recurse=false switch -q --detach "$BACK"
-  fi || echo "FATAL: could not put the checkout back on $BACK" >&2
-  BACK=""
-}
 # A run holds the machine (and with a device or a chain the emulator) from before it touches the build folder until
 # its driver has the app up and takes them over; if it stops before that, they are freed here.
 RC_HOLD=""
@@ -239,43 +214,31 @@ on_exit() {
     emulator_release "$TENV_EMULATOR_KEY" >/dev/null
   fi
   [ -z "${RC_CMD_EMU:-}" ] || emulator_release "$RC_CMD_EMU" >/dev/null
-  restore_checkout
 }
 trap on_exit EXIT
 
-# build_at <rev or empty>: builds that revision (empty: HEAD), keeps it as $LABEL, frees the heavy-work lock and
-# puts the checkout back where it was. The tracked tree must be clean, so the commit kept with the build is the
-# code that was built.
+# build_at <rev or empty>: builds that revision (empty: HEAD) in the shared build cache (profile plain: no test knobs,
+# as the drivers built it) and keeps it as $LABEL. HEAD's tracked tree must be clean, so the build has a commit to name.
 build_at() {
-  local rev="$1" head sha rc
-  head="$(git -C "$WT" rev-parse HEAD)"
-  if [ -n "$rev" ]; then
-    sha="$(git -C "$WT" rev-parse --verify -q "$rev^{commit}")" || { echo "FATAL: unknown revision $rev" >&2; return 2; }
-  else
-    sha="$head"
+  local rev="${1:-HEAD}" sha log rc clone
+  sha="$(git -C "$WT" rev-parse --verify -q "$rev^{commit}")" || { echo "FATAL: unknown revision $rev" >&2; return 2; }
+  if [ "$sha" = "$(git -C "$WT" rev-parse HEAD)" ] && [ -n "$(git -C "$WT" status --porcelain --untracked-files=no)" ]; then
+    echo "FATAL: tracked changes in the worktree: commit them first, so the build has a commit to name" >&2
+    return 2
   fi
-  [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "FATAL: tracked changes in the worktree: commit them first, so the build has a commit to name" >&2; return 2; }
-  if [ "$sha" != "$head" ]; then
-    git -C "$WT" diff --quiet "$head" "$sha" -- yarn.lock || echo "WARNING: yarn.lock differs between the two revisions; this build uses the node_modules that are installed now" >&2
-    if BACK="$(git -C "$WT" symbolic-ref -q --short HEAD)"; then BACK_IS_BRANCH=1; else BACK="$head"; BACK_IS_BRANCH=0; fi
-    git -C "$WT" -c submodule.recurse=false switch -q --detach "$sha" || { BACK=""; return 1; }
-  fi
-  # The app folder of the revision being built (suite-app/ since November 2026, suite/ before): the driver builds into
-  # it, and save_build keeps it. Read after the switch, and again for every build (pair's second one may be HEAD's).
-  need_target "$TARGET"
-  echo "== build $TARGET $LABEL @ $(git -C "$WT" rev-parse --short HEAD)"
-  # The driver's build waits for the machine-wide heavy-work lock (other sessions' builds and checks) and says so, a
-  # line every 2 min: passed on as they come (the driver's own output is short; a failure ends with its last 20 lines).
-  bash "$DRIVER" build "$BUILD_OUT" 2>&1 | grep --line-buffered -E '^\[lock\] waiting|^node |^build ok|FATAL|rror'
+  echo "== build $TARGET $LABEL @ ${sha:0:11}"
+  log="$WORK/logs/build-$TARGET-$LABEL.log"
+  # The build waits for the machine-wide heavy-work lock (other sessions' builds, checks and timed runs) and says so:
+  # passed on as it comes, with the step lines; its last line is the clone.
+  shared_node builds build "$sha" --target "$TARGET" --profile plain --repo "$WT" 2>&1 | tee "$log" |
+    grep --line-buffered -E '\[lock\] waiting|cached|built in|done in|FATAL|rror'
   rc=${PIPESTATUS[0]}
-  if [ "$rc" -eq 0 ]; then save_build || rc=1; fi
-  # The driver keeps the lock after a build for a check that follows at once. Here the build is kept instead, and
-  # a held lock would block the other target of this WORK and every other session until it goes stale. Only the
-  # machine: the driver's `release` would also free this worktree's emulator and port holds.
-  heavy_release "$BUILD_KEY" >/dev/null
-  restore_checkout
-
-  return "$rc"
+  clone="$(tail -1 "$log")"
+  if [ "$rc" -ne 0 ] || [ ! -d "$clone" ]; then echo "FATAL: the build failed, see $log" >&2; return 1; fi
+  mkdir -p "$STORE" || return 1
+  printf '%s\n' "$sha" > "$STORE/$LABEL.rev"
+  printf '%s\n' "$clone" > "$STORE/$LABEL.clone"
+  echo "kept $TARGET build $LABEL @ $sha ($clone)"
 }
 
 # ---------------------------------------------------------------- environment (containers)
@@ -339,9 +302,7 @@ case "$CMD" in
     for f in web-e2e.sh desktop-e2e.sh tenv.sh tenv-ws.mjs; do
       [ -f "$E2E/$f" ] || echo "MISSING: $E2E/$f (shared/e2e of the suite-skills repo)"
     done
-    (cd "$WT" && node -e "require.resolve('playwright')" 2>/dev/null) || echo "MISSING: playwright does not resolve from $WT (yarn install)"
     [ -x "${PERF_WEB_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}" ] || echo "MISSING: Google Chrome (web flows)"
-    [ -d "$WT/node_modules/electron/dist/Electron.app" ] || echo "NOTE: no Electron binary in node_modules/electron/dist (desktop flows; references/environments.md)"
     command -v docker >/dev/null 2>&1 || echo "MISSING: docker (emulator, regtest, electrs)"
     exit 0
     ;;
@@ -350,19 +311,13 @@ case "$CMD" in
     need_work "${1:-}"; need_target "${2:-}"
     PAIR="${3:-}"; BEFORE="${4:-}"; AFTER="${5:-}"
     [ -n "$BEFORE" ] || die "usage: rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]"
-    need_app_down
     behind_check "${AFTER:-HEAD}" "${RC_TARGET_BRANCH:-origin/develop}"
-    # Both builds switch this checkout: one switch at a time per checkout (a web and a desktop pair at once wait).
-    tree_hold "$WT" "rc.sh pair $TARGET in $WORK"
     need_label "$PAIR-before"; build_at "$BEFORE" || exit 1
     need_label "$PAIR-after"; build_at "$AFTER" || exit 1
-    git -C "$WT" status -sb | head -1
     ;;
 
   build)
     need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
-    need_app_down
-    tree_hold "$WT" "rc.sh build $TARGET $LABEL in $WORK"
     build_at "${4:-}" || exit 1
     ;;
 
@@ -372,8 +327,10 @@ case "$CMD" in
     ;;
 
   use)
+    # kept builds are not copied anywhere any more: `run` starts the app from the label's clone
     need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
-    use_build || exit 1
+    CLONE="$(label_clone)" || exit 1
+    echo "$TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev"): $CLONE (rc.sh run starts the app from it)"
     ;;
 
   ls)
@@ -381,7 +338,7 @@ case "$CMD" in
     for t in web desktop; do
       for rev in "$WORK/builds/$t"/*.rev; do
         [ -e "$rev" ] || continue
-        echo "build $t $(basename "$rev" .rev) @ $(cat "$rev")"
+        echo "build $t $(basename "$rev" .rev) @ $(cat "$rev") $(cat "${rev%.rev}.clone" 2>/dev/null)"
       done
     done
     ls -la "$WORK/flows" "$WORK/out" 2>/dev/null
@@ -457,7 +414,10 @@ case "$CMD" in
       case "$c" in regtest | electrs) ;; *) die "RC_CHAIN is regtest, electrs or both (regtest,electrs), not '$RC_CHAIN'" ;; esac
       CHAIN="$CHAIN${CHAIN:+,}$c"
     done
-    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="$VARIANT" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh"
+    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="$VARIANT" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh" RC_WT="$WT"
+    # the desktop app with Suite's automation tools on (--automation-tools; a runtime gate, off in codesign builds):
+    # setups seed through suite.seed, as web turns them on from its init script
+    export E2E_AUTOMATION_TOOLS=1
 
     # This WORK's emulator lease and CDP port 9222 (which the drivers hold while its app is up) go by its own keys.
     export TENV_EMULATOR_KEY="rc:$WORK" CDP_PORT_KEY="rc:$WORK"
@@ -468,9 +428,18 @@ case "$CMD" in
     # skill follows). Another session's build, check or timed run, and another session's device, wait for this run.
     NEED_EMULATOR=0
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
+    # RC_DEVICE=none keeps the app off the bridge, so another session's emulator never shows up in it (as suite-states'
+    # seed mode does): web blocks the bridge's URLs below; desktop, whose main process reaches the bridge where CDP
+    # cannot block it, holds the emulator with the emulator stopped.
+    if [ "$DEVICE" = none ] && [ "$TARGET" = desktop ]; then NEED_EMULATOR=1; fi
     hold_machine_and_emulator "$APP_KEY" "$NEED_EMULATOR"
     step "build"
-    use_build || exit 1
+    CLONE="$(label_clone)" || exit 1
+    echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev") ($CLONE)"
+    mkdir -p "$OUT" || die "cannot create $OUT"
+    printf '%s\n' "$CLONE" > "$OUT/clone"
+    # the drivers serve and run the app from its clone, and setup and flows take the clone's Playwright
+    cd "$CLONE" || die "cannot enter $CLONE"
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then
       # A regtest chain lives in the tenv container's network namespace, so tenv comes first. A running
       # emulator (this rig's, tenv.sh's or another session's) is reused; with none, this rig starts its own.
@@ -494,6 +463,9 @@ case "$CMD" in
       step "device $DEVICE (wiped, all-all seed)"
       bash "$E2E/tenv.sh" device "$DEVICE" 2>&1 | tail -1
       [ "${PIPESTATUS[0]}" -eq 0 ] || die "the emulator did not start" 1
+    elif [ "$TARGET" = desktop ] && [ -n "$(tenv_name)" ]; then
+      step "no device: the emulator stopped while this run holds it (the app finds none on the bridge)"
+      ws '{"type":"emulator-stop"}' >/dev/null || die "could not stop the emulator" 1
     fi
     step "start $TARGET"
     # `wait` below starts beside the driver and trusts these files: the previous app's must be gone first, or it could
@@ -537,9 +509,23 @@ case "$CMD" in
     fi
     # The driver holds the machine (and the emulator) from here, and frees them when its app quits.
     handed_over
+    if [ "$DEVICE" = none ] && [ "$TARGET" = web ]; then
+      # Before setup opens the app: the keeper blocks the bridge's URLs in every page of this Chrome for its lifetime
+      # (shared/app-keeper.ts, as suite-env launch does for a seeded state). It ends with the app.
+      step "no device: the bridge blocked in the app"
+      KEEPER_LOG="$OUT/keeper.log"
+      : > "$KEEPER_LOG"
+      set -m
+      nohup "$SHARED_NODE" "$SHARED/app-keeper.ts" --out "$OUT" \
+        --block 'http://127.0.0.1:21328/*' --block 'http://localhost:21328/*' > "$KEEPER_LOG" 2>&1 &
+      disown
+      set +m
+      for _ in $(seq 1 60); do grep -q -E 'KEEPING|FATAL' "$KEEPER_LOG" && break; sleep 0.5; done
+      grep -q KEEPING "$KEEPER_LOG" || die "the app keeper did not start, see $KEEPER_LOG" 1
+    fi
     if [ "$SETUP" != - ]; then
       step "setup (not recorded)"
-      (cd "$WT" && node "$SETUP") || die "SETUP FAILED on $LABEL" 1
+      node "$SETUP" || die "SETUP FAILED on $LABEL" 1
     fi
     if [ ${#FLOWS[@]} -eq 0 ]; then
       echo "no flow given: the app stays up on CDP :9222; rc.sh trial $WORK $TARGET <flow.mjs> runs a flow against it, rc.sh quit $WORK ends it"
@@ -553,7 +539,7 @@ case "$CMD" in
       bash "$DRIVER" record "$OUT" "$clip" "$SECONDS_MAX" | tail -1
       [ "${PIPESTATUS[0]}" -eq 0 ] || die "the recording did not start" 1
       sleep 1
-      (cd "$WT" && RC_FLOW="$name" RC_STEM="$stem" node "$flow")
+      (RC_FLOW="$name" RC_STEM="$stem" node "$flow")
       rc=$?
       sleep 1
       bash "$DRIVER" record-stop "$OUT" 2>&1 | tail -3
@@ -579,8 +565,9 @@ case "$CMD" in
     fi
     # A flow's rc('env', …) then runs inside this WORK's holds, as in `run`.
     export TENV_EMULATOR_KEY="rc:$WORK" CDP_PORT_KEY="rc:$WORK"
-    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh" RC_FLOW="$name" RC_STEM="trial-$name"
-    (cd "$WT" && node "$FLOW_FILE") || die "the flow $name failed (the error is above)" 1
+    export RC_WORK="$WORK" RC_TARGET="$TARGET" RC_VARIANT="" RC_E2E_SCRIPTS="$E2E" RC_SH="$HERE/rc.sh" RC_WT="$WT" RC_FLOW="$name" RC_STEM="trial-$name"
+    # from the clone the app runs from: its Playwright
+    (cd "$(cat "$OUT/clone" 2>/dev/null || echo "$WT")" && node "$FLOW_FILE") || die "the flow $name failed (the error is above)" 1
     ;;
 
   compare)

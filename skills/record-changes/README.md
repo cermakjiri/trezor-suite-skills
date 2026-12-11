@@ -19,7 +19,8 @@ the two dumps are compared byte for byte. The clips illustrate that comparison f
   - a fresh browser or Electron profile;
   - a wiped trezor-user-env emulator with the all-all seed. It reuses a running emulator or starts
     its own, and warns when another session's app shares the bridge. Or no device at all: a wallet
-    seeded through Suite's automation tools (`setup-synthetic.mjs` with `RC_DEVICE=none`);
+    seeded with a named state of suite-states (`setup-synthetic.mjs` with `RC_DEVICE=none`), the app
+    kept off the bridge;
   - optionally a fresh regtest or electrs chain.
 - **Replays a flow** (Playwright over CDP) under a recorder:
   - every click shows a visible pointer and a ripple;
@@ -42,14 +43,14 @@ It doesn't:
 
 ## Requirements
 
-|                                                                                               |                                                                                                         |
-| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| A `trezor-suite` checkout or worktree with `node_modules` matching the revisions' `yarn.lock` | builds run in it                                                                                        |
-| macOS, bash, Node.js, git                                                                     | `rc.sh`, its helpers in the repo's `shared/` and the flow scripts. Kept builds are `clonefile()` copies |
-| Xcode command line tools (`swiftc`)                                                           | the desktop recorder (`shared/e2e/frames2mp4.swift`, compiled once per run folder)                      |
-| Google Chrome                                                                                 | the web app and its recording (CDP port 9222)                                                           |
-| Docker Desktop                                                                                | the trezor-user-env emulator and the regtest and electrs chains                                         |
-| The `gh` CLI, and a browser signed in to GitHub                                               | posting the PR comment and uploading the clips                                                          |
+|                                                 |                                                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A `trezor-suite` checkout or worktree           | `rc.sh` runs in it; builds go to the shared build cache (`shared/builds.ts`), never into it |
+| macOS, bash, Node.js, git                       | `rc.sh`, its helpers in the repo's `shared/` and the flow scripts                           |
+| Xcode command line tools (`swiftc`)             | the desktop recorder (`shared/e2e/frames2mp4.swift`, compiled once per run folder)          |
+| Google Chrome                                   | the web app and its recording (CDP port 9222)                                               |
+| Docker Desktop                                  | the trezor-user-env emulator and the regtest and electrs chains                             |
+| The `gh` CLI, and a browser signed in to GitHub | posting the PR comment and uploading the clips                                              |
 
 Run `rc.sh` with the agent's sandbox off: it needs Docker, localhost and Chrome.
 

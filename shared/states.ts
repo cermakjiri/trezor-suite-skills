@@ -530,6 +530,26 @@ const seedInto = async (
     await suiteTool(page, 'suite.goto', { routeName: 'suite-index' });
 };
 
+/**
+ * Seeds a named state into an app that is already up (record-changes' setup: its rig launched the app): the state's
+ * remembered wallets through suite.seed, its networks on their default backends, then Home. The page needs the
+ * automation tools on; the app should be kept off the bridge (RC_DEVICE=none).
+ */
+export const seedNamed = async (
+    page: Page,
+    name: string,
+    o: { suite?: string; clone?: string; repo?: string } = {},
+): Promise<SuiteState> => {
+    const states = await loadStates(statesCheckout(o));
+    const state = states.find(s => s.name === name);
+    if (!state) throw new PrepError(`no state ${name}; there are ${states.map(s => s.name).join(', ')}`, 2);
+    if (!modesOf(state).includes('seed'))
+        throw new PrepError(`${name} has no seed mode (no seedAccounts): it needs a device`, 2);
+    await seedInto(page, state, null);
+
+    return state;
+};
+
 /** Device mode: settings, networks, onboarding, discovery, hidden wallets, funding. */
 const onboardInto = async (
     page: Page,

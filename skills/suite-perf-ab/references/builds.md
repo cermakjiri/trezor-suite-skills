@@ -41,13 +41,17 @@ written by hand (an A/A run, two arbitrary SHAs) skip the check; `build.mjs` say
 
 ## The recipe
 
-Per side, in `$PERF_AB_HOME/clones/<sha12>[-<variant>].<profile>` (cached: a second run against the
-same commit and profile reuses the build):
+Per side, by the build cache every skill shares (`shared/builds.ts` in the suite-skills repo; suite-env,
+record-changes and pr-deliver build there too), in `$PERF_AB_HOME/clones/<sha12>.<profile>` (cached: a
+second run, or another skill, against the same commit and profile reuses the build; the rig's `preview`
+is the cache's `plain`). A variant is a commit of its own: its patch applied on the side's commit and
+committed in the main checkout with a fixed identity and that commit's date (`refs/suite-env/variants/`),
+so the same patch always makes the same commit and clone, and the bundle names it:
 
 | Step         | What                                                                                                                                                                                                                                                       | Took                            |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| clone        | `clone.py`: APFS `clonefile` of the main checkout, `.claude` worktrees skipped                                                                                                                                                                             | 21 s                            |
-| checkout     | `git checkout --force --detach <sha>`; a variant's `patch` applied and committed (below); `.env.local` set aside                                                                                                                                           | < 5 s                           |
+| clone        | `shared/clonefile.py`: APFS `clonefile` of the main checkout, `.claude` worktrees skipped                                                                                                                                                                  | 21 s                            |
+| checkout     | `git checkout --force --detach <sha>` (a variant's own commit, above); `.env.local` set aside                                                                                                                                                              | < 5 s                           |
 | yarn install | `--immutable --mode=skip-build`, offline first                                                                                                                                                                                                             | 3-4 s                           |
 | prep         | what CI regenerates before every build: `message-system` `sign-config` (development key), `@suite/app-assets` `browser-detection` + `favicon`, for desktop `@trezor/transport-bridge build:lib`                                                            | 9-10 s; +10 s for desktop       |
 | web          | `yarn workspace @suite/web-app build` (`@suite-app/web-app` from 2026-11; `@trezor/suite-web` in `packages/suite-web` before the per-app layout of 2026-09-20, where the assets prep runs in `packages/suite-data` and desktop is `@trezor/suite-desktop`) | 36 s; 63 s compiled (PR #32496) |
@@ -235,8 +239,10 @@ sessions wait for each other.
 Not guarded: an exploration session (`open.mjs`) or anything else on the machine. The
 performance-core gate sees their CPU as contention and waits or discards (`references/rig.md`), but
 memory bandwidth and shared caches are invisible to it — keep the machine quiet during timing.
-`--slot=off` (run.mjs, plan.mjs, build.mjs) or `PERF_AB_SLOT=off` skips the slot, for experiments
-whose numbers are not compared with anything.
+`--slot=off` (run.mjs, plan.mjs) or `PERF_AB_SLOT=off` skips the slot, for experiments whose numbers
+are not compared with anything; builds always take it (`shared/builds.ts`). A session takes the machine,
+then the emulator, the way every skill does (`shared/suite-env.ts` takeResources): it waits for the
+emulator while holding the machine for 5 min at most, then lets the machine go until the emulator is free.
 
 Disk is the other shared limit: every pinned commit × profile is a clone of ~1-2 GiB of real blocks
 once built. `preflight.mjs` checks free space; `cleanup.mjs --clones --older-than=3` frees it.
@@ -272,8 +278,8 @@ session and does not depend on the build; `--idle-ms` is the knob.
 
 ## suite-native later
 
-A target is an entry in `build.mjs`'s `TARGET` table — its prep, its yarn steps, its output and
-check — plus a bundle part in `fingerprint.mjs` (`partsOf`) and a launcher in `launch.mjs`. For
+A target is an entry in `shared/builds.ts`'s `TARGET_STEPS` (its prep and yarn steps) and in
+`build.mjs`'s `TARGET` table (its output and check) — plus a bundle part in `fingerprint.mjs` (`partsOf`) and a launcher in `launch.mjs`. For
 suite-native the JS bundle is Hermes bytecode (strings live in its string table, so the sentinel
 count works on bytes) and the commit is in the Expo config (`extra.commitHash`, read by
 `envUtils.native.ts`), not in the bundle text.

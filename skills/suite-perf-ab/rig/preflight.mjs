@@ -148,7 +148,7 @@ const main = async () => {
     add(
         'python3',
         out(['python3', '--version']) ? 'ok' : 'fail',
-        out(['python3', '--version']) || 'missing (clone.py needs it)',
+        out(['python3', '--version']) || 'missing (shared/clonefile.py needs it)',
     );
 
     // ------------------------------------------------------------ machine

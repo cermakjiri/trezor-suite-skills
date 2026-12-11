@@ -4,7 +4,7 @@
  *
  *   node cleanup.mjs                          list clones, runs, desktop profile dirs and locks
  *   node cleanup.mjs --clones --older-than=3  remove clones not used for 3 days
- *   node cleanup.mjs --clone=<name>           remove one clone (<sha12>[-<variant>].<profile>)
+ *   node cleanup.mjs --clone=<name>           remove one clone (<sha12>.<profile>)
  *        [--run=<id>] [--force] [--repo=<checkout>]
  *   node cleanup.mjs --apps                   remove the desktop sessions' user-data dirs
  *   node cleanup.mjs --refs [--repo=<checkout>]  drop the refs/perf-ab/* revs.mjs fetched into the checkout
@@ -13,6 +13,10 @@
  * next build.mjs for that run clones and builds again. A clone that a live session or exploration
  * serves, or that a build of another run holds, is never removed (parallel runs). Clones named
  * without a profile suffix come from before build profiles and are not reused by build.mjs.
+ *
+ * The clones are the build cache every skill shares (shared/builds.ts): the rig's (release, plain = its preview) next
+ * to suite-env's (e2e, plain) and record-changes'. A clone was last used when it was last built, fingerprinted, or
+ * served an app, whichever is latest.
  *
  * Shared clones (several runs on one base): a clone whose commit is a side in the run.json of
  * another run than --run=<the run you are done with> (without --run: of two or more runs, built or
@@ -27,6 +31,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseArgs, home, readJson, tryJson, exists, log, repoRoot, mainCheckout, git, resolveIn } from './lib.mjs';
 import { queue, holderText, cloneUsers } from './locks.mjs';
+import { readRecord } from '../../../shared/builds.ts';
 
 const args = parseArgs();
 const H = home();
@@ -121,6 +126,15 @@ const shared = c => {
 };
 const clones = ls(path.join(H, 'clones'));
 const ageDays = p => (Date.now() - fs.statSync(p).mtimeMs) / 86400000;
+// the latest use: the rig's state file, the shared build record, the app registry (an app served it), else the clone
+const lastUsedDays = c =>
+    Math.min(
+        ...['.perf-ab-build.json', path.join('.suite-build', 'build.json'), '.perf-ab-users']
+            .map(f => path.join(c, f))
+            .filter(exists)
+            .map(ageDays),
+        ageDays(c),
+    );
 // in use by another run: a live session or exploration serving it, or a build holding its lock
 const inUse = c => {
     const users = cloneUsers(c);
@@ -160,8 +174,7 @@ if (args.clone) {
 } else if (args.clones) {
     const older = Number(args.olderThan ?? 0);
     for (const c of clones) {
-        const st = path.join(c, '.perf-ab-build.json');
-        const age = ageDays(exists(st) ? st : c);
+        const age = lastUsedDays(c);
         if (age >= older) remove(c, `(${age.toFixed(1)} days)`);
     }
 } else if (args.apps) {
@@ -176,7 +189,17 @@ if (args.clone) {
         `run home ${H}\n\nclones (apparent size: copy-on-write clones share blocks with the checkout — real usage is the changed files + build output, ~1-2 GiB each; df shows the truth):`,
     );
     for (const c of clones) {
-        const st = exists(path.join(c, '.perf-ab-build.json')) ? readJson(path.join(c, '.perf-ab-build.json')) : {};
+        // the rig's state, else the shared record (another skill's build, or one the rig has not fingerprinted)
+        const shared = readRecord(c);
+        const st = exists(path.join(c, '.perf-ab-build.json'))
+            ? readJson(path.join(c, '.perf-ab-build.json'))
+            : shared
+              ? {
+                    sha: shared.sha,
+                    profile: shared.profile,
+                    targets: Object.fromEntries(Object.keys(shared.targets).map(t => [t, { ok: true }])),
+                }
+              : {};
         const busy = inUse(c);
         const base = baseOf(st.sha);
         console.log(
@@ -184,7 +207,7 @@ if (args.clone) {
                 Object.keys(st.targets || {})
                     .filter(t => st.targets[t].ok)
                     .join('+') || 'no build'
-            }${st.profile ? '' : ' (no profile: from before profiles, not reused)'}  ${ageDays(c).toFixed(1)} d  ${usedBy[path.basename(c)] ? 'used by ' + [...usedBy[path.basename(c)]].join(', ') : ''}${base ? ` · base: ${base}` : ''}${busy ? ` · IN USE: ${busy}` : ''}`,
+            }${st.profile ? '' : ' (no profile: from before profiles, not reused)'}  ${lastUsedDays(c).toFixed(1)} d  ${usedBy[path.basename(c)] ? 'used by ' + [...usedBy[path.basename(c)]].join(', ') : ''}${base ? ` · base: ${base}` : ''}${busy ? ` · IN USE: ${busy}` : ''}`,
         );
     }
     console.log('\nruns:');

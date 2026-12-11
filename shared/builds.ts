@@ -8,13 +8,18 @@
  * target the commit the bundle itself names and the automation tools version the revision ships.
  *
  * Profiles (the environment a build gets on top of a scrubbed one):
- *   e2e     what suite/e2e runs against: desktop with TEST_BUILD=true (the bundled message-system config is mocked),
- *           web as CI's web e2e build
- *   plain   no test knobs at all
- * Neither is a codesign build, so both ship the automation tools behind their runtime gate.
+ *   e2e      what suite/e2e runs against: desktop with TEST_BUILD=true (the bundled message-system config is mocked),
+ *            web as CI's web e2e build
+ *   plain    no test knobs at all: what CI previews (suite-perf-ab's `preview`)
+ *   release  IS_CODESIGN_BUILD=true, as released (suite-perf-ab's timing builds): no redux-logger, production
+ *            endpoints, and no automation tools (a codesign build never has them)
+ * e2e and plain ship the automation tools behind their runtime gate.
+ *
+ * A variant (suite-perf-ab: a reverted hunk, a tweaked constant) is a commit of its own, made by variantCommit in the
+ * main checkout, and built like any other.
  *
  * CLI:
- *   node builds.ts build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain] [--repo DIR]
+ *   node builds.ts build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain|release] [--repo DIR]
  *                  [--network-install] [--rebuild] [--json]
  *   node builds.ts pr <number> [--repo DIR] [--rebased] [--json]     the base, head (and rebased) commits of a PR
  *   node builds.ts list [--json]
@@ -24,6 +29,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -52,13 +58,22 @@ const exists = (p: string): boolean => fs.existsSync(p);
 
 export type Target = 'web' | 'desktop';
 export const TARGETS: readonly Target[] = ['web', 'desktop'];
-export type Profile = 'e2e' | 'plain';
-export const PROFILES: Record<Profile, { about: string; env: Record<Target, Record<string, string>> }> = {
+export type Profile = 'e2e' | 'plain' | 'release';
+export const PROFILES: Record<
+    Profile,
+    { about: string; env: Record<Target, Record<string, string>>; codesign: boolean }
+> = {
     e2e: {
         about: 'what suite/e2e runs against (desktop TEST_BUILD=true)',
         env: { web: {}, desktop: { TEST_BUILD: 'true' } },
+        codesign: false,
     },
-    plain: { about: 'no test knobs', env: { web: {}, desktop: {} } },
+    plain: { about: 'no test knobs, as CI previews', env: { web: {}, desktop: {} }, codesign: false },
+    release: {
+        about: 'IS_CODESIGN_BUILD=true, as released: no redux-logger, production endpoints, no automation tools',
+        env: { web: { IS_CODESIGN_BUILD: 'true' }, desktop: { IS_CODESIGN_BUILD: 'true' } },
+        codesign: true,
+    },
 };
 const isTarget = (t: string): t is Target => (TARGETS as readonly string[]).includes(t);
 const isProfile = (p: string): p is Profile => p in PROFILES;
@@ -264,6 +279,43 @@ export const replayOnto = (repo: string, base: string, head: string, onto: strin
     return m[1];
 };
 
+/**
+ * A variant of a commit: a patch applied on it and committed in the main checkout (a temporary index, the working tree
+ * untouched) with a fixed identity and the commit's own date, so the same patch on the same commit is always the same
+ * commit, the one its bundle names. Kept under refs/suite-env/variants/ (from gc, and for clones made earlier).
+ */
+export const variantCommit = (repo: string, sha: string, patch: string, name: string): string => {
+    const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suite-variant-')), 'index');
+    const date = git(['show', '-s', '--format=%cI', sha], repo);
+    const env = {
+        ...process.env,
+        GIT_INDEX_FILE: index,
+        GIT_AUTHOR_NAME: 'suite-perf-ab',
+        GIT_AUTHOR_EMAIL: 'perf-ab@localhost',
+        GIT_COMMITTER_NAME: 'suite-perf-ab',
+        GIT_COMMITTER_EMAIL: 'perf-ab@localhost',
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+    };
+    const run = (args: string[]): string => {
+        const r = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: repo, env, encoding: 'utf8' });
+        if (r.status !== 0)
+            throw new PrepError(`variant ${name} of ${sha.slice(0, 12)}: git ${args[0]} failed: ${r.stderr.trim()}`, 1);
+
+        return r.stdout.trim();
+    };
+    try {
+        run(['read-tree', sha]);
+        run(['apply', '--cached', '--whitespace=nowarn', patch]);
+        const commit = run(['commit-tree', run(['write-tree']), '-p', sha, '-m', `suite-perf-ab variant ${name}`]);
+        git(['update-ref', `refs/suite-env/variants/${sha.slice(0, 12)}-${name}`, commit], repo);
+
+        return commit;
+    } finally {
+        fs.rmSync(path.dirname(index), { recursive: true, force: true });
+    }
+};
+
 /** A PR's commits: head, the base it branched from, the target branch's tip, and optionally head rebased onto it. */
 export const prRevisions = async (
     repo: string,
@@ -408,14 +460,19 @@ const outputsOf = (clone: string, target: Target): { dirs: string[]; check: () =
 };
 /** <version>.<web|desktop>[.codesign].<sha>: the release string DefinePlugin inlines in every build. */
 const RELEASE = /(\d+\.\d+\.\d+)\.(web|desktop)(\.codesign)?\.([0-9a-f]{40})(?![0-9a-f])/g;
-/** The commit the bundle names; throws when it names another one, several, or a codesign build. */
-export const bundleCommit = (files: string[], target: Target): string => {
+/** The commit the bundle names; throws when it names several or none, or is (not) the codesign build it should be. */
+export const bundleCommit = (files: string[], target: Target, codesign = false): string => {
     const commits = new Set<string>();
     for (const f of files) {
         for (const m of fs.readFileSync(f, 'utf8').matchAll(RELEASE)) {
             if (m[2] !== target) continue;
-            if (m[3])
-                throw new PrepError(`${path.basename(f)} is a codesign build: the automation tools are off in it`, 1);
+            if (!!m[3] !== codesign)
+                throw new PrepError(
+                    codesign
+                        ? `${path.basename(f)} is not a codesign build: IS_CODESIGN_BUILD did not reach it`
+                        : `${path.basename(f)} is a codesign build: the automation tools are off in it`,
+                    1,
+                );
             commits.add(m[4] ?? '');
         }
     }
@@ -472,7 +529,27 @@ export interface BuildOptions {
     networkInstall?: boolean;
     rebuild?: boolean;
     log?: Log;
+    /**
+     * Runs each step (clone, checkout, yarn install, every yarn step): a caller's progress display wraps them
+     * (suite-perf-ab numbers them with an estimate). The default logs the step and its duration.
+     */
+    step?: <T>(label: string, fn: () => Promise<T>) => Promise<T>;
+    /** Runs under the clone's lock once the targets are built or found cached: a caller's own checks of the output. */
+    afterBuild?: (record: BuildRecord) => Promise<void> | void;
 }
+
+/** The steps a build of these targets runs, in order (a clone that exists skips `clone`): for a caller's estimate. */
+export const plannedSteps = (targets: readonly Target[], o: { cloned: boolean }): string[] => {
+    const prep = [...new Set(targets.flatMap(t => TARGET_STEPS[t].prep))];
+
+    return [
+        ...(o.cloned ? [] : ['clone']),
+        'checkout',
+        'yarn install',
+        ...prep.flatMap(p => PREP[p].map(([label]) => label)),
+        ...targets.flatMap(t => TARGET_STEPS[t].steps.map(([label]) => label)),
+    ];
+};
 
 const minutes = (ms: number): string => `${(ms / 60000).toFixed(1)} min`;
 
@@ -502,6 +579,16 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
     const repo = mainCheckout(o.repo) ?? o.repo;
     const name = cloneName(o.sha, profile);
     const clone = path.join(clonesRoot(), name);
+    const step =
+        o.step ??
+        (async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+            const t0 = Date.now();
+            log(`${name}: ${label} …`);
+            const r = await fn();
+            log(`${name}: ${label} done in ${minutes(Date.now() - t0)}`);
+
+            return r;
+        });
 
     return withLock(`clone-${name}`, { kind: 'build', label: `build ${name}` }, {}, async () => {
         const previous = readRecord(clone);
@@ -519,12 +606,13 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             previous?.sha === o.sha &&
             previous.node === nodeOf().version &&
             (!!previous.installedAt || Object.keys(previous.targets).length > 0);
-        if (!todo.length && installed) {
-            log(`${name}: ${o.targets.join(' and ')} cached`);
+        if (!todo.length && installed && previous) {
+            log(`${name}: ${o.targets.length ? o.targets.join(' and ') : 'install'} cached`);
             if (o.targets.includes('desktop'))
                 await ensureElectron(clone, nodeOf().bin, path.join(logsDir(clone), 'electron-install.log'), log);
+            await o.afterBuild?.(previous);
 
-            return previous as BuildRecord;
+            return previous;
         }
         const users = cloneUsers(clone);
         if (users.length)
@@ -533,33 +621,41 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 1,
             );
         checkFreeSpace(log);
-        if (!exists(clone)) {
-            log(`${name}: cloning ${repo}`);
-            fs.mkdirSync(clonesRoot(), { recursive: true });
-            cloneCheckout(repo, clone, log);
-        }
-        // an older clone predates commits fetched or replayed in the main checkout since: fetch them from there
-        if (spawnSync('git', ['cat-file', '-e', `${o.sha}^{commit}`], { cwd: clone }).status !== 0)
-            await gitFetch(
-                clone,
-                ['--quiet', repo, '+refs/remotes/origin/*:refs/remotes/origin/*', '+refs/suite-env/*:refs/suite-env/*'],
-                { log },
-            );
-        git(['checkout', '--quiet', '--force', '--detach', o.sha], clone);
-        if (git(['rev-parse', 'HEAD'], clone) !== o.sha)
-            throw new PrepError(`checkout of ${o.sha} did not land in ${clone}`, 1);
-        // untracked files the clone copied from the checkout (a stray workspace breaks the locked install, stray
-        // sources can reach the bundle); ignored ones stay (node_modules, caches, generated assets)
-        git(['clean', '-fdq', '-e', META, '-e', '.perf-ab-*', '-e', '.env.local*'], clone);
-        const exclude = path.join(clone, '.git', 'info', 'exclude');
-        if (
-            exists(path.dirname(exclude)) &&
-            !fs.readFileSync(exclude, { encoding: 'utf8', flag: 'a+' }).includes(`/${META}/`)
-        )
-            fs.appendFileSync(exclude, `\n/${META}/\n`);
-        // dotenv in the webpack config reads <repo>/.env.local: the developer's settings must not reach a build
-        const envLocal = path.join(clone, '.env.local');
-        if (exists(envLocal)) fs.renameSync(envLocal, `${envLocal}.suite-build-ignored`);
+        if (!exists(clone))
+            await step('clone', async () => {
+                log(`${name}: cloning ${repo}`);
+                fs.mkdirSync(clonesRoot(), { recursive: true });
+                cloneCheckout(repo, clone, log);
+            });
+        await step('checkout', async () => {
+            // an older clone predates commits fetched or replayed in the main checkout since: fetch them from there
+            if (spawnSync('git', ['cat-file', '-e', `${o.sha}^{commit}`], { cwd: clone }).status !== 0)
+                await gitFetch(
+                    clone,
+                    [
+                        '--quiet',
+                        repo,
+                        '+refs/remotes/origin/*:refs/remotes/origin/*',
+                        '+refs/suite-env/*:refs/suite-env/*',
+                    ],
+                    { log },
+                );
+            git(['checkout', '--quiet', '--force', '--detach', o.sha], clone);
+            if (git(['rev-parse', 'HEAD'], clone) !== o.sha)
+                throw new PrepError(`checkout of ${o.sha} did not land in ${clone}`, 1);
+            // untracked files the clone copied from the checkout (a stray workspace breaks the locked install, stray
+            // sources can reach the bundle); ignored ones stay (node_modules, caches, generated assets)
+            git(['clean', '-fdq', '-e', META, '-e', '.perf-ab-*', '-e', '.env.local*'], clone);
+            const exclude = path.join(clone, '.git', 'info', 'exclude');
+            if (
+                exists(path.dirname(exclude)) &&
+                !fs.readFileSync(exclude, { encoding: 'utf8', flag: 'a+' }).includes(`/${META}/`)
+            )
+                fs.appendFileSync(exclude, `\n/${META}/\n`);
+            // dotenv in the webpack config reads <repo>/.env.local: the developer's settings must not reach a build
+            const envLocal = path.join(clone, '.env.local');
+            if (exists(envLocal)) fs.renameSync(envLocal, `${envLocal}.suite-build-ignored`);
+        });
         const node = nodeOf();
         log(`${name}: node ${node.version}${node.exact ? '' : ` (.nvmrc wants ${node.want}, which is not installed)`}`);
         const record: BuildRecord = {
@@ -580,29 +676,28 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
         const machine = async <T>(label: string, fn: () => Promise<T>): Promise<T> =>
             withLock('machine', { kind: 'build', label: `${name} · ${label}` }, {}, fn);
 
-        await machine('yarn install', async () => {
-            const t0 = Date.now();
-            log(`${name}: yarn install …`);
-            const inst = await yarnInstall({
-                repo: clone,
-                node: node.bin,
-                baseEnv: buildEnv({}),
-                offlineFirst: !o.networkInstall,
-                fallback: 'yn0080',
-                attempts: 1,
-                online: {
-                    YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global'),
-                    YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
-                    ...proxyEnv(),
-                },
-                seedFrom: [sharedYarnCache()],
-                keepFetchedIn: sharedYarnCache(),
-                logFile: online => path.join(logs, online ? 'install-network.log' : 'install.log'),
-                log: line => log(`   ${line}`),
-            });
-            if (!inst.ok) throw new PrepError(`yarn install failed, see ${inst.logFile}`, 1);
-            log(`${name}: yarn install done in ${minutes(Date.now() - t0)}`);
-        });
+        await machine('yarn install', () =>
+            step('yarn install', async () => {
+                const inst = await yarnInstall({
+                    repo: clone,
+                    node: node.bin,
+                    baseEnv: buildEnv({}),
+                    offlineFirst: !o.networkInstall,
+                    fallback: 'yn0080',
+                    attempts: 1,
+                    online: {
+                        YARN_GLOBAL_FOLDER: process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global'),
+                        YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
+                        ...proxyEnv(),
+                    },
+                    seedFrom: [sharedYarnCache()],
+                    keepFetchedIn: sharedYarnCache(),
+                    logFile: online => path.join(logs, online ? 'install-network.log' : 'install.log'),
+                    log: line => log(`   ${line}`),
+                });
+                if (!inst.ok) throw new PrepError(`yarn install failed, see ${inst.logFile}`, 1);
+            }),
+        );
         record.installedAt = new Date().toISOString();
         writeRecord(record);
         const yarn = yarnPathOf(clone);
@@ -618,23 +713,23 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
                 return;
             }
-            await machine(label, async () => {
-                const t0 = Date.now();
-                const logFile = path.join(logs, `${label.replace(/[^\w.-]+/g, '-')}.log`);
-                const stepEnv = buildEnv({});
-                for (const [k, v] of Object.entries(env)) {
-                    if (v === null) delete stepEnv[k];
-                    else stepEnv[k] = v;
-                }
-                const r = await runLogged(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
-                    cwd: clone,
-                    env: stepEnv,
-                    logFile,
-                });
-                if (r.code !== 0)
-                    throw new PrepError(`${label} failed (exit ${r.code}, see ${logFile}):\n${r.tail}`, 1);
-                log(`${name}: ${label} done in ${minutes(Date.now() - t0)}`);
-            });
+            await machine(label, () =>
+                step(label, async () => {
+                    const logFile = path.join(logs, `${label.replace(/[^\w.-]+/g, '-')}.log`);
+                    const stepEnv = buildEnv({});
+                    for (const [k, v] of Object.entries(env)) {
+                        if (v === null) delete stepEnv[k];
+                        else stepEnv[k] = v;
+                    }
+                    const r = await runLogged(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
+                        cwd: clone,
+                        env: stepEnv,
+                        logFile,
+                    });
+                    if (r.code !== 0)
+                        throw new PrepError(`${label} failed (exit ${r.code}, see ${logFile}):\n${r.tail}`, 1);
+                }),
+            );
         };
         const prepped = new Set<string>();
         for (const t of todo) {
@@ -661,7 +756,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             const out = outputsOf(clone, t);
             out.check();
             const files = out.dirs.flatMap(jsFilesUnder);
-            const commit = bundleCommit(files, t);
+            const commit = bundleCommit(files, t, PROFILES[profile].codesign);
             if (commit !== o.sha)
                 throw new PrepError(
                     `the ${t} bundle names ${commit.slice(0, 10)}, but the clone is at ${o.sha.slice(0, 10)}`,
@@ -672,11 +767,13 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 seconds: Math.round((Date.now() - t0) / 1000),
                 commit,
                 jsFiles: files.length,
-                toolsVersion: toolsVersionAt(clone),
+                // a codesign build never has the automation tools
+                toolsVersion: PROFILES[profile].codesign ? null : toolsVersionAt(clone),
             };
             writeRecord(record);
             log(`${name}: ${t} built in ${minutes(Date.now() - t0)}, bundle commit ${commit.slice(0, 10)}`);
         }
+        await o.afterBuild?.(record);
 
         return record;
     });
@@ -699,10 +796,10 @@ export const remove = async (name: string, log: Log = say): Promise<void> => {
 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: node builds.ts <command> (see the header of shared/builds.ts)
-  build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain] [--repo DIR] [--network-install] [--rebuild] [--json]
+  build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain|release] [--repo DIR] [--network-install] [--rebuild] [--json]
   pr <number> [--repo DIR] [--rebased] [--json]
   list [--json]
-  path <sha|clone name> [--profile e2e|plain] [--target …]
+  path <sha|clone name> [--profile e2e|plain|release] [--target …]
   rm <clone name>`;
 
 export const parseTargets = (v: string | undefined): Target[] => {

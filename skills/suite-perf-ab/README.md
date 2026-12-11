@@ -51,16 +51,16 @@ bundle sizes (that is `suite-bundle-ab`), or summarize what a branch changed.
 
 ## Requirements
 
-|                                                          |                                                                                                                                                                  |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A `trezor-suite` checkout with `node_modules` (`yarn`)   | the rig takes `playwright-core`, Chromium and Electron from it and clones it per revision                                                                        |
-| macOS on APFS                                            | revisions are built in `clonefile()` copy-on-write clones (~20 s, ~1-2 GiB each once built)                                                                      |
-| Node.js 24 (latest LTS), Python 3                        | the rig is zero-dependency ES modules (`.mjs`) written for the latest Node LTS; builds use each revision's `.nvmrc` Node when nvm has it; `clone.py` uses ctypes |
-| Playwright Chromium (`yarn playwright install chromium`) | web sessions run headless                                                                                                                                        |
-| clang (Xcode Command Line Tools)                         | builds the performance-core helper (`rig/native/pcore.c`) on first use; without it the gate is off                                                               |
-| Docker Desktop                                           | only for `device: emulator` (trezor-user-env)                                                                                                                    |
-| `gh` and network access                                  | `github.com` / `api.github.com` to pin a PR and its target branch; `registry.yarnpkg.com` when the target branch locks packages the checkout's yarn cache lacks  |
-| MCP servers (optional)                                   | `playwright` / `chrome-devtools-electron` attached to `127.0.0.1:9222`, `trezor-emulator` on `:9003` — see `references/mcp.md`                                   |
+|                                                          |                                                                                                                                                                             |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A `trezor-suite` checkout with `node_modules` (`yarn`)   | the rig takes `playwright-core`, Chromium and Electron from it and clones it per revision                                                                                   |
+| macOS on APFS                                            | revisions are built in `clonefile()` copy-on-write clones of the build cache every skill shares (`shared/builds.ts`; ~20 s, ~1-2 GiB each once built)                       |
+| Node.js 24 (latest LTS), Python 3                        | the rig is zero-dependency ES modules (`.mjs`) written for the latest Node LTS; builds use each revision's `.nvmrc` Node when nvm has it; `shared/clonefile.py` uses ctypes |
+| Playwright Chromium (`yarn playwright install chromium`) | web sessions run headless                                                                                                                                                   |
+| clang (Xcode Command Line Tools)                         | builds the performance-core helper (`rig/native/pcore.c`) on first use; without it the gate is off                                                                          |
+| Docker Desktop                                           | only for `device: emulator` (trezor-user-env)                                                                                                                               |
+| `gh` and network access                                  | `github.com` / `api.github.com` to pin a PR and its target branch; `registry.yarnpkg.com` when the target branch locks packages the checkout's yarn cache lacks             |
+| MCP servers (optional)                                   | `playwright` / `chrome-devtools-electron` attached to `127.0.0.1:9222`, `trezor-emulator` on `:9003` — see `references/mcp.md`                                              |
 
 Runs and clones live in `$PERF_AB_HOME` (default `~/.local/share/suite-perf-ab`).
 

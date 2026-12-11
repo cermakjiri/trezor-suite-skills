@@ -23,7 +23,8 @@
  * not reach. --port=auto takes the first free port from 9222 instead (then point the MCP there),
  * --port=<n> that port. The session's pid, port and URL go to <run>/open-<side>.json; the web
  * profile is per run and side. It registers as a user of the clone it serves and, with
- * device=emulator, holds the emulator until it closes (before the port: the lock order) — it never
+ * device=emulator, holds the emulator until it closes (before the port: the lock order; port 9222 is waited for
+ * first while holding nothing, so the emulator is never held idle while another session's app has the port) — it never
  * takes the machine slot, so another run's timing session next to it sees its CPU as load.
  */
 import fs from 'node:fs';
@@ -31,7 +32,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.mjs';
 import { launch } from './launch.mjs';
-import { acquire, busyWith, holderText, cloneOf, useClone } from './locks.mjs';
+import { LEASES, acquire, busyWith, holderText, cloneOf, useClone, waitFree } from './locks.mjs';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -110,6 +111,9 @@ const main = async () => {
         label: `open ${side.key}`,
     });
     if (device === 'emulator' && !(run.emulator && run.emulator.prepare === false)) {
+        // port 9222 waited for while holding nothing (Q1): the emulator is never held idle for another session's app
+        if (args.port === undefined || Number(args.port) === 9222)
+            await waitFree(LEASES.cdp, `open:${RUN_ID}:${side.key}:${process.pid}`, log);
         let next = 0;
         await acquire(
             'emulator',

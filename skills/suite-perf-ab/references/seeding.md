@@ -9,6 +9,14 @@ for the rig (the older `assets/adapters/suite-web.js` for the MCP-only harness).
 you need to extend a seed — more networks, transactions, a different device model — or when seeding
 fails and you need to know which gate you tripped.
 
+**Which seeding path.** Starting states (a remembered wallet with its accounts) have one definition for
+every skill: the named states of suite-states (trezor-suite `suite/e2e/support/states/`, seeded through
+Suite's automation tools, `suite.seed`): e2e tests, suite-env, record-changes and pr-scenarios use them.
+A timed run here cannot: its `release` builds are codesign builds, which never ship the automation tools,
+and its seed is the measured workload itself (accounts and transactions sized per run, byte-identical on
+both sides). So the rig's scenarios keep seeding from the page, as below; for a starting state outside a
+timed run (exploring a `preview` build, a clip), use a named state.
+
 Rig specifics, measured 2026-10:
 
 - `window.__H.store()` finds the store on both targets: `window.store` (web with `window.Playwright`,

@@ -53,18 +53,16 @@ checks them).
   Playwright e2e run): go on, check the clip and record again if it shows a disconnect.
   `RC_DEVICE_KEEP=1` uses the running emulator as it is, with no wipe or re-seed. That is fine for
   flows whose state is synthetic (step 3).
-- **`run` holds the machine until `quit`.** Before it touches the build folder it waits for the
+- **`run` holds the machine until `quit`.** Before it starts the app it waits for the
   machine-wide heavy-work lock (other sessions' builds, app checks and timed perf sessions), and its app
   keeps it until `rc.sh quit`, as builds do; quit as soon as the clips are saved.
 - **Long steps in the background** (`pair`, `build`: about a minute per web build, two or three per
   desktop build) and wait for the completion notice. A build waits its turn for the machine-wide
   heavy-work lock that other sessions' builds and checks take; it prints `[lock] waiting` while it
-  does. A `pair` or `build` stops at once while this WORK's app of the same target is up (it would
-  empty the folder the app serves): `rc.sh quit` first. With this WORK's app of the other target up,
-  it waits for that app's `quit`.
-- **Do not edit repo files while a build or a run is going**, and expect `pair` to switch the
-  checkout: it needs a clean tracked tree and puts the branch back when it ends. One `pair` or `build`
-  switches a checkout at a time: a second one (the other target, started in parallel) waits for it.
+  does. Builds go to the build cache every skill shares (`shared/builds.ts`: a clone of the main
+  checkout per commit, built there), so a commit another session or skill built is reused, and this
+  checkout is never switched: edit and commit in it while a build or a run goes on. A build of `HEAD`
+  needs a clean tracked tree, so the build has a commit to name.
 - **Questions only up front, none mid-run.** Two things may be asked before any build: a rebase
   when the branch is far behind (step 1), and synthetic state when a real wallet cannot reach the
   changed code (step 3). Ask both in one question, together. After that, choose, go on, and report
@@ -153,10 +151,10 @@ bash ~/.claude/skills/record-changes/scripts/rc.sh pair /private/tmp/claude/<tas
 ```
 
 `<pair>` names the two revisions being compared (`i31123` for one issue's commit, `pr` for a whole
-PR). `pair` keeps the builds under the labels `<pair>-before` and `<pair>-after` as clonefile copies
-(`rc.sh ls` lists them with their commits), so a re-record never rebuilds. It needs a clean tracked
-tree and frees the heavy-work lock after each build. Use `desktop` for the desktop app; build only
-the targets a flow needs.
+PR). `pair` keeps the builds under the labels `<pair>-before` and `<pair>-after`: a label names a
+build of one commit in the shared build cache (`rc.sh ls` lists them with their commits and clones),
+so a re-record never rebuilds. A build of `HEAD` needs a clean tracked tree; each build frees the
+heavy-work lock when it ends. Use `desktop` for the desktop app; build only the targets a flow needs.
 
 A PR with one commit per change gets one pair per commit. The same flow file can run on several
 pairs: every clip and dump carries its pair's name (`<pair>-<flow>-before.mp4`), so nothing is

@@ -14,6 +14,9 @@ const { chromium } = require('playwright');
 const E2E = process.env.RC_E2E_SCRIPTS ?? fileURLToPath(new URL('../../../shared/e2e', import.meta.url));
 const RC_SH = process.env.RC_SH ?? fileURLToPath(new URL('./rc.sh', import.meta.url));
 
+// the named starting states (suite-states): seeds one into the app the rig launched (setup-synthetic.mjs)
+export { seedNamed } from '../../../shared/states.ts';
+
 export const WORK = process.env.RC_WORK;
 export const TARGET = process.env.RC_TARGET ?? 'web';
 // `before` or `after` under `rc.sh run` on a <pair>-before / <pair>-after build, else empty

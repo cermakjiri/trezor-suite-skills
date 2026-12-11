@@ -124,8 +124,9 @@ code has consumers the author never measured.
 
 ### 3. Build (in the background while you write the scenario)
 
-`build.mjs` — CI's recipe per side in a copy-on-write clone, `release` profile (`--profile=preview`
-for what CI previews are), fingerprinted, cached by SHA + profile. It merge-writes `run.json`
+`build.mjs` — CI's recipe per side in a copy-on-write clone of the build cache every skill shares
+(`shared/builds.ts`), `release` profile (`--profile=preview` for what CI previews are), fingerprinted,
+cached by SHA + profile. It merge-writes `run.json`
 (edit it meanwhile freely) and compares the sides' JS: **code-identical** (apart from mangled
 names, hashes, commit, signed config) or the files that differ. `references/builds.md`.
 

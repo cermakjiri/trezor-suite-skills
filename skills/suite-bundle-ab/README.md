@@ -69,8 +69,9 @@ bundles or dev builds, time builds or CI, or write the optimization.
 | Docker Desktop                                                                                                                              | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`)                                   |
 | Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`)                                             | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it                                              |
 
-Clones live in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`). Keep loading runs
-there too (`runs/<name>`), not in a temporary folder.
+Clones live in the build cache every skill shares (`~/.local/share/suite-perf-ab/clones`,
+`shared/builds.ts`). Keep loading runs in `$BUNDLE_AB_HOME` (default `~/.local/share/suite-bundle-ab`,
+`runs/<name>`), not in a temporary folder.
 
 ## Install
 

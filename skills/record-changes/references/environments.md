@@ -96,11 +96,15 @@ These are the recipes proven on PR 36002 (the SegmentedBar on the Earn page and 
 page):
 
 - **A wallet without a device**: `RC_DEVICE=none` with `flows/setup-synthetic.mjs` (copied by
-  `init`). It turns on Suite's automation tools (`enableAutomationTools(context)` before the load:
-  `window.automationTools = true`) and seeds a remembered Trezor and one Ethereum account with
-  `suiteTool(page, 'suite.seed', { storage, selectedDevice })`. Then it pins Home and opens it with
-  `suite.goto`. No emulator, no bridge, no onboarding: another session wiping the shared emulator
-  cannot reach the run. The tools ship in every build but codesigned releases, on develop since
+  `init`). It seeds a named state of suite-states (`RC_STATE`, default `remembered-evm-wallet`: a
+  remembered Trezor with its Ethereum and Polygon accounts), the same states the e2e tests and
+  suite-states use, through Suite's automation tools (`seedNamed` from `flows/lib.mjs`, which calls
+  `suite.seed`; web turns the tools on before the load, desktop is launched with `--automation-tools`).
+  The states are read from a checkout that has `suite/e2e/support/states` (`SUITE_STATES_CHECKOUT`,
+  until trezor-suite's `test/e2e-named-states` is merged). Then it pins Home and opens it with
+  `suite.goto`. No emulator, no onboarding, and the app is kept off the bridge: web blocks the
+  bridge's URLs in every page (`shared/app-keeper.ts`), desktop holds the emulator with the emulator
+  stopped, so another session's emulator never shows up in the run. The tools ship in every build but codesigned releases, on develop since
   2026-11-28 (trezor-suite `docs/tests/automation-tools.md`). An older revision has no `suite`
   group, and `suiteTool` says so. `rc.sh run` still takes the heavy-work lock to serve the build.
 - **The backend stays live for a seeded account.** Replacing methods on the connect object
@@ -157,14 +161,12 @@ page):
 
 ## The desktop app
 
-`rc.sh run … desktop …` launches Electron with a fresh profile on the kept `build` + `dist`.
+`rc.sh run … desktop …` launches Electron with a fresh profile from the label's clone in the build cache.
 
 - Start order matters and the rig keeps it: emulator and bridge first, then the app
   ([why](shared/environment.md#the-bridge-on-21328)).
-- A session worktree can lack the Electron binary (an install with `--mode=skip-build`). Restore it
-  from the cache: `ditto -x -k ~/Library/Caches/electron/<hash>/electron-v<version>-darwin-arm64.zip
-  node_modules/electron/dist`, then write `Electron.app/Contents/MacOS/Electron` into
-  `node_modules/electron/path.txt`. `rc.sh init` notes when it is missing.
+- The clone has its own install with the Electron binary (`shared/builds.ts` fetches it): the
+  checkout `rc.sh` runs in needs no `node_modules`.
 - `run` holds CDP port 9222 until `rc.sh quit` and waits while another session's app has it
   ([CDP port 9222](shared/environment.md#cdp-port-9222)). If 9222 answers and nobody holds it, it is
   usually the user's dev app: ask them to free it.
@@ -185,23 +187,23 @@ page):
 
 ## Traps, by symptom
 
-| Symptom                                                                              | Cause                                                                | Do                                                                                                                |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Settings crashes to the error screen                                                 | language set to `en`                                                 | `en-US` (what `onboard` sets)                                                                                     |
-| `change-networks` has no effect                                                      | payload was a bare array                                             | `{ enabledNetworks, supportedNetworks }`                                                                          |
-| `s.wallet.discovery.map is not a function`                                           | discovery state is an object keyed by device state                   | `Object.values(…)`, or `waitForDiscovery`                                                                         |
-| "This Trezor is being used by another app"                                           | another session's Chrome polls the same bridge                       | wait for it or ask; `lsof -nP -iTCP:21328` names it (sandbox off)                                                 |
-| "Cardano derivation is not enabled for this session"                                 | Cardano enabled after the device session began                       | enable networks in setup, before the device is used                                                               |
-| The add-account dialog blocks the next click                                         | it returns to the network list after adding                          | close it                                                                                                          |
-| A click does nothing, the next step times out                                        | the target was covered by a toast or a modal                         | wait for it to go, or close it, inside the flow                                                                   |
-| The first row differs between the dumps                                              | a new mainnet transaction, or a row that had not loaded              | record both again; wait on the row count                                                                          |
-| `set -m` "can't change option"                                                       | launcher run under zsh                                               | keep launchers inside `rc.sh` (bash)                                                                              |
-| An `echo "=====…"` fails in the tool's shell                                         | zsh `=command` expansion                                             | quote it                                                                                                          |
-| A regtest command prompts for approval                                               | raw docker in the command                                            | only `rc.sh env …` and `tenv()`                                                                                   |
-| `run` fails at once: `the app exited before it came up: … :8000 already answers`     | another session's server on the port                                 | `PERF_WEB_PORT=8003` (or the next free one) on every command of the run                                           |
-| `run` fails after 30 min: `the app did not come up: TIMEOUT …; lock: <holder>`       | another session holds the heavy-work lock                            | wait and run again; `run` stops its queued server, so nothing takes the port later                                |
-| Setup stops at onboarding, the device asks to pair or "is being used by another app" | another session's app or emulator tool on the bridge                 | wait, or go device-free: `RC_DEVICE=none` with `setup-synthetic.mjs`                                              |
-| `pair` fails: `Command not found: webpack`                                           | the checkout's install predates a workspace the revision has         | build from a worktree whose `yarn.lock` matches; clonefile its `node_modules` from a sibling on the same lockfile |
-| `pair` fails: `Can't resolve '../files/config.v1'`, `app-assets/files/guide`         | generated, gitignored assets missing in a fresh worktree             | copy them from a sibling checkout (SKILL.md step 1)                                                               |
-| Home looks different between runs or builds                                          | the asset-first Home A/B experiment, keyed by the random instance id | pin it in setup (Synthetic state)                                                                                 |
-| The app jumps to the switch-device screen mid-flow                                   | another session wiped the shared emulator                            | check the `run` warning; record again                                                                             |
+| Symptom                                                                              | Cause                                                                | Do                                                                                              |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Settings crashes to the error screen                                                 | language set to `en`                                                 | `en-US` (what `onboard` sets)                                                                   |
+| `change-networks` has no effect                                                      | payload was a bare array                                             | `{ enabledNetworks, supportedNetworks }`                                                        |
+| `s.wallet.discovery.map is not a function`                                           | discovery state is an object keyed by device state                   | `Object.values(…)`, or `waitForDiscovery`                                                       |
+| "This Trezor is being used by another app"                                           | another session's Chrome polls the same bridge                       | wait for it or ask; `lsof -nP -iTCP:21328` names it (sandbox off)                               |
+| "Cardano derivation is not enabled for this session"                                 | Cardano enabled after the device session began                       | enable networks in setup, before the device is used                                             |
+| The add-account dialog blocks the next click                                         | it returns to the network list after adding                          | close it                                                                                        |
+| A click does nothing, the next step times out                                        | the target was covered by a toast or a modal                         | wait for it to go, or close it, inside the flow                                                 |
+| The first row differs between the dumps                                              | a new mainnet transaction, or a row that had not loaded              | record both again; wait on the row count                                                        |
+| `set -m` "can't change option"                                                       | launcher run under zsh                                               | keep launchers inside `rc.sh` (bash)                                                            |
+| An `echo "=====…"` fails in the tool's shell                                         | zsh `=command` expansion                                             | quote it                                                                                        |
+| A regtest command prompts for approval                                               | raw docker in the command                                            | only `rc.sh env …` and `tenv()`                                                                 |
+| `run` fails at once: `the app exited before it came up: … :8000 already answers`     | another session's server on the port                                 | `PERF_WEB_PORT=8003` (or the next free one) on every command of the run                         |
+| `run` fails after 30 min: `the app did not come up: TIMEOUT …; lock: <holder>`       | another session holds the heavy-work lock                            | wait and run again; `run` stops its queued server, so nothing takes the port later              |
+| Setup stops at onboarding, the device asks to pair or "is being used by another app" | another session's app or emulator tool on the bridge                 | wait, or go device-free: `RC_DEVICE=none` with `setup-synthetic.mjs`                            |
+| `pair` fails: `yarn install failed`                                                  | the revision locks packages the main checkout's cache lacks          | `shared/builds.ts` fetches them over the network only on YN0080; see the build log `pair` names |
+| `pair` fails: `Can't resolve '../files/config.v1'`, `app-assets/files/guide`         | generated, gitignored assets missing in a fresh worktree             | copy them from a sibling checkout (SKILL.md step 1)                                             |
+| Home looks different between runs or builds                                          | the asset-first Home A/B experiment, keyed by the random instance id | pin it in setup (Synthetic state)                                                               |
+| The app jumps to the switch-device screen mid-flow                                   | another session wiped the shared emulator                            | check the `run` warning; record again                                                           |

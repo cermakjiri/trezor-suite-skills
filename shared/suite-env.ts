@@ -39,7 +39,17 @@ import {
     resolveRev,
 } from './builds.ts';
 import { attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
-import { LEASES, acquireLease, leaseHeldBy, lockStatus, releaseLease, useClone, waitFree, withLock } from './lock.ts';
+import {
+    LEASES,
+    type Ticket,
+    acquireLease,
+    leaseHeldBy,
+    lockStatus,
+    releaseLease,
+    useClone,
+    waitFree,
+    withLock,
+} from './lock.ts';
 import {
     MNEMONICS,
     PORTS,
@@ -225,6 +235,8 @@ export interface Take {
     mode?: 'lease' | 'process';
     log?: Log;
     holdWaitMs?: number;
+    /** each poll while it waits for one of them: a caller's progress display */
+    onWait?: (lock: 'machine' | 'emulator', holder: Partial<Ticket> | null) => void;
 }
 /**
  * Takes the machine, then the emulator when asked, in the lock order, waiting in line for each. CDP is waited for
@@ -245,6 +257,7 @@ export const takeResources = async (o: Take): Promise<void> => {
             wt: o.wt,
             waitingRoom: 'machine',
             log,
+            onWait: holder => o.onWait?.('machine', holder),
         });
         if (!o.emuKey) return;
         const deadline = Date.now() + holdWaitMs;
@@ -258,8 +271,9 @@ export const takeResources = async (o: Take): Promise<void> => {
                 wt: o.wt,
                 waitingRoom: 'emulator',
                 log,
-                onWait: () => {
+                onWait: holder => {
                     if (Date.now() > deadline) throw new HeldTooLong();
+                    o.onWait?.('emulator', holder);
                 },
             });
 

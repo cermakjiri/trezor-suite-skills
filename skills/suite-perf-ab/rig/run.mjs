@@ -87,6 +87,7 @@ import {
 import { launch } from './launch.mjs';
 import { Pcore } from './pcore.mjs';
 import { acquire, holderText, slotOff, cloneOf, useClone } from './locks.mjs';
+import { releaseResources, takeResources } from '../../../shared/suite-env.ts';
 
 const T0 = Date.now();
 const args = parseArgs();
@@ -330,11 +331,26 @@ const main = async () => {
     const who = { kind: 'session', run: RUN_ID, label: `${SESSION} (${side.key})`, role: ROLE };
     try {
         // no other run may --rebuild the clone this session serves — from the moment it is queued
-        held.push({ release: useClone(cloneOf(target === 'desktop' ? side.desktop : side.web), who) });
-        // the emulator before the machine: nobody holds the machine while waiting for the emulator
-        // the machine before the emulator: the order every skill takes them in, so no two sessions wait for each other
-        if (!slotOff(args.slot)) held.push(await acquire('machine', who, { onWait: queued('machine') }));
-        if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
+        const clone = cloneOf(target === 'desktop' ? side.desktop : side.web);
+        held.push({ release: useClone(clone, who) });
+        if (!slotOff(args.slot)) {
+            // the machine, then the emulator: the order every skill takes them in. It waits for the emulator while
+            // holding the machine for 5 min at most, then lets the machine go until the emulator is free (Q1,
+            // shared/suite-env.ts takeResources); this process holds them, so they are free the moment it is gone
+            const key = `perf-ab:${RUN_ID}:${SESSION}:${process.pid}`;
+            const emuKey = USES_EMULATOR ? key : null;
+            await takeResources({
+                machineKey: key,
+                emuKey,
+                cdpKey: null,
+                label: who.label,
+                wt: clone ?? '',
+                mode: 'process',
+                log: sideLog,
+                onWait: (lock, holder) => queued(lock)({ holder, ahead: 1, waitedMs: Date.now() - t0 }),
+            });
+            held.push({ release: () => releaseResources(key, emuKey) });
+        } else if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
         QUEUE_MS = Date.now() - t0;
         if (QUEUE_MS >= 1000)
             sideLog(`waited ${dur(QUEUE_MS)} for the ${USES_EMULATOR ? 'emulator and the machine' : 'machine'}`);

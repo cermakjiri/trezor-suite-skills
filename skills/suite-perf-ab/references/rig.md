@@ -6,9 +6,8 @@ SKILL.md has the workflow.
 
 All Node code is ES modules (`.mjs`, `node:` built-ins, packages from the checkout loaded with
 `import()`), zero-dependency, written for the latest Node LTS (24: `import.meta.main`,
-`Promise.withResolvers`, `util.parseArgs`, global `fetch`/`WebSocket`). `build.mjs` runs yarn with the
-Node of the revision's `.nvmrc` when nvm has it (`$NVM_DIR/versions/node/v<version>`), else the
-running Node with a warning; `--node=<binary>` overrides. Why the pair, the recipe, the profiles, the
+`Promise.withResolvers`, `util.parseArgs`, global `fetch`/`WebSocket`). The builds (`shared/builds.ts`)
+run yarn with the Node of the revision's `.nvmrc` when nvm has it, else its newest installed major. Why the pair, the recipe, the profiles, the
 commit proof and the locks are what they are: `references/builds.md`.
 
 ## Layout
@@ -35,8 +34,10 @@ $PERF_AB_HOME (default ~/.local/share/suite-perf-ab — writable from the Bash s
     fnbench/          fnbench.mjs: build.json, bundles/, calibration.json, plan.json, specs/, sessions/,
                       summary.json, table.txt, status.json, cache/ (references/fnbench.md)
     open-<side>.json  pid, CDP port and URL of a live open.mjs session
-  clones/<sha12>[-<variant>].<profile>/   copy-on-write clone + its build, reused by every run on that commit
-    .perf-ab-build.json   its state: sha, buildSha, profile, prep, targets with their fingerprints
+  clones/<sha12>.<profile>/     copy-on-write clone + its build (the build cache every skill shares,
+                                shared/builds.ts), reused by every run and skill on that commit
+    .suite-build/         the shared build record (build.json) and the step logs (logs/)
+    .perf-ab-build.json   the rig's state: sha, buildSha, profile, targets with their fingerprints
     .perf-ab-users/       live sessions and explorations serving it (pid files)
   apps/<run>-<side>/            desktop --user-data-dir of each session (wiped at start)
   profiles/<run>-web-<side>/    persistent Chromium profile of an open.mjs session
@@ -717,7 +718,7 @@ the Artifact tool.
 
 - `revs.mjs --run=<id> (--pr=<n|url> | --branch=<name|sha> [--base=develop]) [--accept-behind=merge-base|merge-ref] [--no-fetch] [--json]` — pins A (the target branch's tip) and B (the head) after the up-to-date check; exit 3 when the branch is behind (nothing pinned), 2 on an error. `references/builds.md`.
 - `fingerprint.mjs --run=<id> [--sides=A,B] [--target] [--json]` or `fingerprint.mjs <build dir> [--expect=<sha>]` — the commit, release string, coverage and React Compiler coverage of a build, from its files. Exit 1 on a commit mismatch, coverage or mixed commits.
-- `build.mjs --run=<id> [--targets=web,desktop] [--sides=A,B] [--profile=release|preview] [--rebuild] [--network-install] [--node=<binary>] [--slot=off]` — see SKILL.md step 3 and `references/builds.md`. Merge-writes run.json (re-read right before writing; only the sides' `sha, buildSha, profile, clone, web, desktop, fingerprint, guide`, `build.profile` and `bundles` change, so edits made while it builds survive; a side re-pinned meanwhile keeps its new revision and gets no record of the old build), then compares the bundles (`bundlediff.mjs`). Prints the steps and an estimate up front, numbers them per side (`[A 3/4] web build … (last 0:52)` … `[A 3/4] web build done in 0:53`, a heartbeat every 30 s in between; step output goes to `<clone>/.perf-ab-logs/`, never stdout), keeps the last 5 durations per step in `$PERF_AB_HOME/timings.json`, and writes `build-status.json` (side, step i/n, start, estimate, ETA, state; `interrupted` on SIGINT/SIGTERM) for `status.mjs`. Each side's state is read again when its turn comes, so an A/A run on one clone builds once.
+- `build.mjs --run=<id> [--targets=web,desktop] [--sides=A,B] [--profile=release|preview] [--rebuild] [--network-install]` — see SKILL.md step 3 and `references/builds.md`. The clones, installs and builds are the shared build cache's (`shared/builds.ts`); the rig adds the fingerprints and the bundle comparison. Merge-writes run.json (re-read right before writing; only the sides' `sha, buildSha, profile, clone, web, desktop, fingerprint, guide`, `build.profile` and `bundles` change, so edits made while it builds survive; a side re-pinned meanwhile keeps its new revision and gets no record of the old build), then compares the bundles (`bundlediff.mjs`). Prints the steps and an estimate up front, numbers them per side (`[A 3/4] web build … (last 0:52)` … `[A 3/4] web build done in 0:53`, a heartbeat every 30 s in between; step output goes to `<clone>/.suite-build/logs/`, never stdout), keeps the last 5 durations per step in `$PERF_AB_HOME/timings.json`, and writes `build-status.json` (side, step i/n, start, estimate, ETA, state; `interrupted` on SIGINT/SIGTERM) for `status.mjs`. Each side's state is read again when its turn comes, so an A/A run on one clone builds once.
 - `open.mjs --run=<id> --side=B [--target] [--port=9222|auto] [--headed] [--no-seed] [--minutes=90]` — references/mcp.md. Without `--port` it holds port 9222 (the `cdp` lease, waiting while another session has it); `--port=auto` takes the first free port from 9222.
 - `tenv.mjs up|status|prepare|yes|screen|down` — references/emulator.md. While it waits for the Docker engine, the controller or a port it prints `waiting for … · 0:20 of 2:00` every 10 s.
 - `attr.mjs <x.cpuprofile> --run=<id> --side=A [--top=25] [--json=<f>]` — source-mapped self/inclusive time per file and function.

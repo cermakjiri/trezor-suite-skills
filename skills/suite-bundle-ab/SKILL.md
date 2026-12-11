@@ -165,14 +165,15 @@ say in the report that the delta includes a config change.
 the working tree, its `node_modules` and its build dirs are never touched — the mode to use whenever
 another session shares the checkout:
 
-- **rig** — the suite-perf-ab rig's clone of that commit, `~/.local/share/suite-perf-ab/clones/<sha12>.release`,
-  as the rig built it (installed and prepped for that commit; its state file says so). Nothing in it
-  changes except the build dir.
-- **fresh** — `~/.local/share/suite-bundle-ab/clones/<sha12>`: an APFS clonefile copy of the _main_
-  checkout (the rig's `clone.py`, ~20 s, no extra space until files change), checked out at the
-  commit, cleaned of inherited untracked files, `yarn install --immutable --mode=skip-build`
-  (offline first, then the network) and the message-system config regenerated. Kept for later runs.
-- **auto** (default) — rig when the rig has a clone of the commit, else fresh.
+- **rig** — a clone of that commit in the build cache every skill shares (`shared/builds.ts`,
+  `~/.local/share/suite-perf-ab/clones/<sha12>.<profile>`: the rig's `release`, else `plain`, else
+  `e2e`), as its build left it (installed and prepped for that commit; its build record says so).
+  Nothing in it changes except the build dir.
+- **fresh** — an install-only clone of that commit in the same cache (`<sha12>.plain`: an APFS
+  clonefile copy of the _main_ checkout, ~20 s, no extra space until files change, checked out at the
+  commit, cleaned of inherited untracked files, installed offline first) with the message-system
+  config regenerated. Kept for later runs and other skills.
+- **auto** (default) — rig when the cache has a clone of the commit, else fresh.
 
 `build-one.js` empties the build dir it builds into, and a rig clone's build dir is what that rig
 serves, so `clones.mjs build` parks the clone's build dir (`<dir>.bundle-ab-parked`, with a marker
@@ -635,9 +636,9 @@ a pre-existing build is still whatever it was; do not assume it is HEAD. The out
 reinstalled for the restored checkout (every run does it) — other sessions share it.
 
 With `--clones` nothing in the working tree changed (say so: the run's `git status` before and after
-are identical) and no install ran there. A rig clone's build dir is back as it was; fresh clones stay
-in `~/.local/share/suite-bundle-ab/clones` for the next run (`du` reports ~15 GB each, but they are
-copy-on-write: ~1–2 GB of real blocks once built) — remove them when done. `--load` adds ~130 MB per kept release build, the `load/` folder (sessions,
+are identical) and no install ran there. A clone's build dir is back as it was; the clones stay
+in the shared build cache for the next run (`du` reports ~15 GB each, but they are copy-on-write:
+~1–2 GB of real blocks once built) — `node <suite-skills>/shared/builds.ts rm <clone>` removes one. `--load` adds ~130 MB per kept release build, the `load/` folder (sessions,
 profiles, brotli cache ~10 MB per side) and `load/report.md`; keep the folder until the report is
 written up. Desktop loading adds per side the kept renderer (~300 MB, mostly firmware binaries,
 copy-on-write from the build), the main process with its runtime modules and the assembled app in

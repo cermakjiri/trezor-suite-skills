@@ -143,8 +143,8 @@ under a lock, so sessions starting at once get one container.
 ## The build cache
 
 `shared/builds.ts` (through `suite-env build` and `variant`) keeps one APFS clone per commit and profile in
-`$PERF_AB_HOME/clones/<sha12>.e2e` or `.plain`, built in place with CI's recipe; suite-perf-ab's clones next to them
-are `.release` and `.preview`. A clone is built by one session at a time (queue `clone-<name>`), each install and
+`$PERF_AB_HOME/clones/<sha12>.e2e`, `.plain` or `.release` (codesign, suite-perf-ab's timed builds; its untimed
+`preview` builds are `.plain`), built in place with CI's recipe; suite-bundle-ab and record-changes use the same clones. A clone is built by one session at a time (queue `clone-<name>`), each install and
 yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
 `suite-perf-ab/rig/cleanup.mjs --clones --older-than=<days>` removes old ones of both kinds.
 
