@@ -240,6 +240,31 @@ describe('pr-e2e-workflow', () => {
         assert.deepEqual(await Promise.all([first, second]), [0, 0]);
         assert.deepEqual(ran, ['gate']);
     });
+    test('another existing test or a confirmation leaves the scenarios checkpoint, and with it the gate, as it is', () => {
+        const scenario = {
+            id: 's',
+            title: 't',
+            covers: ['x'],
+            state: 'st',
+            mode: 'seed' as const,
+            targets: ['web' as const],
+            steps: ['a'],
+            observe: { mock: ['getAccountInfo'] },
+            expect: { base: 'b', pr: 'p' },
+        };
+        const input = workflow.scenariosInput([scenario]);
+        assert.equal(
+            workflow.scenariosInput([
+                {
+                    ...scenario,
+                    existingTests: ['suite/e2e/tests/wallet/send-doge.test.ts'],
+                    confirmed: { web: { at: 'now', differs: true, asExpected: true, diff: {} } },
+                },
+            ]),
+            input,
+        );
+        assert.notEqual(workflow.scenariosInput([{ ...scenario, steps: ['a', 'b'] }]), input);
+    });
     test('a push of tests only leaves the builds as they are; a change to the app does not', () => {
         const { repo, commit } = repoAt('pushed');
         const built = commit('suite/e2e/tests/a.test.ts', 'a\n');

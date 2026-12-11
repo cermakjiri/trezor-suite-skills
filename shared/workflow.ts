@@ -43,7 +43,7 @@ import { main as abMain } from './abverify.ts';
 import { type Target, find, parseTargets } from './builds.ts';
 import { isAgentName, main as deliverMain } from './deliver.ts';
 import { MODELS, main as e2eMain, testFiles } from './e2e-run.ts';
-import { check as checkScenarios, main as scenariosMain, readScenarios } from './scenarios.ts';
+import { type Scenario, check as checkScenarios, main as scenariosMain, readScenarios } from './scenarios.ts';
 import { withLock } from './lock.ts';
 import { main as envMain, checkWork, isAlive, readWork, updateWork } from './suite-env.ts';
 import { PrepError, git, mainCheckout } from './worktree.ts';
@@ -158,6 +158,14 @@ const e2eHash = (from: string): string => {
 const csv = (xs: readonly string[]): string => xs.join(',');
 const common = (c: Ctx): string[] => ['--work', c.work];
 /** The scenarios' existing e2e tests (relative to suite/e2e) that the checkout has, besides the new ones. */
+/**
+ * What the scenarios step's checkpoint stands for: the scenarios as written, without what later steps add or read on
+ * their own (confirm's results; the existing tests, which verify fingerprints itself), so listing another existing
+ * test reruns verify, not the gate.
+ */
+export const scenariosInput = (scenarios: Scenario[]): string =>
+    JSON.stringify(scenarios.map(({ confirmed: _c, existingTests: _e, ...rest }) => rest));
+
 const existingE2e = (c: Ctx): string[] => {
     let listed: string[] = [];
     try {
@@ -236,7 +244,7 @@ export const STEPS: Step[] = [
         by: 'agent',
         inputs: c => {
             try {
-                return JSON.stringify(readScenarios(c.work).scenarios.map(({ confirmed: _, ...rest }) => rest));
+                return scenariosInput(readScenarios(c.work).scenarios);
             } catch {
                 return 'none';
             }
