@@ -9,7 +9,7 @@
  *                    [--minutes N] [--profile …] [--keep-profile]
  *   suite-env device <MODEL> --work W [--seed …] [--passphrase]      a new device inside a launch's emulator hold
  *   suite-env quit --work W [--target web|desktop]
- *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop --work W
+ *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop --work W
  *   suite-env status --work W [--json]
  *
  * WORK is a scratch dir under /private/tmp/claude… (the drivers' rule for their OUT, WORK/app-<target>).
@@ -210,8 +210,8 @@ class HeldTooLong extends Error {}
 export interface Take {
     machineKey: string;
     emuKey: string | null;
-    /** the key the app will hold port 9222 under (CDP_PORT_KEY) */
-    cdpKey: string;
+    /** the key the app will hold port 9222 under (CDP_PORT_KEY); null for work without an app on the port */
+    cdpKey: string | null;
     label: string;
     wt: string;
     log?: Log;
@@ -226,7 +226,7 @@ export const takeResources = async (o: Take): Promise<void> => {
     const log = o.log ?? say;
     const holdWaitMs = o.holdWaitMs ?? HOLD_WAIT_MS;
     for (;;) {
-        await waitFree(LEASES.cdp, o.cdpKey, log);
+        if (o.cdpKey) await waitFree(LEASES.cdp, o.cdpKey, log);
         await acquireLease({
             spec: LEASES.machine,
             key: o.machineKey,
@@ -265,7 +265,7 @@ export const takeResources = async (o: Take): Promise<void> => {
         }
     }
 };
-const releaseResources = (machineKey: string, emuKey: string | null): void => {
+export const releaseResources = (machineKey: string, emuKey: string | null): void => {
     if (emuKey) releaseLease(LEASES.emulator.path(), emuKey);
     releaseLease(LEASES.machine.path(), machineKey);
 };
@@ -434,7 +434,7 @@ const appUp = async (webUrl: string | null, out: string): Promise<boolean> => {
     return exists(log) && fs.readFileSync(log, 'utf8').includes('Main window initialized');
 };
 
-const spawnDetached = (
+export const spawnDetached = (
     cmd: string,
     argv: string[],
     o: { cwd: string; env: NodeJS.ProcessEnv; logFile: string },
@@ -446,7 +446,7 @@ const spawnDetached = (
 
     return child;
 };
-const waitExit = (child: ChildProcess): Promise<number> =>
+export const waitExit = (child: ChildProcess): Promise<number> =>
     new Promise(resolve => {
         if (child.exitCode !== null) resolve(child.exitCode);
         else child.once('exit', code => resolve(code ?? 1));
@@ -484,7 +484,7 @@ const claimLaunch = (out: string): (() => void) => {
 };
 
 /** Runs `fn` on SIGINT, SIGTERM or SIGHUP, then exits as the signal would; returns the function that removes it. */
-const onSignals = (fn: () => void): (() => void) => {
+export const onSignals = (fn: () => void): (() => void) => {
     const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
     const handler = (signal: NodeJS.Signals): void => {
         fn();
@@ -814,7 +814,7 @@ const USAGE = `usage: suite-env <command> (see the header of shared/suite-env.ts
   launch <side|rev> --work W --target web|desktop [--device MODEL] [--seed NAME|PHRASE] [--passphrase] [--minutes N] [--keep-profile]
   device <MODEL> --work W [--seed …] [--passphrase]
   quit --work W [--target web|desktop]
-  backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop --work W
+  backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop --work W
   status --work W [--json]`;
 
 const oneTarget = (v: string | undefined): Target => {
@@ -999,6 +999,15 @@ export const main = async (argv: string[]): Promise<number> => {
                 }
                 if (arg === 'stop') {
                     stopBackend(work);
+
+                    return 0;
+                }
+                if (arg === 'drop') {
+                    const b = w?.backend;
+                    if (b?.kind !== 'mock' || !b.pid || !isAlive(b.pid))
+                        throw new PrepError('no mock runs for this WORK (backend mock <symbol> first)', 2);
+                    process.kill(b.pid, 'SIGUSR2');
+                    say('the mock dropped its connections: the app reconnects');
 
                     return 0;
                 }

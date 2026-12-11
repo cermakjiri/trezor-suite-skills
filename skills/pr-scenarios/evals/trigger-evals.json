@@ -1,0 +1,32 @@
+[
+  { "query": "define the scenarios we should cover for PR 36028 before writing any tests", "should_trigger": true },
+  {
+    "query": "what does this PR change for users? find flows where base and the PR behave differently",
+    "should_trigger": true
+  },
+  {
+    "query": "plan an end-to-end check of PR #36100: which wallet states, what to click, what to count",
+    "should_trigger": true
+  },
+  {
+    "query": "confirm on both builds that the reconnect sync really differs before we write the playwright test",
+    "should_trigger": true
+  },
+  {
+    "query": "list test cases for the send form change in this branch, with expected behaviour on develop and on the branch",
+    "should_trigger": true
+  },
+  {
+    "query": "which existing e2e tests already cover the code this PR touches, and what is missing?",
+    "should_trigger": true
+  },
+  { "query": "write the playwright test for the evm-reconnect scenario", "should_trigger": false },
+  {
+    "query": "run the new e2e tests on base and PR and tell me which failures are caused by the PR",
+    "should_trigger": false
+  },
+  { "query": "review PR 36028 for bugs", "should_trigger": false },
+  { "query": "is this PR faster than develop at account switching?", "should_trigger": false },
+  { "query": "write the QA notes for my PR description", "should_trigger": false },
+  { "query": "summarize what changed in the last 10 commits on develop", "should_trigger": false }
+]

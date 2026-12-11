@@ -10,7 +10,9 @@
  * to <out>/backend-calls.jsonl ({ t, method }: the method only, never its params, which carry addresses).
  * If the checkout's BlockbookMock cannot be loaded, it serves the same fixtures through @trezor/e2e-utils'
  * BackendWebsocketServerMock instead and says so (source: 'fixtures'): what the class adds on top is then missing.
- * Stops on SIGTERM or SIGINT, and by itself after --minutes (default 180), so a forgotten mock does not run for days.
+ * SIGUSR2 drops every client connection, as a backend that goes away and comes back (suite-env backend drop): the app
+ * reconnects to the same URL. Stops on SIGTERM or SIGINT, and by itself after --minutes (default 180), so a forgotten
+ * mock does not run for days.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +31,7 @@ const FIXTURE_FILES: Record<MockSymbol, string> = {
 
 interface ServerLike {
     emit: (event: string | symbol, ...args: unknown[]) => boolean;
+    clients?: Set<{ terminate: () => void }>;
     close: (cb?: () => void) => void;
     options: { port?: number };
     setFixtures?: (fixtures: unknown) => void;
@@ -124,6 +127,12 @@ if (import.meta.main) {
         // close() can wait on its listener for good: the sockets go with the process anyway
         setTimeout(() => process.exit(0), 1000);
     };
+    process.on('SIGUSR2', () => {
+        const clients = [...(served.server.clients ?? [])];
+        for (const c of clients) c.terminate();
+        console.log(`dropped ${clients.length} connections`);
+        fs.appendFileSync(calls, `${JSON.stringify({ t: Date.now(), method: '(connections dropped)' })}\n`);
+    });
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     setTimeout(() => {

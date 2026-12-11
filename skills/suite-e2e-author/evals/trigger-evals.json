@@ -1,0 +1,26 @@
+[
+  { "query": "turn the confirmed scenarios into playwright e2e tests in suite/e2e", "should_trigger": true },
+  {
+    "query": "add e2e coverage for PR 36028's reconnect behaviour and make sure it isn't flaky",
+    "should_trigger": true
+  },
+  {
+    "query": "run my new backend-connect-sync test 3 times on T3W1 and T3T1, web and desktop, against the PR build",
+    "should_trigger": true
+  },
+  {
+    "query": "lint and type-check the e2e test I just wrote and run it repeatedly before I push",
+    "should_trigger": true
+  },
+  { "query": "this new e2e test failed once in five runs on desktop, make it stable", "should_trigger": true },
+  {
+    "query": "write a playwright test that starts from the two-wallets-hidden state and counts getAccountInfo calls",
+    "should_trigger": true
+  },
+  { "query": "compare e2e results of base and PR and sort the failures", "should_trigger": false },
+  { "query": "write a jest unit test for syncAccountsWithBlockchainThunk", "should_trigger": false },
+  { "query": "define which scenarios this PR needs", "should_trigger": false },
+  { "query": "write a detox test for the mobile app", "should_trigger": false },
+  { "query": "why does the nightly e2e run fail on T1B1?", "should_trigger": false },
+  { "query": "record a before/after video of the new onboarding screen", "should_trigger": false }
+]

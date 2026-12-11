@@ -148,6 +148,12 @@ are `.release` and `.preview`. A clone is built by one session at a time (queue 
 yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
 `suite-perf-ab/rig/cleanup.mjs --clones --older-than=<days>` removes old ones of both kinds.
 
+suite-e2e (`shared/e2e-run.ts`) runs Playwright inside a clone, under its lock, with the author's `suite/e2e` mirrored
+in for the run and the clone's own put back afterwards; its desktop runs get a `--user-data-dir` under the WORK, as
+suite/e2e's own launcher removes the developer's desktop profile.
+
+Known e2e flakes, by their signature: [flakes.md](flakes.md).
+
 ## The locks
 
 All of these are `shared/lock.ts` of the suite-skills repo. A holder of several takes them in this

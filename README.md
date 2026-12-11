@@ -16,6 +16,8 @@ skills/
   suite-env/             builds of a PR's sides, an app with the automation tools on, a device, a backend
   suite-states/          named starting states (trezor-suite's e2e states) applied by seed or on the emulator
   suite-drive/           driving and observing a running app: MCP roles, the suite.* tools, an action/call observer
+  pr-scenarios/          a PR's user scenarios from its diff, each confirmed on base and PR builds by counts
+  suite-e2e-author/      Playwright e2e tests from scenarios, and the gate (lint, type-check, repeats on both targets)
 shared/
   lib.sh                 sourced by every bash script: finds shared/ by its real path, Node preflight, shared_node
   node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
@@ -30,6 +32,8 @@ shared/
   drive.ts               the app over CDP with the checkout's Playwright: suite.* tools, emulator buttons, flows
   states.ts              suite-states' CLI: states from a checkout, the seed payload, device-mode flows, the check
   observe.ts             suite-drive's observer: actions, sampled state, websocket methods, console errors
+  scenarios.ts           pr-scenarios' CLI: context from the diff, scenarios.json checks, explore/record/compare
+  e2e-run.ts             suite/e2e Playwright runs against a cached build, under the locks; the e2e gate
   clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
@@ -99,7 +103,7 @@ The agents load the skills from this checkout (not from a separate install), so 
 ```bash
 repo=/Users/jiri.cermak/dev/satoshilabs/trezor/suite-skills
 for root in ~/.claude/skills ~/.copilot/skills; do
-  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env suite-states suite-drive; do
+  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env suite-states suite-drive pr-scenarios suite-e2e-author; do
     ln -sfn "$repo/skills/$name" "$root/.$name.tmp" && mv -fh "$root/.$name.tmp" "$root/$name"
   done
 done

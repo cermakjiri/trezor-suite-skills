@@ -1,0 +1,154 @@
+// e2e-run.ts and scenarios.ts: the report summary, the launcher patch, the scenarios file and the comparison. Runs and
+// explorations are exercised for real against PR 36028's builds, not here.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, test } from 'node:test';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-e2e-test-'));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+process.env.PERF_AB_HOME = path.join(dir, 'home');
+
+const e2e = await import('../e2e-run.ts');
+const scenarios = await import('../scenarios.ts');
+
+describe('the Playwright report', () => {
+    const result = (status: string, extra: object = {}) => ({ status, errors: [], steps: [], ...extra });
+    const report = {
+        suites: [
+            {
+                file: 'wallet/a.test.ts',
+                suites: [
+                    {
+                        specs: [
+                            {
+                                title: 'syncs once',
+                                tests: [
+                                    {
+                                        projectName: 'T3W1',
+                                        results: [
+                                            result('passed'),
+                                            result('failed', {
+                                                errors: [
+                                                    { message: '\u001b[31mError: expect(received)\u001b[39m\n  more' },
+                                                ],
+                                                steps: [
+                                                    { title: 'setup' },
+                                                    {
+                                                        title: 'The account was fetched once',
+                                                        error: { message: 'x' },
+                                                        steps: [{ title: 'expect.toEqual', error: { message: 'x' } }],
+                                                    },
+                                                ],
+                                            }),
+                                        ],
+                                    },
+                                    { projectName: 'T3T1', results: [result('skipped')] },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        ],
+        errors: [],
+    };
+
+    test('folds repeats per test and project, with the first error line and the deepest failed step', () => {
+        const { tests, setupError } = e2e.summarizeReport(report);
+        assert.equal(setupError, undefined);
+        const w = tests.find(t => t.project === 'T3W1');
+        assert.deepEqual(
+            { runs: w?.runs, passed: w?.passed, failed: w?.failed, file: w?.file },
+            { runs: 2, passed: 1, failed: 1, file: 'wallet/a.test.ts' },
+        );
+        assert.deepEqual(w?.errors, [{ message: 'Error: expect(received)', step: 'expect.toEqual' }]);
+        assert.equal(tests.find(t => t.project === 'T3T1')?.skipped, 1);
+    });
+    test('a run that failed before any test says why', () => {
+        const r = e2e.summarizeReport({ suites: [], errors: [{ message: 'SyntaxError: x\n at y' }] });
+        assert.equal(r.setupError, 'SyntaxError: x');
+    });
+});
+
+describe('the desktop launcher patch', () => {
+    const clone = path.join(dir, 'clone');
+    const file = path.join(clone, 'suite', 'e2e', 'support', 'electron.ts');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const launcher = `const removeUserDataArgument = '--remove-user-data-on-start';\nconst buildArgs = () => {\n    const args = [\n        appDir,\n\n        exposeStoreArgument,\n    ];\n};\n`;
+
+    test('puts a --user-data-dir right after the app', () => {
+        fs.writeFileSync(file, launcher);
+        e2e.patchElectronLauncher(clone, '/private/tmp/claude/w/e2e/ud');
+        assert.match(
+            fs.readFileSync(file, 'utf8'),
+            /appDir,\n\s+"--user-data-dir=\/private\/tmp\/claude\/w\/e2e\/ud",\n/,
+        );
+    });
+    test('refuses a launcher it does not know, rather than run against the developer profile', () => {
+        fs.writeFileSync(file, 'export const launch = () => electron.launch({ args: [dir] });\n');
+        assert.throws(() => e2e.patchElectronLauncher(clone, '/x'), /desktop runs are refused/);
+    });
+});
+
+describe('scenarios', () => {
+    const one = {
+        id: 'evm-reconnect',
+        title: 't',
+        covers: ['blockchainThunks.ts'],
+        state: 'remembered-evm-wallet',
+        mode: 'seed',
+        targets: ['web'],
+        steps: ['drop'],
+        observe: { mock: ['getAccountInfo'], actions: ['@common/wallet-core/accounts/'] },
+        expect: { base: 'twice', pr: 'once' },
+    };
+
+    test('a valid file parses; a scenario without anything to observe, or a duplicate id, does not', () => {
+        assert.equal(
+            scenarios.parseScenarios(JSON.stringify({ v: 1, pr: 1, scenarios: [one] }), 'f').scenarios.length,
+            1,
+        );
+        assert.throws(
+            () => scenarios.parseScenarios(JSON.stringify({ v: 1, pr: 1, scenarios: [{ ...one, observe: {} }] }), 'f'),
+            /observe: at least one/,
+        );
+        assert.throws(
+            () => scenarios.parseScenarios(JSON.stringify({ v: 1, pr: 1, scenarios: [one, one] }), 'f'),
+            /evm-reconnect twice/,
+        );
+    });
+    test('the names a diff touches: exports it changes and the functions its hunks are in', () => {
+        const patch = [
+            '@@ -10,3 +10,4 @@ export const syncAccountsWithBlockchainThunk = createThunk(',
+            '-export const oldName = 1;',
+            '+export async function newName() {}',
+            '+const local = 2;',
+        ].join('\n');
+        assert.deepEqual(scenarios.touchedNames(patch).sort(), [
+            'newName',
+            'oldName',
+            'syncAccountsWithBlockchainThunk',
+        ]);
+    });
+    test('counts what the scenario watches, and what differs between base and PR', () => {
+        const summary = (accounts: number, calls: number) => ({
+            window: { from: null, to: null },
+            actions: { '@common/wallet-core/accounts/fetch/pending': accounts, 'other/x': 9 },
+            state: {},
+            ws: {},
+            mock: { getAccountInfo: calls },
+            console: [],
+            notes: [],
+        });
+        const base = scenarios.watchedCounts(summary(2, 6), one.observe);
+        const pr = scenarios.watchedCounts(summary(1, 2), one.observe);
+        assert.deepEqual(scenarios.diffCounts(base, pr), {
+            'action @common/wallet-core/accounts/fetch/pending': [2, 1],
+            'action @common/wallet-core/accounts/*': [2, 1],
+            'mock getAccountInfo': [6, 2],
+        });
+        assert.deepEqual(scenarios.diffCounts(base, base), {});
+    });
+});
