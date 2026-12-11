@@ -71,6 +71,8 @@ bash $E backend mock eth --work $W        # trezor-suite's BlockbookMock from th
 bash $E backend regtest --work $W         # the shared regtest chain (never reset by these skills)
 bash $E backend real --work $W            # the app's default backends, to confirm by hand
 bash $E backend stop --work $W
+bash $E backend drop --work $W            # the mock drops its connections: the app reconnects, as after an outage
+bash $E backend block --work $W           # the mock pushes a new block (its BlockbookMock must have sendNewBlockNotification)
 ```
 
 - The mock is the checkout's own `BlockbookMock` (its PR changes included), so the app and the e2e tests answer from

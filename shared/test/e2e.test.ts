@@ -215,4 +215,47 @@ describe('scenarios', () => {
         });
         assert.deepEqual(scenarios.diffCounts(base, base), {});
     });
+    test('finds the e2e tests of the flows the changed files name, by stem, outside the by-hand dirs', () => {
+        const words = scenarios.flowWords([
+            'packages/suite/src/actions/wallet/stakeActions.ts',
+            'suite-common/wallet-core/src/send/sendFormThunks.ts',
+            'packages/suite/src/views/wallet/send/SendRaw.tsx',
+        ]);
+        assert.deepEqual(words, ['stake', 'send']);
+        assert.deepEqual(
+            scenarios.e2eTestsOf(
+                [
+                    'suite/e2e/tests/staking/eth/unstake.test.ts',
+                    'suite/e2e/tests/wallet/send-doge.test.ts',
+                    'suite/e2e/tests/manual/account/send.test.ts',
+                    'suite/e2e/tests/wallet/receive.test.ts',
+                ],
+                words,
+            ),
+            ['suite/e2e/tests/staking/eth/unstake.test.ts', 'suite/e2e/tests/wallet/send-doge.test.ts'],
+        );
+    });
+    test('compares the watched texts, one never read on a side included', () => {
+        const summary = (text: Record<string, string>) => ({
+            window: { from: null, to: null },
+            actions: {},
+            state: {},
+            ws: {},
+            mock: {},
+            console: [],
+            notes: [],
+            text,
+        });
+        assert.deepEqual(
+            scenarios.diffTexts(
+                summary({ '@type': 'BIP44, P2PKH, Base58', '@same': 'x' }),
+                summary({ '@type': 'BIP44, Hex', '@same': 'x' }),
+                ['@type', '@same', '@missing'],
+            ),
+            { '@type': ['BIP44, P2PKH, Base58', 'BIP44, Hex'] },
+        );
+        assert.deepEqual(scenarios.diffTexts(summary({ '@a': 'x' }), summary({}), ['@a']), {
+            '@a': ['x', '(not read)'],
+        });
+    });
 });

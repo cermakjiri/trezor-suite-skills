@@ -45,6 +45,7 @@ bash $D observe mark reconnect --work $W --target web       # before the step
 bash $D observe mark done --work $W --target web
 bash $D observe summary --work $W --target web --from reconnect --to done
 bash $D observe stop --work $W --target web
+bash $D observe text --work $W --target web --sel @wallet/account-details --sel 'h1'   # the visible text, once
 ```
 
 The summary counts, for the window between the marks (without `--from`, from the observer's start):
@@ -54,7 +55,10 @@ The summary counts, for the window between the marks (without `--from`, from the
 - **state changes** of each `--sample` path (its size, never its value);
 - **backend calls at the mock**, by method, on both targets (`suite-env backend mock`);
 - **websocket requests** by method with `--ws`, on web only: desktop's backends run in Electron's main process;
-- **console errors**, with addresses and ids redacted.
+- **console errors**, with addresses and ids redacted;
+- **text**: the last `observe text` read of each selector (a Suite test id such as `@wallet/account-details`, or CSS), long tokens and
+  decimal numbers redacted. Pick elements with the app's own text (labels, headings), not addresses, amounts or user
+  labels.
 
 A reload of the page (Settings' resets, an MCP `navigate_page`) is noted, and actions are read from the new page's
 log from then on. Observe both sides the same way (same state, same steps, same marks) and compare the summaries. Counts on real

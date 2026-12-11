@@ -271,7 +271,9 @@ export const STEPS: Step[] = [
                     const conf = x.confirmed?.[t];
                     if (!conf) missing.push(`${x.id} on ${t}: not confirmed`);
                     else if (!conf.asExpected)
-                        missing.push(`${x.id} on ${t}: not as expected (${JSON.stringify(conf.diff)})`);
+                        missing.push(
+                            `${x.id} on ${t}: not as expected (${JSON.stringify({ ...conf.diff, ...conf.text })})`,
+                        );
                 }
 
             return missing.length
@@ -592,6 +594,7 @@ const start = (o: {
     if (before && before.pr !== o.pr)
         throw new PrepError(`${o.work} is PR ${before.pr}'s workflow: use another WORK`, 2);
     updateWork(o.work, mainCheckout(from) ?? from, wk => {
+        if (o.suite) wk.suite = path.resolve(o.suite);
         wk.workflow = {
             v: 1,
             pr: o.pr,

@@ -36,9 +36,10 @@ Write `$W/scenarios/scenarios.json` (the shape is at the end of `context.md`). F
 
 - **state and mode**: a suite-states state; `seed` unless the flow needs the device (signing, pairing, discovery);
 - **steps**: one action per entry, as an agent does it through the MCP (suite-drive), or `suite-env backend drop` for
-  a lost backend connection;
-- **observe**: what differs between base and PR: action type prefixes, mock methods, state paths. Count on the mock
-  backend; real backends push blocks and change counts between runs;
+  a lost backend connection and `suite-env backend block` for a new block;
+- **observe**: what differs between base and PR: action type prefixes, mock methods, state paths, and for a change
+  users read, `text`: the elements (`@test-id` or a CSS selector) whose visible text `record` reads when the steps are
+  done. Count on the mock backend; real backends push blocks and change counts between runs;
 - **expect**: base and PR in words, specific enough to write an assertion from;
 - **expectDifference: false** for a control, a nearby flow the PR must leave as it was;
 - **existingTests**: tests that already cover it (the context lists them), so the author extends instead of
@@ -52,8 +53,8 @@ Three to six scenarios usually cover a PR. `bash $P check --work $W` validates t
 For every scenario and target, on base and then on the PR:
 
 ```bash
-bash $P explore <id> --work $W --side base --target web     # applies the state, starts the observer, marks start
-#   … do the steps (MCP, suite-env backend drop) …
+bash $P explore <id> --work $W --side base --target web     # applies the state, starts the observer, waits for the mock to go quiet, marks start
+#   … do the steps (MCP, suite-env backend drop|block) …
 bash $P record <id> --work $W --side base --target web      # marks end, saves the counts, quits the app
 #   the same with --side pr
 bash $P compare <id> --work $W --target web

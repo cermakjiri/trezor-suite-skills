@@ -10,10 +10,15 @@
  * to <out>/backend-calls.jsonl ({ t, method }: the method only, never its params, which carry addresses).
  * If the checkout's BlockbookMock cannot be loaded, it serves the same fixtures through @trezor/e2e-utils'
  * BackendWebsocketServerMock instead and says so (source: 'fixtures'): what the class adds on top is then missing.
- * SIGUSR2 drops every client connection, as a backend that goes away and comes back (suite-env backend drop): the app
- * reconnects to the same URL. Stops on SIGTERM or SIGINT, and by itself after --minutes (default 180), so a forgotten
- * mock does not run for days.
+ * SIGUSR2 runs the command in <out>/command (and deletes it), then writes its result as a call line:
+ * - `drop` (also with no file): drops every client connection, as a backend that goes away and comes back
+ *   (suite-env backend drop); the app reconnects to the same URL. Line: `(connections dropped)`.
+ * - `block`: pushes a new-block notification to the subscribed clients through BlockbookMock's
+ *   sendNewBlockNotification (suite-env backend block). Line: `(new block)`, or `(new block refused)` when the
+ *   checkout's mock cannot push blocks.
+ * Stops on SIGTERM or SIGINT, and by itself after --minutes (default 180), so a forgotten mock does not run for days.
  */
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,7 +45,11 @@ interface Served {
     url: string;
     server: ServerLike;
     source: 'BlockbookMock' | 'fixtures';
+    /** pushes a new block, when the mock can */
+    block?: (height: number, hash: string) => Promise<void>;
 }
+/** Above every fixture's best height: the app takes each pushed block as new. */
+const FIRST_BLOCK = 100_000_000;
 
 const isServer = (v: unknown): v is ServerLike =>
     typeof v === 'object' &&
@@ -59,12 +68,31 @@ const serveBlockbookMock = async (checkout: string, symbol: MockSymbol): Promise
     const mod = await load(path.join(checkout, 'suite', 'e2e', 'support', 'mocks', 'blockBookMock.ts'));
     const Ctor = mod.BlockbookMock;
     if (typeof Ctor !== 'function') throw new Error('blockBookMock.ts exports no BlockbookMock class');
-    const mock = new (Ctor as new () => { start: (s: string) => Promise<void>; url: unknown; mockServer: unknown })();
+    const mock = new (Ctor as new () => {
+        start: (s: string) => Promise<void>;
+        url: unknown;
+        mockServer: unknown;
+        sendNewBlockNotification?: unknown;
+    })();
     await mock.start(symbol);
     if (!isServer(mock.mockServer) || typeof mock.url !== 'string')
         throw new Error('BlockbookMock started without a server');
+    const send = mock.sendNewBlockNotification;
 
-    return { url: mock.url, server: mock.mockServer, source: 'BlockbookMock' };
+    return {
+        url: mock.url,
+        server: mock.mockServer,
+        source: 'BlockbookMock',
+        block:
+            typeof send === 'function'
+                ? async (height, hash) => {
+                      await (send as (p: { height: number; hash: string }) => Promise<void>).call(mock, {
+                          height,
+                          hash,
+                      });
+                  }
+                : undefined,
+    };
 };
 
 const serveFixtures = async (checkout: string, symbol: MockSymbol): Promise<Served> => {
@@ -127,11 +155,44 @@ if (import.meta.main) {
         // close() can wait on its listener for good: the sockets go with the process anyway
         setTimeout(() => process.exit(0), 1000);
     };
+    const note = (method: string): void => {
+        fs.appendFileSync(calls, `${JSON.stringify({ t: Date.now(), method })}\n`);
+    };
+    const commandFile = path.join(v.out, 'command');
+    let height = FIRST_BLOCK;
     process.on('SIGUSR2', () => {
+        let command = 'drop';
+        try {
+            command = fs.readFileSync(commandFile, 'utf8').trim();
+            fs.rmSync(commandFile, { force: true });
+        } catch {
+            // no file: the drop that SIGUSR2 meant before there were commands
+        }
+        if (command === 'block') {
+            if (!served.block) {
+                console.log(`no block pushed: ${served.source} has no sendNewBlockNotification`);
+                note('(new block refused)');
+
+                return;
+            }
+            height += 1;
+            served.block(height, `0x${randomBytes(32).toString('hex')}`).then(
+                () => {
+                    console.log(`pushed block ${height}`);
+                    note('(new block)');
+                },
+                (e: unknown) => {
+                    console.log(`no block pushed: ${(e as Error).message}`);
+                    note('(new block refused)');
+                },
+            );
+
+            return;
+        }
         const clients = [...(served.server.clients ?? [])];
         for (const c of clients) c.terminate();
         console.log(`dropped ${clients.length} connections`);
-        fs.appendFileSync(calls, `${JSON.stringify({ t: Date.now(), method: '(connections dropped)' })}\n`);
+        note('(connections dropped)');
     });
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);

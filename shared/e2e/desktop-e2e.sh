@@ -91,7 +91,23 @@ browser_version() {
 }
 
 # shellcheck disable=SC2329 # run by app_locks_take's trap when `run` ends
-run_cleanup() { restore_hidden >/dev/null; }
+run_cleanup() { restore_hidden >/dev/null; sweep_orphans; }
+
+# Electron's crashpad handler runs in a process group of its own under launchd, and Suite's trezor-bluetooth outlives
+# an Electron that dies without a graceful quit (an ended process group, a crash). Once this OUT's Electron is gone,
+# end the handler of its profile and the clone's trezor-bluetooth processes that launchd adopted (ppid 1): a running
+# app of the same clone keeps its own, whose parent is its Electron.
+sweep_orphans() {
+  local pids
+  pgrep -f -- "--user-data-dir=$OUT/userdata" >/dev/null 2>&1 && return 0
+  pids="$(pgrep -f -- "--database=$OUT/userdata/Crashpad" 2>/dev/null)
+$(ps -axo pid=,ppid=,command= | awk -v p="$APP/build/static/bin/bluetooth/" '$2 == 1 && index($3, p) == 1 { print $1 }')"
+  pids="$(printf '%s\n' "$pids" | grep -E '^[0-9]+$')"
+  [ -n "$pids" ] || return 0
+  # shellcheck disable=SC2086 # one pid per word
+  kill -TERM $pids 2>/dev/null
+  echo "ended $(printf '%s\n' "$pids" | grep -c .) leftover app process(es) (crashpad handler, trezor-bluetooth)"
+}
 
 restore_hidden() {
   local f n=0
@@ -193,6 +209,7 @@ case "$CMD" in
       '--host-resolver-rules=MAP *.sentry.io ~NOTFOUND' \
       > "$OUT/electron.log" 2>&1
     echo "electron exited with $?"
+    sweep_orphans
     ;;
 
   wait)
@@ -272,6 +289,7 @@ case "$CMD" in
     pid="$(printf '%s\n' "$pids" | head -1)"
     if [ -z "$pid" ]; then
       echo "not running"
+      sweep_orphans
       cdp_release "$CDP_KEY" >/dev/null
       emulator_release "$EMU_KEY" >/dev/null
       heavy_release "$KEY"
@@ -287,6 +305,7 @@ case "$CMD" in
       exit 1
     fi
     grep -q "Stopping (app quit)" "$OUT/electron.log" && echo "quit gracefully" || echo "quit (no graceful-stop line in the log)"
+    sweep_orphans
     # `run` frees the lock as Electron exits; free it here too in case `run` is gone.
     for _ in $(seq 1 10); do heavy_holds "$KEY" || break; sleep 1; done
     cdp_release "$CDP_KEY" >/dev/null
@@ -296,6 +315,7 @@ case "$CMD" in
 
   release)
     need_out
+    sweep_orphans
     cdp_release "$CDP_KEY"
     emulator_release "$EMU_KEY"
     if heavy_holds "$KEY"; then heavy_release "$KEY"; else echo "this run does not hold the lock (holder: $(heavy_owner))"; fi

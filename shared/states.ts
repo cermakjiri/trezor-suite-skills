@@ -12,8 +12,9 @@
  * Both end with a check through `suite.state` (accounts per network and wallet, the selected device), written to
  * WORK/work.json as `state`. apply launches the app itself (suite-env launch): quit a running one first.
  *
- * The states are read from a checkout that has them: --suite, SUITE_STATES_CHECKOUT, the side's build clone, then
- * the WORK's repo. Until trezor-suite's branch test/e2e-named-states is merged, point --suite at a checkout of it.
+ * The states are read from a checkout that has them: --suite, SUITE_STATES_CHECKOUT, the --suite an earlier command of
+ * the same WORK was given (work.json `suite`), the side's build clone, then the WORK's repo. Until trezor-suite's
+ * branch test/e2e-named-states is merged, point --suite at a checkout of it.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -177,15 +178,24 @@ export const loadStates = async (checkout: string): Promise<SuiteState[]> => {
     }
 };
 
-/** The checkout to read the states from (see the header). */
-export const statesCheckout = (o: { suite?: string; clone?: string; repo?: string }): string => {
-    const candidates = [o.suite, process.env.SUITE_STATES_CHECKOUT, o.clone, o.repo].filter(isStr);
+/**
+ * The checkout to read the states from (see the header). With a WORK, a --suite that has the states is kept in its
+ * work.json, so the WORK's later commands find it without --suite.
+ */
+export const statesCheckout = (o: { suite?: string; work?: string; clone?: string; repo?: string }): string => {
+    const w = o.work ? readWork(o.work) : null;
+    const suite = o.suite ? path.resolve(o.suite) : undefined;
+    const candidates = [suite, process.env.SUITE_STATES_CHECKOUT, w?.suite, o.clone, o.repo].filter(isStr);
     const found = candidates.find(c => exists(path.join(c, STATES_DIR)));
     if (!found)
         throw new PrepError(
             `no checkout with ${STATES_DIR} among ${candidates.join(', ') || '(none)'}: pass --suite <a checkout of trezor-suite's ${STATES_BRANCH}>`,
             2,
         );
+    if (o.work && w && found === suite && w.suite !== suite)
+        updateWork(o.work, w.repo, ww => {
+            ww.suite = suite;
+        });
 
     return found;
 };
@@ -546,7 +556,9 @@ export const apply = async (o: ApplyOptions): Promise<StateCheck> => {
     const record: BuildRecord | null = find(side.sha, side.profile, [o.target]);
     if (!record)
         throw new PrepError(`no ${o.target} build of ${o.side}: suite-env build ${o.side} --target ${o.target}`, 2);
-    const states = await loadStates(statesCheckout({ suite: o.suite, clone: record.clone, repo: w.repo }));
+    const states = await loadStates(
+        statesCheckout({ suite: o.suite, work: o.work, clone: record.clone, repo: w.repo }),
+    );
     const state = states.find(s => s.name === o.name);
     if (!state) throw new PrepError(`no state ${o.name}; there are ${states.map(s => s.name).join(', ')}`, 2);
     if (!modesOf(state).includes(o.mode))
@@ -636,7 +648,11 @@ export const main = async (argv: string[]): Promise<number> => {
             case 'list': {
                 const w = o.work ? readWork(checkWork(o.work)) : null;
                 const states = await loadStates(
-                    statesCheckout({ suite: o.suite, repo: w?.repo ?? (o.repo ? repoOf(o.repo) : undefined) }),
+                    statesCheckout({
+                        suite: o.suite,
+                        work: o.work ? checkWork(o.work) : undefined,
+                        repo: w?.repo ?? (o.repo ? repoOf(o.repo) : undefined),
+                    }),
                 );
                 if (o.json) say(JSON.stringify(states, null, 2));
                 else

@@ -6,6 +6,7 @@
  *   suite-drive observe mark <label> --work W --target …       a step boundary, for `summary --from/--to`
  *   suite-drive observe stop --work W --target …
  *   suite-drive observe summary --work W --target … [--from <mark>] [--to <mark>] [--json]
+ *   suite-drive observe text --work W --target … --sel <@test-id or CSS selector>…   the visible text, once
  *
  * It records, into <WORK>/observe/<target>.jsonl, every line { t (epoch ms), kind, … }:
  *   action   Redux action types, from the app's `suite.actions` tool (automation tools v2) when the build has it;
@@ -14,7 +15,10 @@
  *   ws       with --ws, on web: the method of each backend websocket request the page and its workers send (CDP
  *            Network events). Desktop backends run in Electron's main process, out of CDP's sight;
  *   console  console errors and uncaught exceptions, long tokens (addresses, ids) redacted;
- *   mark     the step boundaries.
+ *   mark     the step boundaries;
+ *   text     with `observe text`, the visible text of each chosen element (a Suite test id such as `@wallet/x`, or
+ *            a CSS selector) as it is then, long tokens and decimal numbers redacted. Choose elements whose text is the
+ *            app's own (labels, headings), never one showing addresses, amounts or user labels.
  * The mock backend (suite-env backend mock) records its own calls (backend-calls.jsonl); summary folds them in, by
  * method, for the same time window, on both targets. Counts only: never time anything through this (or the MCPs).
  */
@@ -32,7 +36,7 @@ import { PrepError } from './worktree.ts';
 type Target = 'web' | 'desktop';
 export interface ObservedLine {
     t: number;
-    kind: 'action' | 'state' | 'ws' | 'console' | 'mark' | 'info';
+    kind: 'action' | 'state' | 'ws' | 'console' | 'mark' | 'info' | 'text';
     type?: string;
     path?: string;
     size?: number | null;
@@ -51,6 +55,20 @@ const textOf = (v: unknown): string => {
 
 /** Long letter-and-digit runs (addresses, xpubs, txids, device ids) out of a text; the words stay. */
 export const redact = (text: string): string => text.replace(/(0x)?[A-Za-z0-9]{25,}/g, '<redacted>').slice(0, 300);
+
+/** Visible text for an observation: redacted, and decimal numbers (amounts, balances) out too. */
+export const redactText = (text: string): string =>
+    redact(text.replace(/\s+/g, ' ').trim()).replace(/\d+[.,]\d+/g, '<n>');
+
+/** A Suite test id (they start with `@`) is the element with that data-testid; anything else is a CSS selector. */
+export const selectorOf = (sel: string): string => (sel.startsWith('@') ? `[data-testid=${JSON.stringify(sel)}]` : sel);
+
+/** The innerText of every element each selector matches, joined; null where nothing matches. */
+const TEXTS = (selectors: string[]): string => `(() => ${JSON.stringify(selectors)}.map(sel => {
+    let els;
+    try { els = [...document.querySelectorAll(sel)]; } catch { return null; }
+    return els.length ? els.map(e => e.innerText).join(' | ') : null;
+}))()`;
 
 /** A backend request's method from a websocket frame: blockbook's `method`, blockfrost's and ripple's `command`. */
 export const methodOf = (payload: string): string | null => {
@@ -243,6 +261,8 @@ export interface Summary {
     mock: Record<string, number>;
     console: string[];
     notes: string[];
+    /** the last text read of each selector (`observe text`) inside the window */
+    text?: Record<string, string>;
 }
 const count = (into: Record<string, number>, key: string): void => {
     into[key] = (into[key] ?? 0) + 1;
@@ -294,7 +314,16 @@ export const summarize = (
     const a = from ? markAt(from) : (lines.find(l => l.kind === 'info')?.t ?? null);
     const b = markAt(to);
     const inside = (t: number): boolean => (a === null || t >= a) && (b === null || t < b);
-    const s: Summary = { window: { from: a, to: b }, actions: {}, state: {}, ws: {}, mock: {}, console: [], notes: [] };
+    const s: Summary = {
+        window: { from: a, to: b },
+        actions: {},
+        state: {},
+        ws: {},
+        mock: {},
+        console: [],
+        notes: [],
+        text: {},
+    };
     for (const l of lines) {
         if (l.kind === 'info' && l.text) s.notes.push(l.text);
         if (!inside(l.t)) continue;
@@ -302,6 +331,7 @@ export const summarize = (
         if (l.kind === 'state' && l.path) count(s.state, l.path);
         if (l.kind === 'ws' && l.method) count(s.ws, l.method);
         if (l.kind === 'console' && l.text) s.console.push(l.text);
+        if (l.kind === 'text' && l.path && s.text) s.text[l.path] = l.text ?? '';
     }
     for (const c of mockCalls) if (inside(c.t)) count(s.mock, c.method);
 
@@ -313,7 +343,32 @@ const USAGE = `usage: suite-drive observe <command> (see the header of shared/ob
   observe start --work W --target web|desktop [--sample <state path>]… [--ws]
   observe mark <label> --work W --target …
   observe stop --work W --target …
-  observe summary --work W --target … [--from <mark>] [--to <mark>] [--json]`;
+  observe summary --work W --target … [--from <mark>] [--to <mark>] [--json]
+  observe text --work W --target … --sel <@test-id or CSS selector>…`;
+
+/** Reads the visible text of each selector once, from the app's page. */
+export const readTexts = async (webUrl: string | null, selectors: string[]): Promise<Record<string, string>> => {
+    const browser = await browserWsUrl();
+    if (!browser) throw new PrepError('nothing answers CDP on :9222: launch the app first (suite-env launch)', 1);
+    const cdp = await connectCdp(browser);
+    try {
+        const page = (await targetsOf(cdp)).find(t => isSuitePage(t, webUrl));
+        if (!page) throw new PrepError('no Suite page on CDP :9222', 1);
+        const session = await attach(cdp, page.targetId);
+        const got: unknown = await evaluate(cdp, session, TEXTS(selectors.map(selectorOf)));
+        const texts = Array.isArray(got) ? got : [];
+
+        return Object.fromEntries(
+            selectors.map((sel, i) => {
+                const t: unknown = texts[i];
+
+                return [sel, isStr(t) ? redactText(t) : '(no such element)'];
+            }),
+        );
+    } finally {
+        cdp.close();
+    }
+};
 
 const alive = (pid: number): boolean => {
     if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -345,6 +400,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 work: { type: 'string' },
                 target: { type: 'string' },
                 sample: { type: 'string', multiple: true, default: [] },
+                sel: { type: 'string', multiple: true, default: [] },
                 ws: { type: 'boolean', default: false },
                 from: { type: 'string' },
                 to: { type: 'string' },
@@ -420,6 +476,17 @@ export const main = async (argv: string[]): Promise<number> => {
 
                 return 0;
             }
+            case 'text': {
+                if (!o.sel.length) break;
+                if (!app) throw new PrepError(`no ${target} app runs for this WORK: suite-env launch first`, 2);
+                const t = Date.now();
+                for (const [sel, text] of Object.entries(await readTexts(app.url ?? null, o.sel))) {
+                    append({ t, kind: 'text', path: sel, text });
+                    console.log(`${sel}: ${text}`);
+                }
+
+                return 0;
+            }
             case 'mark':
                 if (!arg) break;
                 append({ t: Date.now(), kind: 'mark', label: arg });
@@ -451,6 +518,8 @@ export const main = async (argv: string[]): Promise<number> => {
                     show('state changes', s.state);
                     show('backend calls at the mock', s.mock);
                     show('websocket requests (web)', s.ws);
+                    const texts = Object.entries(s.text ?? {});
+                    if (texts.length) console.log(`text:\n${texts.map(([k, v]) => `  ${k}: ${v}`).join('\n')}`);
                     if (s.console.length)
                         console.log(
                             `console errors (${s.console.length}):\n${s.console

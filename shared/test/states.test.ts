@@ -168,6 +168,23 @@ describe('the observer', () => {
         assert.deepEqual(s.mock, { getAccountInfo: 1 });
         assert.throws(() => observe.summarize(lines, [], 'nope'), /no mark "nope"/);
     });
+    test('keeps the last text read of each selector inside the window, numbers and long tokens redacted', () => {
+        const lines = [
+            { t: 1, kind: 'text' as const, path: '@type', text: 'before' },
+            { t: 10, kind: 'mark' as const, label: 'go' },
+            { t: 11, kind: 'text' as const, path: '@type', text: 'first' },
+            { t: 12, kind: 'text' as const, path: '@type', text: 'BIP44, Hex' },
+            { t: 20, kind: 'mark' as const, label: 'done' },
+            { t: 21, kind: 'text' as const, path: '@type', text: 'after' },
+        ];
+        assert.deepEqual(observe.summarize(lines, [], 'go', 'done').text, { '@type': 'BIP44, Hex' });
+        assert.equal(
+            observe.redactText(' Balance\n 0.123 ETH  to 0xcb6139253d4fa49712C08BF0Cb4F6ea6c2007bF5 '),
+            'Balance <n> ETH to <redacted>',
+        );
+        assert.equal(observe.selectorOf('@wallet/account-details'), '[data-testid="@wallet/account-details"]');
+        assert.equal(observe.selectorOf('h2.title'), 'h2.title');
+    });
     test('without --from, the window starts with the observer: earlier mock calls belong to another run', () => {
         const lines = [
             { t: 100, kind: 'info' as const, text: 'actions from suite.actions' },

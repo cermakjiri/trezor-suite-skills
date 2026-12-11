@@ -9,7 +9,7 @@
  *                    [--minutes N] [--profile …] [--keep-profile]
  *   suite-env device <MODEL> --work W [--seed …] [--passphrase]      a new device inside a launch's emulator hold
  *   suite-env quit --work W [--target web|desktop]
- *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop --work W
+ *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop|block --work W
  *   suite-env status --work W [--json]
  *
  * WORK is a scratch dir under /private/tmp/claude… (the drivers' rule for their OUT, WORK/app-<target>).
@@ -131,6 +131,8 @@ export interface Work {
     };
     /** pr-e2e-workflow's options and checkpoints: shared/workflow.ts owns and checks it */
     workflow?: unknown;
+    /** the checkout suite-states reads the states from, once a command of this WORK was given one (--suite) */
+    suite?: string;
 }
 
 const optional = (v: unknown, is: (x: unknown) => boolean): boolean => v === undefined || is(v);
@@ -174,6 +176,7 @@ export const parseWork = (text: string, file: string): Work => {
     if (v.backend !== undefined && !isBackend(v.backend)) return bad('backend');
     if (v.state !== undefined && !(isObj(v.state) && isStr(v.state.name) && isObj(v.state.check))) return bad('state');
     if (v.pr !== undefined && !(isObj(v.pr) && isStr(v.pr.head) && isStr(v.pr.base))) return bad('pr');
+    if (!optional(v.suite, isStr)) return bad('suite');
 
     return v as unknown as Work;
 };
@@ -792,6 +795,40 @@ export const startMock = async (o: {
 
     return state;
 };
+/**
+ * Has the WORK's mock drop its connections or push a new block (shared/mock/blockbook.ts), and waits for the call
+ * line that says it did.
+ */
+export const mockCommand = async (work: string, command: 'drop' | 'block'): Promise<string> => {
+    const b = readWork(work)?.backend;
+    if (b?.kind !== 'mock' || !b.pid || !isAlive(b.pid) || !b.calls)
+        throw new PrepError('no mock runs for this WORK (backend mock <symbol> first)', 2);
+    const done = command === 'drop' ? ['(connections dropped)'] : ['(new block)', '(new block refused)'];
+    const from = fs.statSync(b.calls).size;
+    fs.writeFileSync(path.join(work, 'backend', 'command'), command);
+    process.kill(b.pid, 'SIGUSR2');
+    for (let i = 0; i < 50; i++) {
+        await sleep(100);
+        const fd = fs.openSync(b.calls, 'r');
+        try {
+            const size = fs.fstatSync(fd).size;
+            const buf = Buffer.alloc(Math.max(0, size - from));
+            fs.readSync(fd, buf, 0, buf.length, from);
+            const hit = buf
+                .toString('utf8')
+                .split('\n')
+                .map(l => /"method":"(\([^"]*\))"/.exec(l)?.[1])
+                .find(m => m !== undefined && done.includes(m));
+            if (hit) return hit;
+        } finally {
+            fs.closeSync(fd);
+        }
+    }
+    throw new PrepError(
+        `the mock did not answer ${command} within 5 s, see ${path.join(work, 'backend', 'mock.log')}`,
+        1,
+    );
+};
 export const stopBackend = (work: string, log: Log = say): void => {
     const w = readWork(work);
     const b = w?.backend;
@@ -1002,14 +1039,17 @@ export const main = async (argv: string[]): Promise<number> => {
 
                     return 0;
                 }
-                if (arg === 'drop') {
-                    const b = w?.backend;
-                    if (b?.kind !== 'mock' || !b.pid || !isAlive(b.pid))
-                        throw new PrepError('no mock runs for this WORK (backend mock <symbol> first)', 2);
-                    process.kill(b.pid, 'SIGUSR2');
-                    say('the mock dropped its connections: the app reconnects');
+                if (arg === 'drop' || arg === 'block') {
+                    const result = await mockCommand(work, arg);
+                    say(
+                        result === '(connections dropped)'
+                            ? 'the mock dropped its connections: the app reconnects'
+                            : result === '(new block)'
+                              ? 'the mock pushed a new block to the app'
+                              : `the mock pushed no block, see ${path.join(work, 'backend', 'mock.log')}`,
+                    );
 
-                    return 0;
+                    return result === '(new block refused)' ? 1 : 0;
                 }
                 if (arg === 'real') {
                     // the app's own default backends: nothing runs here, only a mock is stopped

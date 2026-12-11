@@ -16,12 +16,14 @@
  *
  * WORK/scenarios/scenarios.json (written by the agent, the shape is SCENARIO_SHAPE below):
  *   { "v": 1, "pr": 36028, "scenarios": [ { "id", "title", "covers", "state", "mode", "targets", "steps",
- *     "observe": { "actions": [prefix…], "mock": [method…], "state": [path…] }, "expect": { "base", "pr" },
+ *     "observe": { "actions": [prefix…], "mock": [method…], "state": [path…], "text": [@test-id or selector…] },
+ *     "expect": { "base", "pr" },
  *     "existingTests": [file…] } ] }
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 import { isObj, isStr, isStrs } from './guards.ts';
@@ -44,6 +46,8 @@ export interface Confirmation {
     asExpected: boolean;
     /** key → [base, pr] for every observed count that differs */
     diff: Record<string, [number, number]>;
+    /** selector → [base, pr] for every watched text that differs */
+    text?: Record<string, [string, string]>;
 }
 export interface Scenario {
     id: string;
@@ -55,7 +59,8 @@ export interface Scenario {
     targets: Target[];
     /** what to do once the state is applied, in words: the agent drives it */
     steps: string[];
-    observe: { actions?: string[]; mock?: string[]; state?: string[] };
+    /** text: the visible text of these elements (`@test-id` or a CSS selector) when the steps are done */
+    observe: { actions?: string[]; mock?: string[]; state?: string[]; text?: string[] };
     expect: { base: string; pr: string };
     /** false for a control: a flow the PR must leave as it was (default true) */
     expectDifference?: boolean;
@@ -71,9 +76,12 @@ export const SCENARIO_SHAPE = `{ "v": 1, "pr": <number>, "scenarios": [{
   "id": "kebab-case", "title": "what the user does and sees", "covers": ["changed file or function"],
   "state": "<suite-states name>", "mode": "seed" | "device", "targets": ["web", "desktop"],
   "steps": ["one action per entry, as an agent does it"],
-  "observe": { "actions": ["action type prefix"], "mock": ["backend method"], "state": ["state.path"] },
+  "observe": { "actions": ["action type prefix"], "mock": ["backend method"], "state": ["state.path"],
+               "text": ["@test-id or CSS selector of a label whose text differs"] },
   "expect": { "base": "what base does", "pr": "what the PR does" }, "expectDifference": true (false for a control),
   "existingTests": ["suite/e2e/... or unit test files that cover it already"] }] }`;
+
+const OBSERVED = ['actions', 'mock', 'state', 'text'];
 
 /** Why a scenario is not one this skill can run, or null. */
 export const scenarioProblem = (v: unknown, i: number): string | null => {
@@ -90,10 +98,10 @@ export const scenarioProblem = (v: unknown, i: number): string | null => {
     const o = v.observe;
     if (
         !isObj(o) ||
-        !['actions', 'mock', 'state'].every(k => o[k] === undefined || isStrs(o[k])) ||
-        !['actions', 'mock', 'state'].some(k => isStrs(o[k]) && o[k].length > 0)
+        !OBSERVED.every(k => o[k] === undefined || isStrs(o[k])) ||
+        !OBSERVED.some(k => isStrs(o[k]) && o[k].length > 0)
     )
-        return `${v.id}.observe: at least one of actions, mock, state`;
+        return `${v.id}.observe: at least one of ${OBSERVED.join(', ')}`;
     if (!isObj(v.expect) || !isStr(v.expect.base) || !isStr(v.expect.pr)) return `${v.id}.expect: base and pr`;
     if (v.existingTests !== undefined && !isStrs(v.existingTests)) return `${v.id}.existingTests`;
     if (v.expectDifference !== undefined && typeof v.expectDifference !== 'boolean') return `${v.id}.expectDifference`;
@@ -137,6 +145,12 @@ const scenarioOf = (work: string, id: string): { file: ScenariosFile; scenario: 
     return { file, scenario };
 };
 
+/** One `key base → pr` per difference a confirmation found: counts, then texts. */
+const diffRows = (c: Confirmation): string[] => [
+    ...Object.entries(c.diff).map(([k, [b, p]]) => `${k} ${b} → ${p}`),
+    ...Object.entries(c.text ?? {}).map(([k, [b, p]]) => `text ${k} "${b}" → "${p}"`),
+];
+
 export const renderScenarios = (s: ScenariosFile): string => {
     const out = [`# Scenarios for PR ${s.pr}`, ''];
     for (const c of s.scenarios) {
@@ -149,11 +163,7 @@ export const renderScenarios = (s: ScenariosFile): string => {
         for (const [t, conf] of Object.entries(c.confirmed ?? {}))
             out.push(
                 `- Confirmed on ${t} (${conf.at.slice(0, 16)}, ${conf.asExpected ? 'as expected' : 'NOT as expected'}): ${
-                    conf.differs
-                        ? Object.entries(conf.diff)
-                              .map(([k, [b, p]]) => `${k} ${b} → ${p}`)
-                              .join(', ')
-                        : 'no difference observed'
+                    conf.differs ? diffRows(conf).join(', ') : 'no difference observed'
                 }`,
             );
         out.push('', 'Steps:', '', ...c.steps.map((x, i) => `${i + 1}. ${x}`), '');
@@ -179,6 +189,54 @@ const sh = (repo: string, args: string[]): string => {
 };
 const isTest = (f: string): boolean => /\.test\.tsx?$|\/__tests__\/|^suite\/e2e\//.test(f);
 const isSource = (f: string): boolean => /\.(ts|tsx)$/.test(f) && !isTest(f) && !f.endsWith('.d.ts');
+/** A networkType, as the diff names it, and the network symbol the states use for it. */
+const NETWORK_TYPES: Record<string, string> = {
+    bitcoin: 'btc',
+    ethereum: 'evm',
+    solana: 'sol',
+    cardano: 'ada',
+    ripple: 'xrp',
+    tron: 'trx',
+    stellar: 'xlm',
+};
+/** A name with more callers than this is used everywhere (messages, a store): it names no flow. */
+const FLOW_CALLERS_MAX = 10;
+
+/** Parts of file names too common to name a user flow. */
+const GENERIC_WORDS = new Set(
+    (
+        'action actions thunk thunks middleware middlewares util utils index type types constant constants hook hooks ' +
+        'selector selectors reducer reducers slice fixture fixtures helper helpers config wallet suite common core ' +
+        'page pages view views component components modal modals provider context state store service services form ' +
+        'forms message messages desktop list item items select'
+    ).split(' '),
+);
+/** A word's stem, so `stake` finds `staking` and `sends` finds `send`. */
+const stem = (w: string): string => w.replace(/(ing|ed|es|s|e)$/, '');
+/** The flow words of files: the camelCase, kebab and snake parts of their names, generic ones left out. */
+export const flowWords = (files: string[]): string[] => [
+    ...new Set(
+        files.flatMap(f =>
+            path
+                .basename(f)
+                .replace(/\.(test\.)?[cm]?[jt]sx?$/, '')
+                .split(/[-_.]|(?=[A-Z])/)
+                .map(w => w.toLowerCase())
+                .filter(w => w.length >= 4 && !GENERIC_WORDS.has(w)),
+        ),
+    ),
+];
+/** Test dirs that regular runs skip: by-hand checks, and live trading with real funds. */
+const NOT_REGULAR = /^suite\/e2e\/tests\/(manual|trading-live)\//;
+/** The regularly run e2e tests (paths under suite/e2e/tests) whose path names one of the words' stems. */
+export const e2eTestsOf = (tests: string[], words: string[]): string[] => {
+    const stems = words.map(stem).filter(x => x.length >= 4);
+
+    return tests.filter(
+        t => !NOT_REGULAR.test(t) && stems.some(x => t.slice('suite/e2e/tests/'.length).toLowerCase().includes(x)),
+    );
+};
+
 /** The exported names a diff adds, removes or changes, and the functions its hunks are in. */
 export const touchedNames = (patch: string): string[] => {
     const names = new Set<string>();
@@ -277,6 +335,30 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
         }
         out.push('');
     }
+    // the flows the change serves, by name: the e2e tests of those flows are the regression candidates
+    const desktopCode = [
+        ...sources.map(x => x.file),
+        ...[...allNames].flatMap(n => {
+            const callers = [...(usedIn.get(n) ?? [])].filter(c => !isTest(c));
+
+            return callers.length > FLOW_CALLERS_MAX ? [] : callers;
+        }),
+    ].filter(f => !f.startsWith('suite-native'));
+    const words = flowWords(desktopCode);
+    const e2eTests = sh(repo, ['ls-tree', '-r', '--name-only', pr.head, 'suite/e2e/tests'])
+        .split('\n')
+        .filter(f => f.endsWith('.test.ts'));
+    const related = e2eTestsOf(e2eTests, words).filter(t => !files.some(x => x.file === t));
+    out.push('## E2e tests of the same flows', '');
+    out.push(
+        related.length
+            ? `By the words of the changed files and their callers (${words.join(', ')}). The ones a user flow of the change runs through go into a scenario's existingTests: suite-ab-verify runs them on base and PR as regression checks.`
+            : `No e2e test path names the changed flows (${words.join(', ') || 'no words'}).`,
+        '',
+        ...related.slice(0, 30).map(t => `- \`${t}\``),
+        ...(related.length > 30 ? [`- +${related.length - 30} more`] : []),
+        '',
+    );
     const networks = new Set<string>();
     // source changes only: test mocks and fixtures name every network they serve
     const diffText = sh(repo, ['diff', range, '--', ...files.filter(f => isSource(f.file)).map(f => f.file)]);
@@ -298,9 +380,12 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
         'evm',
     ])
         if (new RegExp(`\\b${sym}\\b`, 'i').test(diffText)) networks.add(sym);
+    // network types, as code that switches on networkType names them
+    for (const [type, sym] of Object.entries(NETWORK_TYPES))
+        if (new RegExp(`['"]${type}['"]`).test(diffText)) networks.add(sym);
     out.push('## States', '', `Networks the diff mentions: ${[...networks].join(', ') || 'none'}`, '');
     try {
-        const states: SuiteState[] = await loadStates(statesCheckout({ suite: o.suite, repo }));
+        const states: SuiteState[] = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo }));
         for (const s of states)
             out.push(
                 `- \`${s.name}\` ${s.networks.some(n => networks.has(n)) || (networks.has('evm') && s.networks.some(n => ['eth', 'pol'].includes(n))) ? '(matches) ' : ''}· ${s.networks.join(',')} · ${s.backend.kind} · ${s.description}`,
@@ -335,6 +420,36 @@ const observe = async (args: string[]): Promise<void> => {
     if (code !== 0) throw new PrepError(`suite-drive observe ${args[0]} failed (exit ${code})`, code);
 };
 
+/** How long the mock must answer nothing before a window starts, and the most explore waits for that. */
+const QUIET_MS = 5000;
+const SETTLE_MAX_MS = 60000;
+
+/**
+ * Waits until the WORK's mock has answered nothing for QUIET_MS, so the window starts after the app's own start-up
+ * syncs instead of counting their tail.
+ */
+const settle = async (work: string, log: Log): Promise<void> => {
+    const b = readWork(work)?.backend;
+    if (b?.kind !== 'mock' || !b.calls || !exists(b.calls)) return;
+    const started = Date.now();
+    let size = fs.statSync(b.calls).size;
+    let quietSince = started;
+    while (Date.now() - quietSince < QUIET_MS) {
+        if (Date.now() - started > SETTLE_MAX_MS) {
+            log(`the backend is still busy after ${SETTLE_MAX_MS / 1000} s: the counts may include the app's start`);
+
+            return;
+        }
+        await sleep(250);
+        const now = fs.statSync(b.calls).size;
+        if (now !== size) {
+            size = now;
+            quietSince = Date.now();
+        }
+    }
+    log(`the backend went quiet after ${Math.round((Date.now() - started) / 1000)} s`);
+};
+
 export const explore = async (o: {
     work: string;
     id: string;
@@ -364,6 +479,7 @@ export const explore = async (o: {
         o.target,
         ...(scenario.observe.state ?? []).flatMap(p => ['--sample', p]),
     ]);
+    await settle(o.work, log);
     await observe(['mark', 'start', '--work', o.work, '--target', o.target]);
     log(`\nExploring ${o.id} on ${o.side} (${o.target}). Do, with the MCP (suite-drive):`);
     scenario.steps.forEach((s, i) => log(`  ${i + 1}. ${s}`));
@@ -378,7 +494,10 @@ export const record = async (o: {
     log?: Log;
 }): Promise<Summary> => {
     const log = o.log ?? say;
-    scenarioOf(o.work, o.id);
+    const { scenario } = scenarioOf(o.work, o.id);
+    const texts = scenario.observe.text ?? [];
+    if (texts.length)
+        await observe(['text', '--work', o.work, '--target', o.target, ...texts.flatMap(t => ['--sel', t])]);
     await observe(['mark', 'end', '--work', o.work, '--target', o.target]);
     const w = readWork(o.work);
     const lines = readLines(
@@ -436,6 +555,18 @@ export const diffCounts = (
     return out;
 };
 
+/** selector → [base, pr] for each watched text the two sides read differently. */
+export const diffTexts = (base: Summary, pr: Summary, selectors: string[]): Record<string, [string, string]> => {
+    const out: Record<string, [string, string]> = {};
+    for (const sel of selectors) {
+        const b = base.text?.[sel] ?? '(not read)';
+        const p = pr.text?.[sel] ?? '(not read)';
+        if (b !== p) out[sel] = [b, p];
+    }
+
+    return out;
+};
+
 const isSummaryFile = (v: unknown): v is { summary: Summary } =>
     isObj(v) && isObj(v.summary) && isObj(v.summary.actions);
 export const compare = (o: { work: string; id: string; target: Target; log?: Log }): Confirmation => {
@@ -450,18 +581,25 @@ export const compare = (o: { work: string; id: string; target: Target; log?: Log
 
         return v.summary;
     };
-    const diff = diffCounts(watchedCounts(read('base'), scenario.observe), watchedCounts(read('pr'), scenario.observe));
-    const differs = Object.keys(diff).length > 0;
+    const base = read('base');
+    const pr = read('pr');
+    const diff = diffCounts(watchedCounts(base, scenario.observe), watchedCounts(pr, scenario.observe));
+    const text = diffTexts(base, pr, scenario.observe.text ?? []);
+    const differs = Object.keys(diff).length > 0 || Object.keys(text).length > 0;
     const conf: Confirmation = {
         at: new Date().toISOString(),
         differs,
         asExpected: differs === (scenario.expectDifference ?? true),
         diff,
+        ...(Object.keys(text).length ? { text } : {}),
     };
     scenario.confirmed = { ...scenario.confirmed, [o.target]: conf };
     writeScenarios(o.work, file);
     fs.writeFileSync(path.join(scenariosDir(o.work), 'scenarios.md'), renderScenarios(file));
-    const rows = Object.entries(diff).map(([k, [b, p]]) => `  ${k.padEnd(60)} ${String(b).padStart(4)} → ${p}`);
+    const rows = [
+        ...Object.entries(diff).map(([k, [b, p]]) => `  ${k.padEnd(60)} ${String(b).padStart(4)} → ${p}`),
+        ...Object.entries(text).map(([k, [b, p]]) => `  text ${k}: "${b}" → "${p}"`),
+    ];
     const verdict = conf.asExpected ? 'as expected' : 'NOT AS EXPECTED';
     log(
         conf.differs
@@ -476,7 +614,7 @@ export const check = async (o: { work: string; suite?: string; log?: Log }): Pro
     const log = o.log ?? say;
     const file = readScenarios(o.work);
     const w = readWork(o.work);
-    const states = await loadStates(statesCheckout({ suite: o.suite, repo: w?.repo }));
+    const states = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo: w?.repo }));
     const problems: string[] = [];
     for (const s of file.scenarios) {
         const state = states.find(x => x.name === s.state);
