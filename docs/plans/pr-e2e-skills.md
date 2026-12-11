@@ -220,7 +220,7 @@ Issue #1 questions this plan settles:
 
 Q4, Q5 and Q7 stay in issue #1; nothing here depends on them.
 
-## Results (P6, P7)
+## Results (P6, P7, T)
 
 - **P6, #36028 replayed with `pr-e2e-workflow`:** the same result as by hand. The EVM reconnect scenarios show the
   change (2 → 1 and 6 → 2 syncs, web and desktop); a new block and DOGE stay unchanged on both. The gate passed 60/60;
@@ -238,6 +238,10 @@ Q4, Q5 and Q7 stay in issue #1; nothing here depends on them.
   (`seedNamed`). The one exception is suite-perf-ab's timed seeds, which stay page-level: its release builds are
   codesign builds, which never ship the automation tools, and its seeds must stay the same workload byte for byte
   (`skills/suite-perf-ab/references/seeding.md`).
+
+- **T, the trezor-suite PRs:** drafts #36284 (T1, `suite.actions`), #36285 (T2, the named states), #36286 (T3, the
+  e2e AGENTS.md pointer) and #36338 (T4, `test.use({ enableAutomationTools: true })` with a `suiteTools` fixture;
+  a throwaway test passed 2/2 on web and desktop) wait for human review.
 
 ## Risks
 
