@@ -39,7 +39,7 @@ import {
     takeResources,
     waitExit,
 } from './suite-env.ts';
-import { profileOf, up as tenvUp } from './tenv.ts';
+import { profileOf, regtest as tenvRegtest, up as tenvUp } from './tenv.ts';
 import { PrepError, appPackage, nvmrcNode, yarnPathOf } from './worktree.ts';
 
 type Log = (line: string) => void;
@@ -473,6 +473,16 @@ export const testFiles = (from: string, files: string[]): string[] =>
         return n;
     });
 
+/** Whether one of the test files (relative to suite/e2e of `from`) runs on regtest. */
+export const usesRegtest = (from: string, files: string[]): boolean =>
+    files.some(f => {
+        try {
+            return /regtest/i.test(fs.readFileSync(path.join(from, E2E, f), 'utf8'));
+        } catch {
+            return false;
+        }
+    });
+
 /** One Playwright run in the side's clone; resolves with its summary (also written to WORK/e2e/<label>.json). */
 export const run = async (opts: RunOptions): Promise<RunSummary> => {
     const o = { ...opts, files: testFiles(opts.from, opts.files) };
@@ -517,6 +527,8 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
             if (o.target === 'desktop') patchElectronLauncher(record.clone, userData);
             endLeftGroups(record.clone, log);
             await tenvUp({ profile: profileOf('e2e'), repo: record.clone, log });
+            // a test on regtest needs its chain, whose sidecar a restart of Docker leaves stopped
+            if (usesRegtest(o.from, o.files)) await tenvRegtest({ profile: profileOf('e2e'), fresh: false, log });
             await takeResources({
                 machineKey: key,
                 emuKey: key,

@@ -15,6 +15,20 @@ process.env.PERF_AB_HOME = path.join(dir, 'home');
 const e2e = await import('../e2e-run.ts');
 const scenarios = await import('../scenarios.ts');
 
+describe('regtest', () => {
+    test('a run brings regtest up only for a test file that uses it', () => {
+        const from = path.join(dir, 'checkout');
+        fs.mkdirSync(path.join(from, 'suite', 'e2e', 'tests'), { recursive: true });
+        fs.writeFileSync(
+            path.join(from, 'suite', 'e2e', 'tests', 'a.test.ts'),
+            "const s = asNetworkSymbol('regtest');",
+        );
+        fs.writeFileSync(path.join(from, 'suite', 'e2e', 'tests', 'b.test.ts'), "const s = asNetworkSymbol('eth');");
+        assert.equal(e2e.usesRegtest(from, ['tests/b.test.ts', 'tests/a.test.ts']), true);
+        assert.equal(e2e.usesRegtest(from, ['tests/b.test.ts', 'tests/missing.test.ts']), false);
+    });
+});
+
 describe('what a killed run left', () => {
     test('ends the recorded groups still running from the clone, never a group of somebody else', async () => {
         const clone = path.join(dir, 'clones', 'aaaaaaaaaaaa.e2e');
