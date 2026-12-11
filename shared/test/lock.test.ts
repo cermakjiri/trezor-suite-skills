@@ -335,6 +335,30 @@ describe('stale and dead holders', () => {
         assert.match(r.stdout, /whose holder is gone \(pid \d+\)/);
     });
 
+    test('a lease handed to another process is held while it runs and broken once it is gone', async () => {
+        const b = box();
+        const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+        await waitFor('the child', () => !!child.pid);
+        // taken as an e2e run takes it: a lease its taker keeps fresh, which outlives the taker for 45 min
+        assert.equal(lockCli(b, 'acquire', 'run', 'e2e run').status, 0);
+        const rebind = spawnSync(
+            process.execPath,
+            [
+                '--input-type=module',
+                '-e',
+                `import { LEASES, rebindLease } from ${JSON.stringify(pathToFileURL(LOCK_TS).href)}; console.log(rebindLease(LEASES.machine.path(), 'run', ${String(child.pid)}), rebindLease(LEASES.machine.path(), 'other', ${String(child.pid)}))`,
+            ],
+            { env: b.env, encoding: 'utf8' },
+        );
+        assert.equal(rebind.stdout.trim(), 'true false', rebind.stderr);
+        assert.equal(lockCli(b, 'acquire', 'q', 'x', '--no-wait').status, 1, 'held while the child runs');
+        child.kill('SIGKILL');
+        await finished(child);
+        const r = lockCli(b, 'acquire', 'q', 'x', '--no-wait');
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.match(r.stdout, /whose holder is gone \(pid \d+\)/);
+    });
+
     test('a hold whose process is gone keeps nothing busy (busyWith, which tenv down asks)', async () => {
         const b = box();
         const busy = (): string =>

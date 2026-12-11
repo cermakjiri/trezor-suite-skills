@@ -16,6 +16,7 @@
  * Exit codes: 0 ok, 1 failed, 2 usage, 3 the port or a lock is someone else's, 4/5 lock problems (shared/lock.ts).
  */
 import { type ChildProcess, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -217,11 +218,6 @@ export interface Take {
     cdpKey: string | null;
     label: string;
     wt: string;
-    /**
-     * lease (default): the holds outlive this process (an app's launcher keeps them); process: this process holds them
-     * to the end, and they are free the moment it is gone, killed or not
-     */
-    mode?: 'lease' | 'process';
     log?: Log;
     holdWaitMs?: number;
 }
@@ -239,7 +235,7 @@ export const takeResources = async (o: Take): Promise<void> => {
             spec: LEASES.machine,
             key: o.machineKey,
             label: o.label,
-            mode: o.mode ?? 'lease',
+            mode: 'lease',
             pid: process.pid,
             wt: o.wt,
             waitingRoom: 'machine',
@@ -252,7 +248,7 @@ export const takeResources = async (o: Take): Promise<void> => {
                 spec: LEASES.emulator,
                 key: o.emuKey,
                 label: o.label,
-                mode: o.mode ?? 'lease',
+                mode: 'lease',
                 pid: process.pid,
                 wt: o.wt,
                 waitingRoom: 'emulator',
@@ -804,7 +800,15 @@ export const startMock = async (o: {
  * Has the WORK's mock drop its connections or push a new block (shared/mock/blockbook.ts), and waits for the call
  * line that says it did.
  */
-export const mockCommand = async (work: string, command: 'drop' | 'block'): Promise<string> => {
+export const mockCommand = (work: string, command: 'drop' | 'block'): Promise<string> =>
+    // one command at a time: the mock reads a single command file per signal
+    withLock(
+        `mock-${createHash('sha256').update(work).digest('hex').slice(0, 16)}`,
+        { kind: 'mock', label: command },
+        {},
+        () => sendMockCommand(work, command),
+    );
+const sendMockCommand = async (work: string, command: 'drop' | 'block'): Promise<string> => {
     const b = readWork(work)?.backend;
     if (b?.kind !== 'mock' || !b.pid || !isAlive(b.pid) || !b.calls)
         throw new PrepError('no mock runs for this WORK (backend mock <symbol> first)', 2);

@@ -502,7 +502,10 @@ export const explore = async (o: {
         o.target,
         ...(scenario.observe.state ?? []).flatMap(p => ['--sample', p]),
     ]);
-    await settle(o.work, log);
+    // the WORK may still run another state's mock: only a mock the state uses has start-up syncs to wait out
+    const w = readWork(o.work);
+    const states = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo: w?.repo }));
+    if (states.find(x => x.name === scenario.state)?.backend.kind === 'mock') await settle(o.work, log);
     await observe(['mark', 'start', '--work', o.work, '--target', o.target]);
     log(`\nExploring ${o.id} on ${o.side} (${o.target}). Do, with the MCP (suite-drive):`);
     scenario.steps.forEach((s, i) => log(`  ${i + 1}. ${s}`));

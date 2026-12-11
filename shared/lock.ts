@@ -657,6 +657,34 @@ export const refreshLease = (p: string, key: string): 'ok' | 'lost' | 'gone' | '
 
     return 'ok';
 };
+/**
+ * Hand a lease this key holds to another process (process mode): it is held while that process runs, and breakable
+ * the moment it is gone. For holds a child serves after its parent may be killed (an e2e run's Playwright runner).
+ */
+export const rebindLease = (p: string, key: string, pid: number): boolean => {
+    const s = inspectLease(p);
+    if (s.state !== 'held' || s.owner?.key !== key) return false;
+    const tmp = path.join(p, `.owner.${process.pid}.${rand()}`);
+    try {
+        fs.writeFileSync(
+            tmp,
+            ownerFileText({
+                ...s.owner,
+                pid,
+                start: startTimeOf(pid) ?? undefined,
+                mode: 'process',
+                host: os.hostname(),
+            }),
+        );
+        fs.renameSync(tmp, path.join(p, 'owner'));
+    } catch (e) {
+        fs.rmSync(tmp, { force: true });
+        if (errCode(e) === 'ENOENT') return false;
+        throw e;
+    }
+
+    return true;
+};
 /** Rename aside, then delete: the path is free at once, and nobody ever sees a half-deleted lease. */
 const removeAside = (p: string): void => {
     const aside = `${p}.gone-${process.pid}-${rand()}`;

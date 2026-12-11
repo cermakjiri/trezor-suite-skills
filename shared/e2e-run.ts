@@ -28,7 +28,7 @@ import { parseArgs } from 'node:util';
 
 import { isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, type Target, find, parseTargets, repoOf, resolveRev } from './builds.ts';
-import { LEASES, refreshLease, withLock } from './lock.ts';
+import { LEASES, rebindLease, refreshLease, withLock } from './lock.ts';
 import {
     checkWork,
     onSignals,
@@ -523,8 +523,6 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 cdpKey: null,
                 label: `e2e ${label}`,
                 wt: record.clone,
-                // this process holds them for the whole run: if it is killed, they are free at once
-                mode: 'process',
                 log,
             });
             const env: NodeJS.ProcessEnv = {
@@ -567,6 +565,10 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 stdio: ['ignore', fs.openSync(path.join(dir, `${label}.log`), 'w'), 'inherit'],
             });
             keepGroup(record.clone, tests);
+            // the runner drives the emulator, even after this process is killed: they are held while it runs, and
+            // free once it is gone instead of after the stale timeout
+            if (tests.pid)
+                for (const lease of [LEASES.machine, LEASES.emulator]) rebindLease(lease.path(), key, tests.pid);
             const exitCode = await waitExit(tests);
             tests = null;
             const parsed = exists(report)
