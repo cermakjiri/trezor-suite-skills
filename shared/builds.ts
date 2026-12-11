@@ -298,13 +298,16 @@ export const replayOnto = (repo: string, base: string, head: string, onto: strin
  * commit, the one its bundle names. Kept under refs/suite-env/variants/ (from gc, and for clones made earlier).
  */
 /** The ref that keeps a variant commit: its label made safe for a ref name. */
-export const variantRef = (sha: string, name: string): string =>
-    `refs/suite-env/variants/${sha.slice(0, 12)}-${
-        name
-            .replace(/[^\w.-]+/g, '-')
-            .replace(/\.{2,}/g, '.')
-            .replace(/^[.-]+|\.+$|\.lock$/g, '') || 'variant'
-    }`;
+export const variantRef = (sha: string, name: string): string => {
+    let safe = name.replace(/[^\w.-]+/g, '-').replace(/\.{2,}/g, '.');
+    // until nothing changes: stripping a trailing dot can uncover a `.lock`, and the other way round
+    for (let before = ''; before !== safe;) {
+        before = safe;
+        safe = safe.replace(/^[.-]+|\.+$/g, '').replace(/\.lock$/, '');
+    }
+
+    return `refs/suite-env/variants/${sha.slice(0, 12)}-${safe || 'variant'}`;
+};
 export const variantCommit = (repo: string, sha: string, patch: string, name: string): string => {
     const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suite-variant-')), 'index');
     const date = git(['show', '-s', '--format=%cI', sha], repo);

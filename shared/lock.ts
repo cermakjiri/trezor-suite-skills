@@ -44,8 +44,9 @@
  * holding key.
  *
  * Clone users: a session, exploration or recording that serves a clone's build registers in
- * <clone>/.perf-ab-users/<pid>.json; a build that is not cached (shared/builds.ts), builds rm and cleanup.mjs refuse
- * the clone while a live one is there.
+ * <clone>/.perf-ab-users/<pid>.json (with the process's start time: pids are reused); a build that is not cached
+ * (shared/builds.ts), builds rm and cleanup.mjs refuse the clone while a live one is there. The folder's time is the
+ * last registration or release (cleanup.mjs ages clones by it).
  *
  * CLI (the bash scripts reach it through shared/heavy-lock.sh):
  *   node lock.ts acquire <key> <label> [--lock machine|emulator|cdp] [--mode lease|process] [--pid N] [--wt DIR]
@@ -54,6 +55,8 @@
  *   node lock.ts release <key> [--lock …]      node lock.ts holds <key> [--lock …]      node lock.ts owner [--lock …]
  *   node lock.ts keepalive <key> --parent <pid> [--lock …]
  *   node lock.ts hold <queue name> --parent <pid> [--label TEXT]   holds a queue lock until <pid> exits; prints HELD
+ *   node lock.ts clone-user <clone> --pid N [--label TEXT] [--run TEXT] [--drop]   registers <pid> as serving the
+ *                        clone's build (--drop: removes it)
  *   node lock.ts status [--json]
  * Exit codes: 0 ok, 1 not held / busy with --no-wait / lost / the --pid process died while waiting, 2 usage,
  * 4 a non-directory blocks the lock path, 5 the wait would break the lock order.
@@ -987,14 +990,22 @@ export const cloneOf = (p: string | null | undefined): string | null => {
 
     return path.join(root, abs.slice(root.length).split(path.sep)[0] ?? '');
 };
+const usersDir = (clone: string): string => path.join(clone, '.perf-ab-users');
+/** Registers `pid` as serving a clone's build, with its start time (a reused pid is nobody's). */
+export const markCloneUser = (clone: string, pid: number, info: Record<string, unknown> = {}): void => {
+    fs.mkdirSync(usersDir(clone), { recursive: true });
+    fs.writeFileSync(
+        path.join(usersDir(clone), `${pid}.json`),
+        JSON.stringify({ pid, start: startTimeOf(pid) ?? undefined, since: new Date().toISOString(), ...info }),
+    );
+};
+export const unmarkCloneUser = (clone: string, pid: number): void =>
+    fs.rmSync(path.join(usersDir(clone), `${pid}.json`), { force: true });
 /** Register this process as serving a clone's build; returns release(). */
 export const useClone = (clone: string | null | undefined, info: Record<string, unknown> = {}): (() => void) => {
     if (!clone) return () => {};
-    const dir = path.join(clone, '.perf-ab-users');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `${process.pid}.json`);
-    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, since: new Date().toISOString(), ...info }));
-    const drop = (): void => fs.rmSync(file, { force: true });
+    markCloneUser(clone, process.pid, info);
+    const drop = (): void => unmarkCloneUser(clone, process.pid);
     process.once('exit', drop);
 
     return () => {
@@ -1004,17 +1015,23 @@ export const useClone = (clone: string | null | undefined, info: Record<string, 
 };
 /** Live processes serving a clone's build (dead entries are removed). */
 export const cloneUsers = (clone: string | null | undefined): Ticket[] => {
-    const dir = clone && path.join(clone, '.perf-ab-users');
+    const dir = clone && usersDir(clone);
     if (!dir || !exists(dir)) return [];
+    const { atime, mtime } = fs.statSync(dir);
+    let purged = false;
     const out: Ticket[] = [];
     for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.json'))) {
         const u = tryJson(path.join(dir, f)) as Ticket | null;
-        if (!u || alive(u.pid) === false || u.pid === process.pid) {
-            if (!u || alive(u.pid) === false) fs.rmSync(path.join(dir, f), { force: true });
+        if (u?.pid === process.pid) continue;
+        if (!u || !holderRuns(u.pid, typeof u.start === 'number' ? u.start : undefined)) {
+            fs.rmSync(path.join(dir, f), { force: true });
+            purged = true;
             continue;
         }
         out.push(u);
     }
+    // removing a dead entry is no use of the clone: the folder keeps the time of the last registration or release
+    if (purged) fs.utimesSync(dir, atime, mtime);
 
     return out;
 };
@@ -1026,6 +1043,7 @@ const USAGE = `usage: node lock.ts <command> … (see the header of shared/lock.
   release <key> [--lock …]   holds <key> [--lock …]   owner [--lock …]
   keepalive <key> --parent <pid> [--lock …]
   hold <queue name> --parent <pid> [--label TEXT]
+  clone-user <clone> --pid N [--label TEXT] [--run TEXT] [--drop]
   status [--json]`;
 
 /**
@@ -1088,6 +1106,8 @@ export const main = async (argv: string[]): Promise<number> => {
                 wt: { type: 'string' },
                 parent: { type: 'string' },
                 label: { type: 'string' },
+                run: { type: 'string' },
+                drop: { type: 'boolean', default: false },
                 'no-wait': { type: 'boolean', default: false },
                 json: { type: 'boolean', default: false },
                 help: { type: 'boolean', short: 'h', default: false },
@@ -1118,6 +1138,14 @@ export const main = async (argv: string[]): Promise<number> => {
     const log = (line: string): void => console.log(line);
     try {
         switch (cmd) {
+            case 'clone-user': {
+                const pid = Number(o.pid);
+                if (!arg1 || !Number.isInteger(pid) || pid <= 0) break;
+                if (o.drop) unmarkCloneUser(arg1, pid);
+                else markCloneUser(arg1, pid, { kind: 'record', label: o.label, run: o.run });
+
+                return 0;
+            }
             case 'acquire': {
                 if (!arg1 || !arg2) break;
                 const mode = o.mode === 'process' ? 'process' : 'lease';

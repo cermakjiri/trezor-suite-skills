@@ -46,7 +46,9 @@ import {
     acquireLease,
     leaseHeldBy,
     lockStatus,
+    markCloneUser,
     releaseLease,
+    unmarkCloneUser,
     useClone,
     waitFree,
     withLock,
@@ -484,13 +486,6 @@ export const waitExit = (child: ChildProcess): Promise<number> =>
         else child.once('exit', code => resolve(code ?? 1));
     });
 
-/** Registers the driver as a user of the clone (lock.ts cloneUsers), so a rebuild or rm leaves it alone. */
-const markCloneUser = (clone: string, pid: number, info: Record<string, unknown>): void => {
-    const dir = path.join(clone, '.perf-ab-users');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, since: new Date().toISOString(), ...info }));
-};
-
 /** The key an app's driver holds port 9222 and the emulator under: that app's own, so quitting another app (the other
  * target of the WORK, or a stale entry) never frees them. */
 export const appKey = (out: string): string => `suite-env:${out}`;
@@ -744,7 +739,7 @@ export const quit = async (work: string, target: Target, log: Log = say): Promis
         await sleep(500);
         code = isAlive(app.driverPid) ? code : await driver('release');
     }
-    if (app) fs.rmSync(path.join(app.clone, '.perf-ab-users', `${app.driverPid}.json`), { force: true });
+    if (app) unmarkCloneUser(app.clone, app.driverPid);
     if (code !== 0) throw new PrepError(`quit failed (exit ${code}): the app may still run`, 1);
     if (w)
         updateWork(work, w.repo, ww => {

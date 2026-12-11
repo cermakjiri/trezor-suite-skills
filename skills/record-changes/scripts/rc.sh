@@ -139,12 +139,11 @@ need_apps_down() {
 }
 
 # use_clone <clone> <pid>: <pid> serves the clone's build (shared/lock.ts cloneUsers), so no build, builds rm or
-# cleanup.mjs takes the clone from under it; the entry goes with the process.
+# cleanup.mjs takes the clone from under it; unuse_clone <clone> <pid> once the process is done with it.
 use_clone() {
-  mkdir -p "$1/.perf-ab-users" &&
-    printf '{"pid":%s,"since":"%s","kind":"record","label":"record-changes %s (%s)","run":"%s"}\n' \
-      "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$LABEL" "$TARGET" "$WORK" > "$1/.perf-ab-users/$2.json"
+  shared_node lock clone-user "$1" --pid "$2" --label "record-changes $LABEL ($TARGET)" --run "$WORK"
 }
+unuse_clone() { shared_node lock clone-user "$1" --pid "$2" --drop; }
 
 # flow_name <file>: flow-send.mjs → send
 flow_name() {
@@ -166,6 +165,10 @@ stop_driver() {
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
     for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill -0 "$pid" 2>/dev/null && echo "WARNING: the driver (pid $pid) did not stop" >&2
+  fi
+  # the clone it served is free again (a driver that did not stop keeps its entry)
+  if [ -n "$pid" ] && [ -f "$1/clone" ] && ! kill -0 "$pid" 2>/dev/null; then
+    unuse_clone "$(cat "$1/clone")" "$pid" >/dev/null
   fi
   rm -f "$f"
 }
@@ -248,6 +251,7 @@ on_exit() {
     emulator_release "$TENV_EMULATOR_KEY" >/dev/null
   fi
   [ -z "${RC_CMD_EMU:-}" ] || emulator_release "$RC_CMD_EMU" >/dev/null
+  [ -z "${RC_CLONE_USED:-}" ] || unuse_clone "$RC_CLONE_USED" "$$" >/dev/null
 }
 trap on_exit EXIT
 
@@ -472,6 +476,7 @@ case "$CMD" in
     step "build"
     CLONE="$(label_clone)" || exit 1
     use_clone "$CLONE" "$$" || die "cannot register in $CLONE/.perf-ab-users"
+    RC_CLONE_USED="$CLONE"
     echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev") ($CLONE)"
     mkdir -p "$OUT" || die "cannot create $OUT"
     printf '%s\n' "$CLONE" > "$OUT/clone"
