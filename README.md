@@ -5,6 +5,26 @@ Agent skills for Trezor Suite work, and the scripts they share. Each skill is a 
 preparation they all need live once, in `shared/`, so several sessions running any mix of the skills share one
 machine without measuring each other's builds, building into the same tree or wiping the emulator under each other.
 
+## How the skills fit together
+
+```mermaid
+flowchart TD
+  WF[pr-e2e-workflow<br/>orchestrator] --> SC[pr-scenarios]
+  WF --> EA[suite-e2e-author]
+  WF --> AB[suite-ab-verify]
+  WF --> DL[pr-deliver]
+  SC --> ST[suite-states]
+  SC --> DR[suite-drive]
+  RC[record-changes] --> ST
+  SC & EA & AB & ST & DR --> ENV[suite-env]
+  ENV & RC & PCS[perf-code-splitting] --> L[shared/e2e<br/>web and desktop launchers]
+  ENV & DL & RC & PA[suite-perf-ab] & BA[suite-bundle-ab] --> B[(shared/builds.ts<br/>one build cache)]
+```
+
+An arrow points from a skill to what it builds on. `pr-e2e-workflow` chains the four PR steps; `suite-env`,
+`suite-states` and `suite-drive` are the foundation under them. Every skill takes the machine, the emulator and port
+9222 through `shared/lock.ts` ([Several sessions at once](#several-sessions-at-once)).
+
 ## Layout
 
 ```text
