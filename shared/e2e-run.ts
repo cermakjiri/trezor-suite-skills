@@ -336,8 +336,8 @@ const groupAlive = (pid: number): boolean => {
     }
 };
 /** Ends a detached child's whole process group and waits for it (10 s, then SIGKILL). */
-const stopGroupSync = (child: ChildProcess | null): void => {
-    const pid = child?.pid;
+const stopGroupSync = (child: ChildProcess | null): void => stopGroup(child?.pid);
+const stopGroup = (pid: number | undefined): void => {
     if (!pid || !groupAlive(pid)) return;
     try {
         process.kill(-pid, 'SIGTERM');
@@ -351,6 +351,47 @@ const stopGroupSync = (child: ChildProcess | null): void => {
         } catch {
             // gone meanwhile
         }
+};
+
+/**
+ * The process groups a run starts in a clone (the Playwright runner, the web server), kept in the clone while they
+ * run: a run killed without its cleanup (SIGKILL) leaves them going, holding the emulator and the app, and the next
+ * run of the clone ends them before it takes anything.
+ */
+const groupsFile = (clone: string): string => path.join(clone, '.suite-build', 'e2e-groups.json');
+const readGroups = (clone: string): number[] => {
+    try {
+        const v: unknown = JSON.parse(fs.readFileSync(groupsFile(clone), 'utf8'));
+
+        return Array.isArray(v) ? v.filter((g): g is number => Number.isInteger(g) && g > 1) : [];
+    } catch {
+        return [];
+    }
+};
+const writeGroups = (clone: string, groups: number[]): void => {
+    fs.mkdirSync(path.dirname(groupsFile(clone)), { recursive: true });
+    fs.writeFileSync(groupsFile(clone), JSON.stringify([...new Set(groups)]));
+};
+const keepGroup = (clone: string, child: ChildProcess | null): void => {
+    if (child?.pid) writeGroups(clone, [...readGroups(clone), child.pid]);
+};
+/** Whether a process of the group still runs from the clone: a group id the system reused is somebody else's. */
+const groupOfClone = (pgid: number, clone: string): boolean =>
+    spawnSync('ps', ['-axo', 'pgid=,command='], { encoding: 'utf8' })
+        .stdout.split('\n')
+        .some(l => {
+            const m = /^\s*(\d+)\s+(.*)$/.exec(l);
+
+            return Number(m?.[1]) === pgid && (m?.[2] ?? '').includes(clone);
+        });
+/** Ends the groups a killed run of the clone left; call it holding the clone's lock. */
+export const endLeftGroups = (clone: string, log: Log): void => {
+    for (const g of readGroups(clone))
+        if (groupAlive(g) && groupOfClone(g, clone)) {
+            log(`ending what a killed e2e run of this clone left running (process group ${g})`);
+            stopGroup(g);
+        }
+    fs.rmSync(groupsFile(clone), { force: true });
 };
 
 /** How long vite preview may take to serve the build. */
@@ -457,6 +498,7 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
             // the runner first: once the leases are free another session may take the emulator
             stopGroupSync(tests);
             stopGroupSync(web);
+            fs.rmSync(groupsFile(record.clone), { force: true });
             restoreE2e(record.clone);
             // releases only what this key holds: also the machine taken while the emulator was still awaited
             releaseResources(key, key);
@@ -473,6 +515,7 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 fs.writeFileSync(path.join(record.clone, E2E, '.env'), '');
             const userData = path.join(dir, `${label}-userdata`);
             if (o.target === 'desktop') patchElectronLauncher(record.clone, userData);
+            endLeftGroups(record.clone, log);
             await tenvUp({ profile: profileOf('e2e'), repo: record.clone, log });
             await takeResources({
                 machineKey: key,
@@ -480,6 +523,8 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 cdpKey: null,
                 label: `e2e ${label}`,
                 wt: record.clone,
+                // this process holds them for the whole run: if it is killed, they are free at once
+                mode: 'process',
                 log,
             });
             const env: NodeJS.ProcessEnv = {
@@ -492,6 +537,7 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
             if (o.target === 'web') {
                 const port = await pickWebPort();
                 web = await serveWeb(record.clone, port, path.join(dir, `${label}-web.log`));
+                keepGroup(record.clone, web);
                 env.BASE_URL = `http://localhost:${port}/`;
             }
             const argv = [
@@ -520,6 +566,7 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 detached: true,
                 stdio: ['ignore', fs.openSync(path.join(dir, `${label}.log`), 'w'), 'inherit'],
             });
+            keepGroup(record.clone, tests);
             const exitCode = await waitExit(tests);
             tests = null;
             const parsed = exists(report)
@@ -566,6 +613,7 @@ export const staticChecks = async (o: {
 
     return withLock(`clone-${record.name}`, { kind: 'e2e', label: 'e2e static checks' }, {}, async () => {
         try {
+            endLeftGroups(record.clone, log);
             mirrorE2e(o.from, record.clone);
             const env = nodeEnv(record.clone);
             const sh = async (name: string, argv: string[], extra: NodeJS.ProcessEnv = {}): Promise<number> => {

@@ -25,6 +25,22 @@ const lock = await import('../lock.ts');
 
 const sha = (c: string): string => c.repeat(40);
 
+describe('remove', () => {
+    test('removes a clone of either profile and refuses anything else', async () => {
+        for (const name of ['d01f5ae50196.e2e', '53ab2ccd254d.plain']) {
+            fs.mkdirSync(path.join(builds.clonesRoot(), name, 'node_modules'), { recursive: true });
+            await builds.remove(name, () => {});
+            assert.equal(fs.existsSync(path.join(builds.clonesRoot(), name)), false, name);
+        }
+        for (const name of ['d01f5ae50196.release', 'd01f5ae5019.e2e', '../d01f5ae50196.e2e', 'd01f5ae50196.e2e.x'])
+            await assert.rejects(
+                builds.remove(name, () => {}),
+                /not a clone name/,
+                name,
+            );
+    });
+});
+
 describe('bundleCommit', () => {
     const write = (name: string, text: string): string => {
         const f = path.join(dir, name);

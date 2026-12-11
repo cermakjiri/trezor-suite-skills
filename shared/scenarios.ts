@@ -145,10 +145,33 @@ const scenarioOf = (work: string, id: string): { file: ScenariosFile; scenario: 
     return { file, scenario };
 };
 
-/** One `key base → pr` per difference a confirmation found: counts, then texts. */
+/** The words two texts differ in, with up to `context` equal words around them and … where words were cut. */
+export const textDelta = (base: string, pr: string, context = 2): [string, string] => {
+    const b = base.split(' ');
+    const p = pr.split(' ');
+    let head = 0;
+    while (head < b.length && head < p.length && b[head] === p[head]) head++;
+    let tail = 0;
+    while (tail < b.length - head && tail < p.length - head && b[b.length - 1 - tail] === p[p.length - 1 - tail])
+        tail++;
+    const from = Math.max(0, head - context);
+    const cut = (words: string[]): string => {
+        const to = Math.min(words.length, words.length - tail + context);
+
+        return `${from > 0 ? '… ' : ''}${words.slice(from, to).join(' ')}${to < words.length ? ' …' : ''}`;
+    };
+
+    return [cut(b), cut(p)];
+};
+
+/** One `key base → pr` per difference a confirmation found: counts, then texts (the words that differ). */
 const diffRows = (c: Confirmation): string[] => [
     ...Object.entries(c.diff).map(([k, [b, p]]) => `${k} ${b} → ${p}`),
-    ...Object.entries(c.text ?? {}).map(([k, [b, p]]) => `text ${k} "${b}" → "${p}"`),
+    ...Object.entries(c.text ?? {}).map(([k, t]) => {
+        const [b, p] = textDelta(...t);
+
+        return `text ${k} "${b}" → "${p}"`;
+    }),
 ];
 
 export const renderScenarios = (s: ScenariosFile): string => {
@@ -598,7 +621,11 @@ export const compare = (o: { work: string; id: string; target: Target; log?: Log
     fs.writeFileSync(path.join(scenariosDir(o.work), 'scenarios.md'), renderScenarios(file));
     const rows = [
         ...Object.entries(diff).map(([k, [b, p]]) => `  ${k.padEnd(60)} ${String(b).padStart(4)} → ${p}`),
-        ...Object.entries(text).map(([k, [b, p]]) => `  text ${k}: "${b}" → "${p}"`),
+        ...Object.entries(text).map(([k, t]) => {
+            const [b, p] = textDelta(...t);
+
+            return `  text ${k}: "${b}" → "${p}"`;
+        }),
     ];
     const verdict = conf.asExpected ? 'as expected' : 'NOT AS EXPECTED';
     log(

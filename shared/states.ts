@@ -476,8 +476,14 @@ const prepareBackend = async (o: ApplyOptions, w: Work, state: SuiteState, clone
         // a mock that exited (its cap) or exits before this app's cap is replaced: the app is not up yet
         const mock = w.backend?.kind === 'mock' ? w.backend : null;
         const outlives = !!mock?.endsAt && Date.parse(mock.endsAt) > Date.now() + o.minutes * 60000;
-        if (mock && (!isAlive(mock.pid ?? 0) || !outlives)) {
-            log("the WORK's mock is gone or ends before this app would: starting a new one");
+        // another network's mock is replaced when no app of this WORK uses it
+        const otherSymbol = !!mock && mock.symbol !== state.backend.symbol && !Object.keys(w.apps).length;
+        if (mock && (!isAlive(mock.pid ?? 0) || !outlives || otherSymbol)) {
+            log(
+                otherSymbol
+                    ? `the WORK's mock serves ${String(mock.symbol)}, the state needs ${state.backend.symbol}: replacing it`
+                    : "the WORK's mock is gone or ends before this app would: starting a new one",
+            );
             stopBackend(o.work, () => {});
             w.backend = undefined;
         }
@@ -493,7 +499,7 @@ const prepareBackend = async (o: ApplyOptions, w: Work, state: SuiteState, clone
             });
         else if (w.backend.symbol !== state.backend.symbol)
             throw new PrepError(
-                `this WORK's mock serves ${String(w.backend.symbol)}, the state needs ${state.backend.symbol}: suite-env backend stop first`,
+                `this WORK's mock serves ${String(w.backend.symbol)} to its running app, the state needs ${state.backend.symbol}: quit that app first`,
                 1,
             );
     }

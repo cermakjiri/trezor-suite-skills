@@ -1,6 +1,8 @@
 // e2e-run.ts and scenarios.ts: the report summary, the launcher patch, the scenarios file and the comparison. Runs and
 // explorations are exercised for real against PR 36028's builds, not here.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +14,51 @@ process.env.PERF_AB_HOME = path.join(dir, 'home');
 
 const e2e = await import('../e2e-run.ts');
 const scenarios = await import('../scenarios.ts');
+
+describe('what a killed run left', () => {
+    test('ends the recorded groups still running from the clone, never a group of somebody else', async () => {
+        const clone = path.join(dir, 'clones', 'aaaaaaaaaaaa.e2e');
+        fs.mkdirSync(path.join(clone, '.suite-build'), { recursive: true });
+        // as a killed run leaves them: the group's leader gone, a member adopted by launchd, its command naming its dir
+        const start = async (where: string): Promise<{ group: number; pid: number }> => {
+            const sh = spawn(
+                '/bin/sh',
+                ['-c', '"$0" -e "setTimeout(() => {}, 60000)" "$1" >/dev/null 2>&1 & echo $!', process.execPath, where],
+                { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+            );
+            let out = '';
+            sh.stdout.on('data', (d: Buffer) => (out += d.toString()));
+            await once(sh, 'exit');
+
+            return { group: sh.pid ?? 0, pid: Number(out.trim()) };
+        };
+        const alive = (pid: number): boolean => {
+            try {
+                process.kill(pid, 0);
+
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        const left = await start(path.join(clone, 'node_modules', 'playwright'));
+        const foreign = await start(path.join(dir, 'elsewhere'));
+        try {
+            fs.writeFileSync(
+                path.join(clone, '.suite-build', 'e2e-groups.json'),
+                JSON.stringify([left.group, foreign.group]),
+            );
+            const lines: string[] = [];
+            e2e.endLeftGroups(clone, l => lines.push(l));
+            assert.equal(alive(left.pid), false);
+            assert.equal(alive(foreign.pid), true, 'a group not running from the clone is left alone');
+            assert.equal(lines.length, 1);
+            assert.equal(fs.existsSync(path.join(clone, '.suite-build', 'e2e-groups.json')), false);
+        } finally {
+            for (const x of [left, foreign]) if (alive(x.pid)) process.kill(x.pid, 'SIGKILL');
+        }
+    });
+});
 
 describe('the Playwright report', () => {
     const result = (status: string, extra: object = {}) => ({ status, errors: [], steps: [], ...extra });
@@ -234,6 +281,17 @@ describe('scenarios', () => {
             ),
             ['suite/e2e/tests/staking/eth/unstake.test.ts', 'suite/e2e/tests/wallet/send-doge.test.ts'],
         );
+    });
+    test('shows only the words two texts differ in, with a little context', () => {
+        assert.deepEqual(
+            scenarios.textDelta(
+                'Account type Learn more Default (BIP44, P2PKH, Base58) Derivation path m/44',
+                'Account type Learn more Default (BIP44, Hex) Derivation path m/44',
+            ),
+            ['… Default (BIP44, P2PKH, Base58) Derivation path …', '… Default (BIP44, Hex) Derivation path …'],
+        );
+        assert.deepEqual(scenarios.textDelta('a b', 'a b c'), ['a b', 'a b c']);
+        assert.deepEqual(scenarios.textDelta('x', 'y'), ['x', 'y']);
     });
     test('compares the watched texts, one never read on a side included', () => {
         const summary = (text: Record<string, string>) => ({

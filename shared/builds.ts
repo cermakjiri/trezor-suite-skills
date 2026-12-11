@@ -476,6 +476,21 @@ export interface BuildOptions {
 
 const minutes = (ms: number): string => `${(ms / 60000).toFixed(1)} min`;
 
+/** A clone with its install and both builds takes about 7 GB; a build that runs out of disk halfway leaves a broken one. */
+const MIN_FREE_BYTES = 10 * 2 ** 30;
+const checkFreeSpace = (log: Log): void => {
+    fs.mkdirSync(clonesRoot(), { recursive: true });
+    const { bavail, bsize } = fs.statfsSync(clonesRoot());
+    const free = bavail * bsize;
+    if (free >= MIN_FREE_BYTES) return;
+    const clones = fs.readdirSync(clonesRoot()).filter(n => exists(recordFile(path.join(clonesRoot(), n))));
+    log(`clones: ${clones.join(', ') || 'none'}`);
+    throw new PrepError(
+        `${(free / 2 ** 30).toFixed(1)} GB free, a build needs ${MIN_FREE_BYTES / 2 ** 30}: free space first (builds rm <clone> for one no longer needed)`,
+        1,
+    );
+};
+
 /**
  * Builds the targets of one commit into its clone, unless they are cached. One build per clone at a time
  * (queue `clone-<name>`); the install and every yarn step hold the machine. No targets: the clone, checked out and
@@ -517,6 +532,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 `${name} is serving an app (pid ${users.map(u => u.pid).join(', ')}): quit it before building there`,
                 1,
             );
+        checkFreeSpace(log);
         if (!exists(clone)) {
             log(`${name}: cloning ${repo}`);
             fs.mkdirSync(clonesRoot(), { recursive: true });
@@ -668,7 +684,9 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
 /** Removes a clone; refuses while an app serves it or another build holds it. */
 export const remove = async (name: string, log: Log = say): Promise<void> => {
-    if (!/^[0-9a-f]{12}\.[a-z]+$/.test(name)) throw new PrepError(`not a clone name: ${name}`, 2);
+    const [sha, profile] = name.split('.');
+    if (!/^[0-9a-f]{12}$/.test(sha ?? '') || !isProfile(profile ?? '') || name.split('.').length !== 2)
+        throw new PrepError(`not a clone name: ${name}`, 2);
     const clone = path.join(clonesRoot(), name);
     if (!exists(clone)) throw new PrepError(`no clone ${name}`, 1);
     await withLock(`clone-${name}`, { kind: 'rm', label: `rm ${name}` }, {}, async () => {

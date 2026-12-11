@@ -54,11 +54,15 @@ const textOf = (v: unknown): string => {
 };
 
 /** Long letter-and-digit runs (addresses, xpubs, txids, device ids) out of a text; the words stay. */
-export const redact = (text: string): string => text.replace(/(0x)?[A-Za-z0-9]{25,}/g, '<redacted>').slice(0, 300);
+export const redact = (text: string, max = 300): string =>
+    text.replace(/(0x)?[A-Za-z0-9]{25,}/g, '<redacted>').slice(0, max);
 
-/** Visible text for an observation: redacted, and decimal numbers (amounts, balances) out too. */
+/**
+ * Visible text for an observation: redacted, and decimal numbers (amounts, balances) out too. Longer than a console
+ * line, so both sides' texts are whole and compare word by word.
+ */
 export const redactText = (text: string): string =>
-    redact(text.replace(/\s+/g, ' ').trim()).replace(/\d+[.,]\d+/g, '<n>');
+    redact(text.replace(/\s+/g, ' ').trim(), 2000).replace(/\d+[.,]\d+/g, '<n>');
 
 /** A Suite test id (they start with `@`) is the element with that data-testid; anything else is a CSS selector. */
 export const selectorOf = (sel: string): string => (sel.startsWith('@') ? `[data-testid=${JSON.stringify(sel)}]` : sel);

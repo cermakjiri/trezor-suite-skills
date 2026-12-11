@@ -124,6 +124,10 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
     })()`;
     const READY =
         'window.__bootAB ? (window.__bootAB.content !== null && window.__bootAB.contentFrame !== null) : null';
+    const TRANSPORT_TYPES = `(() => {
+      const s = window.store && window.store.getState();
+      return ((s && s.suite && s.suite.transport && s.suite.transport.transports) || []).map(t => t.type || t.name || null);
+    })()`;
 
     const metrics = () =>
         app.getAppMetrics().map(m => ({
@@ -186,7 +190,19 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
                     R.events.contentSeen = epoch();
                     R.processes = metrics();
                     R.mainCpuMs = (process.cpuUsage().user + process.cpuUsage().system) / 1000;
-                    await sleep(cfg.settleMs);
+                    /** During the settle only, outside the timed window: when each transport first shows in the store (one there at the page reads as the page's time). */
+                    R.transportsSeen = {};
+                    const settleEnd = Date.now() + cfg.settleMs;
+                    while (Date.now() < settleEnd) {
+                        try {
+                            const types = await wc.executeJavaScript(TRANSPORT_TYPES);
+                            const at = epoch();
+                            for (const t of types || []) if (!(t in R.transportsSeen)) R.transportsSeen[t] = at;
+                        } catch {
+                            // the page is busy or navigating; try again
+                        }
+                        await sleep(50);
+                    }
                     return finish(wc, 'content');
                 }
                 await sleep(250);

@@ -137,6 +137,8 @@ const derive = (b, injected) => {
         utilityCpuMs: r.processes ? cpuOf('Utility') : null,
         processes: (r.processes || []).map(p => `${p.type}${p.service ? `:${p.service}` : ''}`),
         store: c.store || null,
+        // first seen in the store during the settle, ms since the spawn; at the page's time when already there
+        transportSeenMs: Object.fromEntries(Object.entries(r.transportsSeen || {}).map(([t, e]) => [t, e - spawn])),
         // Suite's lifecycle marks and, from PR 35672 on, their measures, ms since the spawn like the rest;
         // the first entry of a name, as the app's own reader takes it
         marks: Object.fromEntries(
