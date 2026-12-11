@@ -1,0 +1,20 @@
+[
+  {
+    "query": "let's test PR 36028 end to end: scenarios, Playwright tests, and verify against the target branch",
+    "should_trigger": true
+  },
+  { "query": "define scenarios for this PR's flows and turn them into non-flaky e2e tests", "should_trigger": true },
+  { "query": "the session died halfway through the PR e2e work, pick it up where it stopped", "should_trigger": true },
+  {
+    "query": "do the whole e2e workflow on PR 36312, web and desktop, and push when it is done",
+    "should_trigger": true
+  },
+  { "query": "where are we with the e2e workflow for this PR?", "should_trigger": true },
+  { "query": "cover this PR with e2e tests that fail without it and pass with it", "should_trigger": true },
+  { "query": "just run the new tests on base and on the PR", "should_trigger": false },
+  { "query": "record before/after clips of the PR", "should_trigger": false },
+  { "query": "profile the PR's render times against develop", "should_trigger": false },
+  { "query": "review PR 36028 against its issue", "should_trigger": false },
+  { "query": "launch the PR build on desktop with a T3W1", "should_trigger": false },
+  { "query": "push my branch and watch CI", "should_trigger": false }
+]

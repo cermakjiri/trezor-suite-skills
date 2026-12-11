@@ -19,6 +19,8 @@ skills/
   pr-scenarios/          a PR's user scenarios from its diff, each confirmed on base and PR builds by counts
   suite-e2e-author/      Playwright e2e tests from scenarios, and the gate (lint, type-check, repeats on both targets)
   suite-ab-verify/       a PR's e2e tests on base and PR builds, every outcome sorted (the change, the PR's, flakes)
+  pr-deliver/            check against the base's tip (type-check, related unit tests, lint), push, comment, watch CI
+  pr-e2e-workflow/       a PR from its diff to delivered e2e tests: the steps above chained, resumable after a kill
 shared/
   lib.sh                 sourced by every bash script: finds shared/ by its real path, Node preflight, shared_node
   node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
@@ -36,6 +38,8 @@ shared/
   scenarios.ts           pr-scenarios' CLI: context from the diff, scenarios.json checks, explore/record/compare
   e2e-run.ts             suite/e2e Playwright runs against a cached build, under the locks; the e2e gate
   abverify.ts            suite-ab-verify's CLI: base and PR runs, the sorting, results.md for a PR comment
+  deliver.ts             pr-deliver's CLI: check in a clone of HEAD on the base's tip, push, comment, CI
+  workflow.ts            pr-e2e-workflow's CLI: the steps, their checkpoints in work.json, start/next/run
   flakes.json            known e2e setup flakes by signature (described in docs/flakes.md)
   playwright-steps-reporter.mjs  the step each failed e2e run stopped in, inside hooks too (the JSON report drops them)
   guards.ts              the checks readers of outside data build their guards from
@@ -108,7 +112,7 @@ The agents load the skills from this checkout (not from a separate install), so 
 ```bash
 repo=/Users/jiri.cermak/dev/satoshilabs/trezor/suite-skills
 for root in ~/.claude/skills ~/.copilot/skills; do
-  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env suite-states suite-drive pr-scenarios suite-e2e-author suite-ab-verify; do
+  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env suite-states suite-drive pr-scenarios suite-e2e-author suite-ab-verify pr-deliver pr-e2e-workflow; do
     ln -sfn "$repo/skills/$name" "$root/.$name.tmp" && mv -fh "$root/.$name.tmp" "$root/$name"
   done
 done

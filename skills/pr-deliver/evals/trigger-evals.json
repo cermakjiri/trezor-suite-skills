@@ -1,0 +1,17 @@
+[
+  { "query": "push my e2e tests to the PR branch and post the results as a comment", "should_trigger": true },
+  {
+    "query": "before I push, check the branch against current develop and run the affected type-checks",
+    "should_trigger": true
+  },
+  { "query": "CI failed on my PR, watch it and fix whatever my change broke", "should_trigger": true },
+  { "query": "is my branch still fine on top of the latest develop? lint and unit tests too", "should_trigger": true },
+  { "query": "push the fix to PR 36028 and wait until CI is green", "should_trigger": true },
+  { "query": "update the results comment on the PR with the new table", "should_trigger": true },
+  { "query": "review PR 36028", "should_trigger": false },
+  { "query": "merge the PR once CI passes", "should_trigger": false },
+  { "query": "write e2e tests for the new sync behaviour", "should_trigger": false },
+  { "query": "is the PR faster than develop?", "should_trigger": false },
+  { "query": "run the PR's e2e tests on base and on the PR", "should_trigger": false },
+  { "query": "file an issue about the flaky autoconnect test", "should_trigger": false }
+]

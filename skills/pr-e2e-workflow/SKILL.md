@@ -1,0 +1,53 @@
+---
+name: pr-e2e-workflow
+description: >
+  Take a Trezor Suite pull request from its diff to Playwright e2e tests that show its effect, verified against its
+  base on web and desktop and delivered: builds (suite-env), scenarios confirmed on both builds (pr-scenarios), tests
+  (suite-e2e-author) and their gate, base-vs-PR verification (suite-ab-verify), then check, push, comment and CI
+  (pr-deliver), with a checkpoint after each step so a killed session resumes where it stopped. Use it when asked to
+  test a PR end to end, to define scenarios and turn them into e2e tests for a PR, to "do the whole e2e workflow" on a
+  PR, or to resume such work. Not for one step alone (use that step's skill), timing (suite-perf-ab), before/after clips
+  (record-changes), or reviewing a PR (extended-code-review).
+---
+
+# pr-e2e-workflow
+
+One WORK dir per PR holds everything; `work.json` keeps the options and a checkpoint per step.
+
+```bash
+F=~/.claude/skills/pr-e2e-workflow/scripts/pr-e2e-workflow.sh
+bash $F start <pr> --work $W --from <checkout of the PR's branch> [--target web,desktop] [--model T3W1,T3T1] \
+    [--repeat 3] [--suite <checkout with suite/e2e/support/states>]
+bash $F next --work $W     # where it stands and what comes next
+bash $F run  --work $W     # runs the steps it can, until one needs you
+```
+
+Run each as one plain command with the sandbox off. After a session was killed, `next` (or `run`) says which step it
+was in, and `run` repeats that step: each one is safe to repeat.
+
+## The loop
+
+1. `run`. It does what needs no judgment (builds, the PR's context, the gate, the base-vs-PR run, the checks) and stops
+   at the first step that needs you, printing the task.
+2. Do the task with its skill, then `run` again:
+   - **scenarios:** write `$W/scenarios/scenarios.json` from `context.md` (pr-scenarios);
+   - **confirm:** confirm each scenario on base and PR (pr-scenarios `explore`, drive it with suite-drive, `record`,
+     `compare`); one that is not as expected is fixed or reported to the user;
+   - **tests:** write the tests in the checkout (suite-e2e-author), then
+     `bash $F tests --work $W -- tests/<area>/<file>.test.ts`;
+   - **check:** commit the tests (the repo's commit rules);
+   - **push:** ask the user whether to push and comment. With a yes:
+     `bash $F start <pr> --work $W --from <checkout> --push [--comment --agent "<Model> <Version>"]`, then `run`.
+3. A step that fails stops the run with its log: fix the cause (a failing test, a lint error, a check) and `run` again.
+   Steps after a changed input run again by themselves: an edited test reruns the gate and the verification, new
+   commits on the PR rebuild and recheck.
+
+Nothing is pushed or commented unless `start` was given `--push` / `--comment`, which says the user asked. Follow the
+repo's GitHub write rules; never approve or merge.
+
+## Results
+
+- `$W/scenarios/scenarios.md`: the scenarios and what base and PR did in each;
+- `$W/e2e/gate-<target>.json`: the gate;
+- `$W/abverify/results.md`: the base-vs-PR table (the comment's body);
+- `$W/deliver/state.json` (`pr-deliver status`): the check, the push, the comment and CI.

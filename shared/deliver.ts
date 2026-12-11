@@ -1,0 +1,717 @@
+/**
+ * pr-deliver: a PR's branch pushed and reported on, safely. GitHub writes (push, comment) happen only when the user
+ * asked for them; the commands refuse what would lose work or push unchecked code.
+ *
+ *   pr-deliver check   --work W [--from <checkout>] (--pr N | --branch NAME [--base develop])
+ *   pr-deliver push    --work W [--from …] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
+ *   pr-deliver comment --work W --pr N --agent "<Model> <Version>" [--body-file F] [--dry-run]
+ *   pr-deliver ci      --work W --pr N [--wait] [--minutes N]
+ *   pr-deliver status  --work W
+ *
+ * check    The checkout's HEAD, committed (a tree with changes is refused: they would not be pushed), against the
+ *          base branch's tip now. When the base moved on, HEAD is replayed onto its tip (a conflict stops here) and
+ *          the checks run on that commit, which is what CI merges. In a clone of it (shared/builds.ts: installed, no
+ *          app build): message-system, app-assets and transport-bridge build:lib (what type-checks and tests read),
+ *          then per changed package its type-check and the unit tests related to its changed files, then ESLint with
+ *          ESLINT_RULE_SET=all on the changed files.
+ * push     HEAD to the branch, after a passing check of this HEAD and while the branch is where the check saw it:
+ *          fast-forward only. --force-with-lease (only when the user asked) for a branch HEAD does not contain,
+ *          leased on the commit the check saw. --rebase first rebases HEAD onto the tip the check ran against and
+ *          pushes only when the result is the tree the check passed.
+ * comment  The PR comment, starting with the agent's prefix (`🤖 Agent <Model> <Version>:`), from --body-file or by
+ *          default from WORK/abverify/results.md. A marker in it lets a later run edit that comment instead of adding
+ *          another.
+ * ci       The PR's checks for its current head; --wait polls until none is pending.
+ *
+ * State: WORK/deliver/state.json; logs: WORK/deliver/*.log. Exit codes: 0 ok, 1 failed (a check, the push, a CI job),
+ * 2 usage or a refusal, 3 CI still pending when --wait ran out.
+ */
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+
+import { isObj, isStr } from './guards.ts';
+import { type BuildRecord, build, buildEnv, find, replayOnto, runLogged } from './builds.ts';
+import { checkoutHere } from './e2e-run.ts';
+import { withLock } from './lock.ts';
+import { checkWork } from './suite-env.ts';
+import {
+    PrepError,
+    git,
+    gitFetch,
+    hasScript,
+    mainCheckout,
+    nvmrcNode,
+    resolveAppArgv,
+    resolveAppDir,
+    yarnPathOf,
+} from './worktree.ts';
+
+type Log = (line: string) => void;
+const say: Log = line => console.log(line);
+const short = (sha: string | null): string => (sha ? sha.slice(0, 10) : 'none');
+
+// ------------------------------------------------------------------ state
+export interface StepResult {
+    label: string;
+    code: number;
+    log: string;
+    seconds: number;
+}
+export interface CheckState {
+    at: string;
+    from: string;
+    branch: string;
+    baseRef: string;
+    head: string;
+    /** the branch on origin when the check ran, or null for a new branch */
+    remote: string | null;
+    tip: string;
+    behind: number;
+    /** HEAD replayed onto the tip, when it was behind */
+    replayed: string | null;
+    /** the commit the checks ran on, and its tree */
+    checked: string;
+    checkedTree: string;
+    clone: string | null;
+    packages: string[];
+    steps: StepResult[];
+    ok: boolean;
+    problem?: string;
+}
+export interface DeliverState {
+    v: 1;
+    check?: CheckState;
+    push?: { at: string; branch: string; sha: string; before: string | null; forced: boolean; rebased: boolean };
+    comment?: { at: string; id: number; url: string; action: 'created' | 'updated' };
+    ci?: { at: string; head: string; state: CiState; failed: string[] };
+}
+
+const deliverDir = (work: string): string => path.join(work, 'deliver');
+const stateFile = (work: string): string => path.join(deliverDir(work), 'state.json');
+export const readState = (work: string): DeliverState => {
+    if (!fs.existsSync(stateFile(work))) return { v: 1 };
+    const v: unknown = JSON.parse(fs.readFileSync(stateFile(work), 'utf8'));
+    if (!isObj(v) || v.v !== 1) throw new PrepError(`${stateFile(work)} is not pr-deliver's: move it away`, 1);
+
+    return v as unknown as DeliverState;
+};
+const writeState = (work: string, fn: (s: DeliverState) => void): DeliverState => {
+    const s = readState(work);
+    fn(s);
+    fs.mkdirSync(deliverDir(work), { recursive: true });
+    const tmp = `${stateFile(work)}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(s, null, 2)}\n`);
+    fs.renameSync(tmp, stateFile(work));
+
+    return s;
+};
+
+// ------------------------------------------------------------------ the branch
+const gh = (cwd: string, args: string[]): string => {
+    const r = spawnSync('gh', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 26 });
+    if (r.status !== 0) throw new PrepError(`gh ${args.slice(0, 2).join(' ')} failed: ${r.stderr.trim()}`, 1);
+
+    return r.stdout;
+};
+export interface Destination {
+    branch: string;
+    baseRef: string;
+    pr: number | null;
+}
+/** Branches a push never goes to, whatever the PR says. */
+const PROTECTED = /^(develop|main|master|release\/.*)$/;
+export const destinationOf = (from: string, o: { pr?: number; branch?: string; base?: string }): Destination => {
+    let d: Destination;
+    if (o.pr !== undefined) {
+        const v: unknown = JSON.parse(
+            gh(from, ['pr', 'view', String(o.pr), '--json', 'headRefName,baseRefName,isCrossRepository,state']),
+        );
+        if (!isObj(v) || !isStr(v.headRefName) || !isStr(v.baseRefName))
+            throw new PrepError(`gh pr view ${o.pr} answered without its branches`, 1);
+        if (v.isCrossRepository !== false) throw new PrepError(`PR ${o.pr} comes from a fork: not pushed from here`, 2);
+        if (v.state !== 'OPEN') throw new PrepError(`PR ${o.pr} is ${String(v.state).toLowerCase()}`, 2);
+        d = { branch: v.headRefName, baseRef: v.baseRefName, pr: o.pr };
+    } else if (o.branch) d = { branch: o.branch, baseRef: o.base ?? 'develop', pr: null };
+    else throw new PrepError('--pr N or --branch NAME', 2);
+    if (spawnSync('git', ['check-ref-format', '--branch', d.branch], { cwd: from }).status !== 0)
+        throw new PrepError(`${d.branch}: not a branch name`, 2);
+    if (PROTECTED.test(d.branch) || d.branch === d.baseRef)
+        throw new PrepError(`${d.branch} is a base branch: pr-deliver pushes only a PR's own branch`, 2);
+
+    return d;
+};
+const remoteSha = (from: string, branch: string): string | null =>
+    git(['ls-remote', 'origin', `refs/heads/${branch}`], from).split(/\s/)[0] || null;
+const hasCommit = (from: string, sha: string): boolean =>
+    spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: from }).status === 0;
+const isAncestor = (from: string, a: string, b: string): boolean =>
+    spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: from }).status === 0;
+/** Changes a push would leave behind: modified, staged or untracked files. */
+const refuseDirty = (from: string): void => {
+    const dirt = git(['status', '--porcelain', '--untracked-files=all'], from);
+    if (dirt)
+        throw new PrepError(`${from} has changes that are not committed, which a push leaves behind:\n${dirt}`, 2);
+};
+
+// ------------------------------------------------------------------ check
+/** Each changed file under the package whose dir is the longest prefix of its path; files of the root package none. */
+export const groupByPackage = (files: string[], packageDirs: string[]): Map<string, string[]> => {
+    const dirs = [...packageDirs].filter(Boolean).sort((a, b) => b.length - a.length);
+    const groups = new Map<string, string[]>();
+    for (const f of files) {
+        const dir = dirs.find(d => f.startsWith(`${d}/`));
+        if (dir) groups.set(dir, [...(groups.get(dir) ?? []), f]);
+    }
+
+    return groups;
+};
+const CODE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+const slug = (s: string): string => s.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|-+$/g, '');
+const readyClone = (r: BuildRecord | null): BuildRecord | null =>
+    r && (r.installedAt || Object.keys(r.targets).length) ? r : null;
+// what type-checks and unit tests read that a fresh install lacks (yarn build:essential, and message-system's types)
+const PREREQS: [string, string, string][] = [
+    ['message-system build:lib', '@suite-common/message-system', 'suite-common/message-system'],
+    ['app-assets build:lib', '@app/app-assets', '@app/app-assets'],
+    ['transport-bridge build:lib', '@trezor/transport-bridge', 'packages/transport-bridge'],
+];
+
+export const check = async (o: { work: string; from: string; dest: Destination; log?: Log }): Promise<CheckState> => {
+    const log = o.log ?? say;
+    const { from, dest } = o;
+    refuseDirty(from);
+    await gitFetch(from, ['--quiet', 'origin', `+refs/heads/${dest.baseRef}:refs/remotes/origin/${dest.baseRef}`], {
+        log,
+    });
+    const remote = remoteSha(from, dest.branch);
+    if (remote && !hasCommit(from, remote))
+        await gitFetch(from, ['--quiet', 'origin', `+refs/heads/${dest.branch}:refs/remotes/origin/${dest.branch}`], {
+            log,
+        });
+    const head = git(['rev-parse', 'HEAD'], from);
+    const tip = git(['rev-parse', `origin/${dest.baseRef}`], from);
+    const behind = Number(git(['rev-list', '--count', `${head}..${tip}`], from));
+    const state: CheckState = {
+        at: new Date().toISOString(),
+        from,
+        branch: dest.branch,
+        baseRef: dest.baseRef,
+        head,
+        remote,
+        tip,
+        behind,
+        replayed: null,
+        checked: head,
+        checkedTree: git(['rev-parse', `${head}^{tree}`], from),
+        clone: null,
+        packages: [],
+        steps: [],
+        ok: false,
+    };
+    const save = (): CheckState => {
+        state.at = new Date().toISOString();
+        writeState(o.work, s => {
+            s.check = state;
+        });
+
+        return state;
+    };
+    log(
+        `HEAD ${short(head)}, origin/${dest.branch} ${short(remote)}, ${dest.baseRef} ${short(tip)} (${behind} behind)`,
+    );
+    if (behind > 0) {
+        try {
+            state.replayed = replayOnto(from, git(['merge-base', head, tip], from), head, tip);
+        } catch (e) {
+            state.problem = `HEAD does not rebase onto ${dest.baseRef} without conflicts: ${(e as Error).message}`;
+            log(state.problem);
+
+            return save();
+        }
+        state.checked = state.replayed;
+        state.checkedTree = git(['rev-parse', `${state.replayed}^{tree}`], from);
+        log(`checking HEAD replayed onto ${dest.baseRef}: ${short(state.replayed)}`);
+    }
+    const changed = git(['diff', '--name-only', tip, state.checked], from).split('\n').filter(Boolean);
+    const present = new Set(
+        git(['diff', '--name-only', '--diff-filter=ACMR', tip, state.checked], from).split('\n').filter(Boolean),
+    );
+    const repo = mainCheckout(from) ?? from;
+    const record =
+        readyClone(find(state.checked, 'e2e', [])) ??
+        readyClone(find(state.checked, 'plain', [])) ??
+        (await build({
+            repo,
+            sha: state.checked,
+            targets: [],
+            profile: 'plain',
+            ...(state.replayed ? { rebased: { head, onto: tip } } : {}),
+            log,
+        }));
+    const clone = record.clone;
+    state.clone = clone;
+    const dir = deliverDir(o.work);
+    fs.mkdirSync(dir, { recursive: true });
+
+    return withLock(
+        `clone-${record.name}`,
+        { kind: 'deliver', label: `pr-deliver check ${record.name}` },
+        {},
+        async () => {
+            if (git(['rev-parse', 'HEAD'], clone) !== state.checked)
+                throw new PrepError(`${clone} is not at ${short(state.checked)}: pr-deliver check again`, 1);
+            const node = nvmrcNode(clone, { sameMajor: true }).bin;
+            const yarn = yarnPathOf(clone);
+            const step = (label: string, argv: string[], extra: Record<string, string> = {}): Promise<StepResult> =>
+                withLock('machine', { kind: 'deliver', label: `pr-deliver ${label}` }, {}, async () => {
+                    const t0 = Date.now();
+                    const logFile = path.join(dir, `${slug(label)}.log`);
+                    log(`${label} …`);
+                    const r = await runLogged(node, argv, { cwd: clone, env: buildEnv(extra), logFile });
+                    const s = { label, code: r.code, log: logFile, seconds: Math.round((Date.now() - t0) / 1000) };
+                    log(
+                        `${label}: ${r.code === 0 ? `ok (${s.seconds} s)` : `FAILED (exit ${r.code}), see ${logFile}`}`,
+                    );
+                    state.steps.push(s);
+                    save();
+
+                    return s;
+                });
+            for (const [label, pkg, wsDir] of PREREQS) {
+                if (!hasScript(clone, resolveAppDir(clone, wsDir), 'build:lib')) continue;
+                const s = await step(label, [yarn, ...resolveAppArgv(clone, ['workspace', pkg, 'build:lib'])]);
+                if (s.code !== 0) {
+                    state.problem = `${label} failed: the checks need it`;
+
+                    return save();
+                }
+            }
+            const packageDirs = git(['ls-files', '--', 'package.json', '*/package.json'], clone)
+                .split('\n')
+                .filter(f => f && !f.includes('node_modules/'))
+                .map(f => path.dirname(f))
+                .filter(d => d !== '.');
+            const groups = groupByPackage(changed, packageDirs);
+            for (const [pkgDir, files] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+                if (!fs.existsSync(path.join(clone, pkgDir, 'package.json'))) continue;
+                const pkg = JSON.parse(fs.readFileSync(path.join(clone, pkgDir, 'package.json'), 'utf8')) as {
+                    name?: unknown;
+                    scripts?: Record<string, unknown>;
+                };
+                if (!isStr(pkg.name)) continue;
+                state.packages.push(pkg.name);
+                if (hasScript(clone, pkgDir, 'type-check'))
+                    await step(`${pkg.name} type-check`, [yarn, 'workspace', pkg.name, 'type-check'], {
+                        NODE_OPTIONS: '--max-old-space-size=6144',
+                    });
+                const code = files.filter(f => present.has(f) && CODE.test(f));
+                const testScript = pkg.scripts?.['test:unit'];
+                if (!code.length || !isStr(testScript)) continue;
+                // only the tests that import what changed; a partial run must not trip the package's coverage thresholds
+                const related = /\bjest\b/.test(testScript)
+                    ? [
+                          '--findRelatedTests',
+                          ...code.map(f => path.join(clone, f)),
+                          '--passWithNoTests',
+                          '--coverageThreshold={}',
+                      ]
+                    : [];
+                await step(`${pkg.name} test:unit`, [yarn, 'workspace', pkg.name, 'test:unit', ...related]);
+            }
+            const lintable = changed.filter(f => present.has(f) && CODE.test(f));
+            const eslint = path.join(clone, 'packages', 'eslint', 'bin', 'eslint.mjs');
+            if (lintable.length && fs.existsSync(eslint))
+                await step('eslint (ESLINT_RULE_SET=all)', [eslint, ...lintable], { ESLINT_RULE_SET: 'all' });
+            state.ok = state.steps.every(s => s.code === 0);
+            log(state.ok ? 'CHECK PASSED' : 'CHECK FAILED');
+
+            return save();
+        },
+    );
+};
+
+// ------------------------------------------------------------------ push
+export type PushPlan = 'nothing' | 'fast-forward' | 'force' | 'refuse';
+/** How HEAD goes to a branch: nothing when it is there, fast-forward when it contains the branch, else only forced. */
+export const pushPlan = (o: { remote: string | null; head: string; contains: boolean; force: boolean }): PushPlan => {
+    if (o.remote === o.head) return 'nothing';
+    if (o.remote === null || o.contains) return 'fast-forward';
+
+    return o.force ? 'force' : 'refuse';
+};
+
+export const push = async (o: {
+    work: string;
+    from: string;
+    dest: Destination;
+    rebase: boolean;
+    force: boolean;
+    dryRun: boolean;
+    log?: Log;
+}): Promise<number> => {
+    const log = o.log ?? say;
+    const { from, dest } = o;
+    const c = readState(o.work).check;
+    if (!c?.ok) throw new PrepError(`no passing check in ${o.work}: pr-deliver check first`, 2);
+    if (c.branch !== dest.branch) throw new PrepError(`the check was for ${c.branch}, not ${dest.branch}`, 2);
+    refuseDirty(from);
+    let head = git(['rev-parse', 'HEAD'], from);
+    if (head !== c.head)
+        throw new PrepError(`HEAD is ${short(head)}, the check ran for ${short(c.head)}: check again`, 2);
+    const remote = remoteSha(from, dest.branch);
+    if (remote !== c.remote)
+        throw new PrepError(`origin/${dest.branch} moved since the check (${short(c.remote)} → ${short(remote)})`, 2);
+    let rebased = false;
+    if (o.rebase && c.replayed) {
+        if (o.dryRun) log(`would rebase HEAD onto ${c.baseRef} ${short(c.tip)}`);
+        else {
+            const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'rebase', '--quiet', c.tip], {
+                cwd: from,
+                encoding: 'utf8',
+            });
+            if (r.status !== 0) {
+                spawnSync('git', ['rebase', '--abort'], { cwd: from });
+                throw new PrepError(`the rebase onto ${short(c.tip)} stopped, and was undone: ${r.stderr.trim()}`, 1);
+            }
+            if (git(['rev-parse', 'HEAD^{tree}'], from) !== c.checkedTree) {
+                // the tree was clean before the rebase: back to the commit the check ran for loses nothing
+                git(['reset', '--quiet', '--hard', c.head], from);
+                throw new PrepError('the rebase gave another tree than the check passed; HEAD is back where it was', 1);
+            }
+            head = git(['rev-parse', 'HEAD'], from);
+            rebased = true;
+            log(`rebased onto ${c.baseRef}: HEAD ${short(head)}`);
+        }
+    }
+    if (o.dryRun && o.rebase && c.replayed) {
+        // the rebased commit does not exist yet: say what the push would be
+        const would = pushPlan({ remote, head: c.replayed, contains: remote === null, force: o.force });
+        log(
+            would === 'refuse'
+                ? `the rebased HEAD would replace origin/${dest.branch}: that push needs --force-with-lease, only when the user asked`
+                : `would push the rebased HEAD to ${dest.branch} (${would})`,
+        );
+
+        return would === 'refuse' ? 2 : 0;
+    }
+    const plan = pushPlan({
+        remote,
+        head,
+        contains: remote === null || isAncestor(from, remote, head),
+        force: o.force,
+    });
+    if (plan === 'nothing') {
+        log(`origin/${dest.branch} is at HEAD ${short(head)} already: nothing to push`);
+        if (!o.dryRun)
+            writeState(o.work, s => {
+                s.push = {
+                    at: new Date().toISOString(),
+                    branch: dest.branch,
+                    sha: head,
+                    before: remote,
+                    forced: false,
+                    rebased,
+                };
+            });
+
+        return 0;
+    }
+    if (plan === 'refuse')
+        throw new PrepError(
+            `HEAD ${short(head)} does not contain origin/${dest.branch} ${short(remote)}: that push replaces commits and needs --force-with-lease, only when the user asked for it`,
+            2,
+        );
+    const argv = [
+        'push',
+        '--porcelain',
+        ...(o.dryRun ? ['--dry-run'] : []),
+        ...(plan === 'force' ? [`--force-with-lease=refs/heads/${dest.branch}:${remote}`] : []),
+        'origin',
+        `HEAD:refs/heads/${dest.branch}`,
+    ];
+    log(`git ${argv.join(' ')}`);
+    const r = spawnSync('git', argv, { cwd: from, encoding: 'utf8' });
+    log(`${r.stdout}${r.stderr}`.trim());
+    if (r.status !== 0) throw new PrepError(`the push failed (exit ${r.status})`, 1);
+    if (!o.dryRun)
+        writeState(o.work, s => {
+            s.push = {
+                at: new Date().toISOString(),
+                branch: dest.branch,
+                sha: head,
+                before: remote,
+                forced: plan === 'force',
+                rebased,
+            };
+        });
+
+    return 0;
+};
+
+// ------------------------------------------------------------------ comment
+export const MARKER = '<!-- suite-skills:pr-deliver -->';
+/** A model name and version as people write it ("Claude Opus 5.5"), not a model id ("claude-opus-5.5"). */
+export const isAgentName = (s: string): boolean => /^[A-Z][\w.-]*( [\w.-]+)* \d[\w.]*$/.test(s);
+/** The comment: the agent's prefix on its first line (unless the text has one), and the marker at the end. */
+export const commentBody = (agent: string, text: string): string => {
+    const body = text.trim().replace(MARKER, '').trim();
+
+    return `${body.startsWith('🤖 Agent ') ? body : `🤖 Agent ${agent}: ${body}`}\n\n${MARKER}\n`;
+};
+const resultsText = (work: string): string => {
+    const f = path.join(work, 'abverify', 'results.md');
+    if (!fs.existsSync(f)) throw new PrepError(`no ${f}: suite-ab-verify run first, or --body-file`, 2);
+
+    return `e2e results: the PR's e2e tests on builds of its base and its head (suite-ab-verify).\n\n${fs.readFileSync(f, 'utf8')}`;
+};
+
+export const comment = (o: {
+    work: string;
+    from: string;
+    pr: number;
+    agent: string;
+    bodyFile?: string;
+    dryRun: boolean;
+    log?: Log;
+}): number => {
+    const log = o.log ?? say;
+    if (!isAgentName(o.agent))
+        throw new PrepError(`--agent is the model's name and version ("Claude Opus 5.5"), not ${o.agent}`, 2);
+    const body = commentBody(o.agent, o.bodyFile ? fs.readFileSync(o.bodyFile, 'utf8') : resultsText(o.work));
+    const me = gh(o.from, ['api', 'user', '--jq', '.login']).trim();
+    const mine = gh(o.from, [
+        'api',
+        '--paginate',
+        `repos/{owner}/{repo}/issues/${o.pr}/comments`,
+        '--jq',
+        `.[] | select(.user.login == "${me}") | select(.body | contains("${MARKER}")) | {id, url: .html_url}`,
+    ])
+        .split('\n')
+        .filter(Boolean)
+        .map(l => JSON.parse(l) as { id: number; url: string });
+    const existing = mine.at(-1);
+    if (o.dryRun) {
+        log(`${existing ? `would update ${existing.url}` : `would comment on PR ${o.pr}`}:\n\n${body}`);
+
+        return 0;
+    }
+    const input = path.join(deliverDir(o.work), 'comment.json');
+    fs.mkdirSync(deliverDir(o.work), { recursive: true });
+    fs.writeFileSync(input, JSON.stringify({ body }));
+    const answer: unknown = JSON.parse(
+        existing
+            ? gh(o.from, [
+                  'api',
+                  '-X',
+                  'PATCH',
+                  `repos/{owner}/{repo}/issues/comments/${existing.id}`,
+                  '--input',
+                  input,
+              ])
+            : gh(o.from, ['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${o.pr}/comments`, '--input', input]),
+    );
+    if (!isObj(answer) || typeof answer.id !== 'number' || !isStr(answer.html_url))
+        throw new PrepError('GitHub answered the comment without its id or url', 1);
+    const action = existing ? 'updated' : 'created';
+    writeState(o.work, s => {
+        s.comment = { at: new Date().toISOString(), id: answer.id as number, url: answer.html_url as string, action };
+    });
+    log(`${action} ${answer.html_url}`);
+
+    return 0;
+};
+
+// ------------------------------------------------------------------ CI
+export type CiState = 'pass' | 'fail' | 'pending';
+export interface CiRun {
+    name: string;
+    bucket: string;
+    link: string;
+}
+/** Failed or cancelled fails, then anything pending (or nothing reported yet) is pending, else it passed. */
+export const ciSummary = (runs: CiRun[]): { state: CiState; counts: Record<string, number>; failed: CiRun[] } => {
+    const counts: Record<string, number> = {};
+    for (const r of runs) counts[r.bucket] = (counts[r.bucket] ?? 0) + 1;
+    const failed = runs.filter(r => r.bucket === 'fail' || r.bucket === 'cancel');
+    const state: CiState = failed.length ? 'fail' : !runs.length || counts.pending ? 'pending' : 'pass';
+
+    return { state, counts, failed };
+};
+const ciRuns = (from: string, pr: number): CiRun[] => {
+    const r = spawnSync('gh', ['pr', 'checks', String(pr), '--json', 'name,bucket,link'], {
+        cwd: from,
+        encoding: 'utf8',
+    });
+    // it exits 1 when a check failed and 8 while one is pending, with the list all the same; none yet is no list
+    let v: unknown = [];
+    try {
+        v = JSON.parse(r.stdout);
+    } catch {
+        if (!/no checks reported/i.test(r.stderr))
+            throw new PrepError(`gh pr checks ${pr} failed (exit ${r.status}): ${r.stderr.trim()}`, 1);
+    }
+
+    return (Array.isArray(v) ? v : []).filter(
+        (x): x is CiRun => isObj(x) && isStr(x.name) && isStr(x.bucket) && isStr(x.link),
+    );
+};
+
+export const ci = async (o: {
+    work: string;
+    from: string;
+    pr: number;
+    wait: boolean;
+    minutes: number;
+    log?: Log;
+}): Promise<number> => {
+    const log = o.log ?? say;
+    const pushed = readState(o.work).push?.sha;
+    const until = Date.now() + o.minutes * 60000;
+    let last = '';
+    for (;;) {
+        const head = gh(o.from, ['pr', 'view', String(o.pr), '--json', 'headRefOid', '--jq', '.headRefOid']).trim();
+        const s =
+            pushed && head !== pushed
+                ? { state: 'pending' as const, counts: {}, failed: [] }
+                : ciSummary(ciRuns(o.from, o.pr));
+        const line = `${short(head)}: ${s.state} ${JSON.stringify(s.counts)}${pushed && head !== pushed ? ` (GitHub has not seen ${short(pushed)} yet)` : ''}`;
+        if (line !== last) log(line);
+        last = line;
+        if (s.state !== 'pending' || !o.wait || Date.now() > until) {
+            for (const f of s.failed) {
+                const run = /\/runs\/(\d+)/.exec(f.link)?.[1];
+                log(`  FAILED ${f.name}: ${f.link}${run ? `\n    gh run view ${run} --log-failed` : ''}`);
+            }
+            writeState(o.work, st => {
+                st.ci = { at: new Date().toISOString(), head, state: s.state, failed: s.failed.map(f => f.name) };
+            });
+
+            return s.state === 'pass' ? 0 : s.state === 'fail' ? 1 : 3;
+        }
+        await sleep(60000);
+    }
+};
+
+// ------------------------------------------------------------------ CLI
+const USAGE = `usage: pr-deliver <command> (see the header of shared/deliver.ts)
+  check   --work W [--from DIR] (--pr N | --branch NAME [--base develop])
+  push    --work W [--from DIR] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
+  comment --work W --pr N --agent "<Model> <Version>" [--body-file F] [--dry-run]
+  ci      --work W --pr N [--wait] [--minutes N]
+  status  --work W`;
+
+const statusText = (s: DeliverState): string => {
+    const lines: string[] = [];
+    const c = s.check;
+    if (c) {
+        lines.push(
+            `check ${c.ok ? 'PASSED' : 'FAILED'} ${c.at}: HEAD ${short(c.head)} → ${c.branch} (origin ${short(c.remote)}), ${c.baseRef} ${short(c.tip)}, ${c.behind} behind${c.replayed ? `, checked replayed ${short(c.replayed)}` : ''}`,
+        );
+        if (c.problem) lines.push(`  ${c.problem}`);
+        for (const st of c.steps)
+            lines.push(`  ${st.code === 0 ? 'ok  ' : 'FAIL'} ${st.label} (${st.seconds} s) ${st.log}`);
+    }
+    if (s.push)
+        lines.push(
+            `push ${s.push.at}: ${s.push.branch} ${short(s.push.before)} → ${short(s.push.sha)}${s.push.forced ? ' (forced)' : ''}${s.push.rebased ? ' (rebased)' : ''}`,
+        );
+    if (s.comment) lines.push(`comment ${s.comment.action} ${s.comment.at}: ${s.comment.url}`);
+    if (s.ci)
+        lines.push(
+            `ci ${s.ci.state} ${s.ci.at} for ${short(s.ci.head)}${s.ci.failed.length ? `: ${s.ci.failed.join(', ')}` : ''}`,
+        );
+
+    return lines.join('\n') || 'nothing delivered yet';
+};
+
+export const main = async (argv: string[]): Promise<number> => {
+    let parsed;
+    try {
+        parsed = parseArgs({
+            args: argv,
+            allowPositionals: true,
+            options: {
+                work: { type: 'string' },
+                from: { type: 'string' },
+                pr: { type: 'string' },
+                branch: { type: 'string' },
+                base: { type: 'string' },
+                rebase: { type: 'boolean', default: false },
+                'force-with-lease': { type: 'boolean', default: false },
+                'dry-run': { type: 'boolean', default: false },
+                agent: { type: 'string' },
+                'body-file': { type: 'string' },
+                wait: { type: 'boolean', default: false },
+                minutes: { type: 'string' },
+            },
+        });
+    } catch (e) {
+        console.error(`${(e as Error).message}\n${USAGE}`);
+
+        return 2;
+    }
+    const { values: o, positionals } = parsed;
+    try {
+        const work = checkWork(o.work);
+        const from = o.from ? path.resolve(o.from) : positionals[0] === 'status' ? '' : checkoutHere();
+        const pr = o.pr === undefined ? undefined : Number(o.pr);
+        if (pr !== undefined && !(Number.isInteger(pr) && pr > 0)) throw new PrepError('--pr is a PR number', 2);
+        switch (positionals[0]) {
+            case 'check': {
+                const s = await check({
+                    work,
+                    from,
+                    dest: destinationOf(from, { pr, branch: o.branch, base: o.base }),
+                });
+
+                return s.ok ? 0 : 1;
+            }
+            case 'push':
+                return await push({
+                    work,
+                    from,
+                    dest: destinationOf(from, { pr, branch: o.branch, base: o.base }),
+                    rebase: o.rebase,
+                    force: o['force-with-lease'],
+                    dryRun: o['dry-run'],
+                });
+            case 'comment':
+                if (pr === undefined || !o.agent) break;
+
+                return comment({
+                    work,
+                    from,
+                    pr,
+                    agent: o.agent,
+                    ...(o['body-file'] ? { bodyFile: path.resolve(o['body-file']) } : {}),
+                    dryRun: o['dry-run'],
+                });
+            case 'ci': {
+                if (pr === undefined) break;
+                const minutes = Number(o.minutes ?? 90);
+                if (!(minutes > 0 && minutes <= 600)) throw new PrepError('--minutes is 1 to 600', 2);
+
+                return await ci({ work, from, pr, wait: o.wait, minutes });
+            }
+            case 'status':
+                say(statusText(readState(work)));
+
+                return 0;
+        }
+    } catch (e) {
+        if (e instanceof PrepError) {
+            console.error(`FATAL: ${e.message}`);
+
+            return e.exitCode;
+        }
+        throw e;
+    }
+    console.error(USAGE);
+
+    return 2;
+};
+
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

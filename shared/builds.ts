@@ -107,6 +107,8 @@ export interface BuildRecord {
     node: string | null;
     /** a commit made here: a PR's head replayed onto a newer base */
     rebased?: { head: string; onto: string };
+    /** when its install finished (records written before this field have it only by having a target built) */
+    installedAt?: string;
     targets: Partial<Record<Target, TargetRecord>>;
 }
 
@@ -138,6 +140,7 @@ const isRecord = (v: unknown): v is BuildRecord =>
     (v.node === null || typeof v.node === 'string') &&
     isObj(v.env) &&
     TARGETS.every(t => isObj((v.env as Record<string, unknown>)[t])) &&
+    (v.installedAt === undefined || typeof v.installedAt === 'string') &&
     isObj(v.targets) &&
     Object.entries(v.targets).every(([t, r]) => isTarget(t) && isTargetRecord(r));
 export const readRecord = (clone: string): BuildRecord | null => {
@@ -313,7 +316,8 @@ export const prRevisions = async (
 };
 
 // ------------------------------------------------------------------ building
-const run = (
+/** A command with its output in a log file; resolves with the exit code and the log's last lines. */
+export const runLogged = (
     cmd: string,
     argv: string[],
     o: { cwd: string; env: NodeJS.ProcessEnv; logFile: string },
@@ -453,7 +457,7 @@ const ensureElectron = async (clone: string, node: string, logFile: string, log:
     if (exists(electronBinary(clone))) return;
     const install = path.join(clone, 'node_modules', 'electron', 'install.js');
     if (!exists(install)) throw new PrepError(`${clone} has no node_modules/electron: install first`, 1);
-    const r = await run(node, [install], { cwd: path.dirname(install), env: buildEnv({}), logFile });
+    const r = await runLogged(node, [install], { cwd: path.dirname(install), env: buildEnv({}), logFile });
     if (r.code !== 0 || !exists(electronBinary(clone)))
         throw new PrepError(`the Electron binary did not install (see ${logFile}):\n${r.tail}`, 1);
     log(`${path.basename(clone)}: Electron binary installed`);
@@ -474,7 +478,8 @@ const minutes = (ms: number): string => `${(ms / 60000).toFixed(1)} min`;
 
 /**
  * Builds the targets of one commit into its clone, unless they are cached. One build per clone at a time
- * (queue `clone-<name>`); the install and every yarn step hold the machine.
+ * (queue `clone-<name>`); the install and every yarn step hold the machine. No targets: the clone, checked out and
+ * installed (pr-deliver's checks run there).
  */
 export const build = async (o: BuildOptions): Promise<BuildRecord> => {
     const log = o.log ?? say;
@@ -494,7 +499,12 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             previous.node === nodeOf().version &&
             JSON.stringify(previous.env[t]) === JSON.stringify(PROFILES[profile].env[t]);
         const todo = o.targets.filter(t => !fresh(t));
-        if (!todo.length) {
+        const installed =
+            !o.rebuild &&
+            previous?.sha === o.sha &&
+            previous.node === nodeOf().version &&
+            (!!previous.installedAt || Object.keys(previous.targets).length > 0);
+        if (!todo.length && installed) {
             log(`${name}: ${o.targets.join(' and ')} cached`);
             if (o.targets.includes('desktop'))
                 await ensureElectron(clone, nodeOf().bin, path.join(logsDir(clone), 'electron-install.log'), log);
@@ -577,6 +587,8 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             if (!inst.ok) throw new PrepError(`yarn install failed, see ${inst.logFile}`, 1);
             log(`${name}: yarn install done in ${minutes(Date.now() - t0)}`);
         });
+        record.installedAt = new Date().toISOString();
+        writeRecord(record);
         const yarn = yarnPathOf(clone);
         const yarnStep = async (
             label: string,
@@ -598,7 +610,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                     if (v === null) delete stepEnv[k];
                     else stepEnv[k] = v;
                 }
-                const r = await run(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
+                const r = await runLogged(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
                     cwd: clone,
                     env: stepEnv,
                     logFile,

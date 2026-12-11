@@ -129,6 +129,8 @@ export interface Work {
         ok: boolean;
         check: { accounts: Record<string, number>; devices: number; selectedDevice: boolean; route: string | null };
     };
+    /** pr-e2e-workflow's options and checkpoints: shared/workflow.ts owns and checks it */
+    workflow?: unknown;
 }
 
 const optional = (v: unknown, is: (x: unknown) => boolean): boolean => v === undefined || is(v);
