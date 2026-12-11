@@ -9,19 +9,25 @@
  * `sort` sorts the saved runs again without running a test (after an edit of shared/flakes.json, say).
  *
  * Both sides run the PR's tests (its suite/e2e is mirrored into each side's build clone by shared/e2e-run.ts), so the
- * only difference is the app. Per test, model and target, the outcome is one of:
+ * only difference is the app. Two failures are the same when they stopped in the same step at the same line. Each
+ * failure on the PR runs once more, unless an existing test fails the same way on base; so does each failure on base
+ * with a known flake's signature (shared/flakes.json, shared/docs/flakes.md) where the PR passed. Per test, model and
+ * target, the outcome is one of:
  *
  *   pr-effect        a test the PR adds or changes passes on the PR and fails on base: it shows the change
- *   ok               passes on both
- *   no-effect        a test the PR adds passes on base too: it does not show the change
- *   caused-by-pr     fails on the PR, passes on base (or is new and fails), and failed again when run once more
+ *   ok               an existing test passes on both
+ *   no-effect        a test the PR adds or changes passes on base too: it does not show the change
+ *   caused-by-pr     fails on the PR, also when run once more, and base does not fail the same way
  *   flaky            failed on the PR, passed when run once more
- *   already-failing  fails on both at the same step: not the PR's
- *   known-flake      fails with the signature of a known flake (shared/flakes.json, shared/docs/flakes.md)
+ *   already-failing  an existing test fails on both the same way: not the PR's
+ *   known-flake      failed with a known flake's signature on the PR and passed when run once more, or failed with
+ *                    one on base (also when run once more) while the PR passed: it says nothing about the change
  *   fixed-by-pr      an existing test that fails on base passes on the PR
- *   skipped          no run of it passed or failed on the PR (skipped, or not run on this target)
+ *   no-base          passes on the PR, and base has no result for it (its file did not load there, or it was skipped)
+ *   skipped          no run of it passed or failed on the PR (skipped, or tagged for the other target)
  *
- * Results: WORK/abverify/results.json and results.md (a table ready for a PR comment).
+ * Results: WORK/abverify/results.json and results.md (a table ready for a PR comment). Exits 1 when anything fails on
+ * the PR or a run of the PR's side could not start.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -30,7 +36,15 @@ import { parseArgs } from 'node:util';
 
 import { isObj, isStr } from './guards.ts';
 import { type Target, parseTargets } from './builds.ts';
-import { type TestResult, checkoutHere, readSummary, removeSummary, run } from './e2e-run.ts';
+import {
+    type RunSummary,
+    type TestResult,
+    checkoutHere,
+    readSummary,
+    removeSummary,
+    run,
+    testFiles,
+} from './e2e-run.ts';
 import { checkWork, readWork } from './suite-env.ts';
 import { PrepError } from './worktree.ts';
 
@@ -44,7 +58,7 @@ export interface Flake {
     /** only on these models (all when absent) */
     models?: string[];
     targets?: Target[];
-    /** regular expressions (case-insensitive) over the failed step and the error's first line; both must match */
+    /** regular expressions (case-insensitive) over the failed step and the error's text; both must match */
     step?: string;
     message?: string;
     doc: string;
@@ -59,13 +73,26 @@ const isFlake = (v: unknown): v is Flake =>
     (v.step === undefined || isStr(v.step)) &&
     (v.message === undefined || isStr(v.message)) &&
     (v.step !== undefined || v.message !== undefined);
+const compiles = (pattern: string | undefined): boolean => {
+    try {
+        RegExp(pattern ?? '', 'i');
+
+        return true;
+    } catch {
+        return false;
+    }
+};
 export const FLAKES_FILE = path.join(import.meta.dirname, 'flakes.json');
 export const loadFlakes = (file = FLAKES_FILE): Flake[] => {
     const v: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!isObj(v) || v.v !== 1 || !Array.isArray(v.flakes))
         throw new PrepError(`${file}: not { v: 1, flakes: [...] }`, 1);
-    const bad = v.flakes.findIndex(f => !isFlake(f));
-    if (bad >= 0) throw new PrepError(`${file}: flakes[${bad}] needs id, title, doc and a step or message pattern`, 1);
+    for (const [i, f] of v.flakes.entries()) {
+        if (!isFlake(f))
+            throw new PrepError(`${file}: flakes[${i}] needs id, title, doc and a step or message pattern`, 1);
+        if (!compiles(f.step) || !compiles(f.message))
+            throw new PrepError(`${file}: ${f.id}: a pattern is no regular expression`, 1);
+    }
 
     return v.flakes as Flake[];
 };
@@ -92,49 +119,85 @@ export type Outcome =
     | 'already-failing'
     | 'known-flake'
     | 'fixed-by-pr'
+    | 'no-base'
     | 'skipped';
+/** What the PR does to a test: adds it, changes its own text, or changes its file where its text was not found. */
+export type Change = 'new' | 'changed' | 'unknown';
+interface Failure {
+    step: string | null;
+    message: string | null;
+    at: string | null;
+}
+interface Ratio {
+    passed: number;
+    runs: number;
+}
 export interface Verdict {
     target: Target;
     model: string;
     file: string;
     title: string;
-    /** the PR adds the test, or changes its text; null when it does neither */
     change: Change | null;
-    base: { passed: number; runs: number; step: string | null; message: string | null };
-    pr: { passed: number; runs: number; step: string | null; message: string | null };
-    rerun?: { passed: number; runs: number };
+    base: Ratio & Failure;
+    pr: Ratio & Failure;
+    baseRerun?: Ratio & Failure;
+    prRerun?: Ratio & Failure;
     outcome: Outcome;
-    flake?: string;
+    /** the known flake a failure matched: the PR's failure, or base's where the PR passed */
+    flake?: { id: string; side: 'pr' | 'base' };
 }
 
-const firstError = (t: TestResult | undefined): { step: string | null; message: string | null } => ({
-    step: t?.errors[0]?.step ?? null,
-    message: t?.errors[0]?.message ?? null,
-});
+const firstError = (t: TestResult | undefined): Failure => {
+    const e = t?.errors[0];
+
+    return { step: e?.step ?? null, message: e?.message ?? null, at: e?.at ?? null };
+};
+/** Two failures are the same when they stopped in the same step at the same line; one with neither is like no other. */
+export const sameFailure = (a: Failure, b: Failure): boolean =>
+    (a.step !== null || a.at !== null) && a.step === b.step && a.at === b.at;
+const ran = (t: TestResult | undefined): t is TestResult => !!t && t.passed + t.failed > 0;
 const failed = (t: TestResult | undefined): boolean => !!t && t.failed > 0;
+const passedAll = (t: TestResult | undefined): boolean => !!t && t.passed > 0 && t.failed === 0;
+const isChange = (c: Change | null | undefined): boolean => c === 'new' || c === 'changed';
+/** An existing test failing on base the way it fails on the PR: not the PR's, and not run again. */
+const sharedFailure = (changed: boolean, base: TestResult | undefined, pr: TestResult | undefined): boolean =>
+    !changed && failed(base) && failed(pr) && sameFailure(firstError(base), firstError(pr));
+const flakeOf = (flakes: Flake[], t: TestResult | undefined, target: Target): Flake | null =>
+    t && failed(t)
+        ? matchFlake(flakes, {
+              model: t.project,
+              target,
+              step: firstError(t).step,
+              message: firstError(t).message ?? '',
+          })
+        : null;
 
 /**
- * The outcome of one test from its base and PR results (and the PR rerun when there was one). `changed`: the PR adds
- * the test or changes it, so a base failure at its assertions is the change showing.
+ * The outcome of one test from its base and PR results and their reruns. `changed`: the PR adds the test or changes
+ * it, so a base failure is the change showing.
  */
 export const sortOutcome = (o: {
     changed: boolean;
     base: TestResult | undefined;
     pr: TestResult | undefined;
-    rerun?: TestResult;
-    flake: Flake | null;
+    baseRerun?: TestResult;
+    prRerun?: TestResult;
+    isFlake: (t: TestResult) => boolean;
 }): Outcome => {
-    const baseError = firstError(o.base);
-    const prError = firstError(o.pr);
+    if (!ran(o.pr)) return 'skipped';
     if (failed(o.pr)) {
-        if (o.flake) return 'known-flake';
-        if (failed(o.base) && baseError.step === prError.step && !o.changed) return 'already-failing';
-        if (o.rerun && !failed(o.rerun) && o.rerun.passed > 0) return 'flaky';
+        if (sharedFailure(o.changed, o.base, o.pr)) return 'already-failing';
+        if (passedAll(o.prRerun)) return o.isFlake(o.pr) ? 'known-flake' : 'flaky';
 
         return 'caused-by-pr';
     }
-    if (!o.pr?.passed) return 'skipped';
-    if (failed(o.base)) return o.changed ? 'pr-effect' : 'fixed-by-pr';
+    const base = o.baseRerun ?? o.base;
+    if (!ran(base)) return 'no-base';
+    if (failed(base)) {
+        if (o.isFlake(base)) return 'known-flake';
+
+        return o.changed ? 'pr-effect' : 'fixed-by-pr';
+    }
 
     return o.changed ? 'no-effect' : 'ok';
 };
@@ -146,56 +209,78 @@ export const sortOutcome = (o: {
 export const runFileOf = (files: string[], reported: string): string | null =>
     files.find(f => f === reported || f.endsWith(`/${reported}`)) ?? null;
 
-// what may stand between two tests: closers, comments, a test( or describe( opener, blank lines
-const BETWEEN = /^\s*(?:[})\];,]*|\/\/.*|test(?:\.\w+)*\(|test\.describe(?:\.\w+)*\(.*)\s*$/;
-
-/** Each test's text: from its quoted title up to the next test's, without what stands between them. */
-const testTexts = (text: string, titles: string[]): Map<string, string> => {
-    const at = titles
-        .map(t => ({
-            t,
-            i: Math.min(...["'", '"', '`'].map(q => text.indexOf(`${q}${t}${q}`)).map(i => (i < 0 ? Infinity : i))),
-        }))
-        .filter(x => x.i !== Infinity)
-        .sort((a, b) => a.i - b.i);
-    const own = (from: number, to: number): string => {
-        const lines = text.slice(from, to).split('\n');
-        while (lines.length > 1 && BETWEEN.test(lines.at(-1) ?? '')) lines.pop();
-
-        return lines.join('\n');
-    };
-
-    return new Map(at.map((x, k) => [x.t, own(x.i, at[k + 1]?.i ?? text.length)]));
-};
-
-export type Change = 'new' | 'changed';
+const TEST_OPENER = /^\s*test(?:\.(?:only|skip|fixme|fail|slow))?\s*\(/;
+const indentOf = (line: string): number => line.length - line.trimStart().length;
 /**
- * The tests the PR adds (base's copy of the file lacks them) or changes (their own text differs). A change to a shared
- * hook or helper above the tests does not count. A title not found as written (an escaped quote in it) counts as
- * changed.
+ * A test's own text, from its `test(` line to its closing line, found by indentation (the e2e tests are formatted);
+ * null when its title is not in the file as written (built in a template, or with an escaped quote).
+ */
+const testText = (lines: string[], title: string): string | null => {
+    const quoted = ["'", '"', '`'].map(q => `${q}${title}${q}`);
+    for (const [i, line] of lines.entries()) {
+        if (!quoted.some(q => line.includes(q))) continue;
+        const opener = [i, i - 1].find(k => TEST_OPENER.test(lines[k] ?? ''));
+        if (opener === undefined) continue;
+        const indent = indentOf(lines[opener] ?? '');
+        let end = i + 1;
+        while (end < lines.length && (!lines[end]?.trim() || indentOf(lines[end] ?? '') > indent)) end += 1;
+        if (indentOf(lines[end] ?? '') === indent && /^\s*[)}]/.test(lines[end] ?? '')) end += 1;
+        const own = lines.slice(opener, end);
+        while (own.length > 1 && !own.at(-1)?.trim()) own.pop();
+
+        return own.join('\n');
+    }
+
+    return null;
+};
+/**
+ * What the PR does to each test: base's copy of the file lacks it (new), or its own text differs (changed). A change
+ * to a hook, helper or another test leaves it alone. A test whose title is not in the file as written is unknown when
+ * the file changed.
  */
 export const changedTests = (baseText: string | null, prText: string, titles: string[]): Map<string, Change> => {
-    if (baseText === null) return new Map(titles.map(t => [t, 'new']));
-    const before = testTexts(baseText, titles);
-    const after = testTexts(prText, titles);
     const changes = new Map<string, Change>();
-    for (const t of titles)
-        if (!after.has(t)) changes.set(t, 'changed');
-        else if (!before.has(t)) changes.set(t, 'new');
-        else if (before.get(t) !== after.get(t)) changes.set(t, 'changed');
+    const before = baseText?.split('\n') ?? null;
+    const after = prText.split('\n');
+    for (const t of titles) {
+        const now = testText(after, t);
+        const then = before && testText(before, t);
+        if (!before) changes.set(t, 'new');
+        else if (now === null) {
+            if (prText !== baseText) changes.set(t, 'unknown');
+        } else if (then === null) changes.set(t, 'new');
+        else if (then !== now) changes.set(t, 'changed');
+    }
 
     return changes;
 };
 
+const git = (repo: string, args: string[]) =>
+    spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 });
 /** Base's copy of a file (relative to suite/e2e), or null when base has none. */
 const baseText = (repo: string, base: string, file: string): string | null => {
-    const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'show', `${base}:suite/e2e/${file}`], {
-        cwd: repo,
-        encoding: 'utf8',
-        maxBuffer: 1 << 26,
-    });
+    const at = `suite/e2e/${file}`;
+    const listed = git(repo, ['ls-tree', '--name-only', base, '--', at]);
+    if (listed.status !== 0) throw new PrepError(`git ls-tree ${base} ${at}: ${listed.stderr.trim()}`, 1);
+    if (!listed.stdout.trim()) return null;
+    const shown = git(repo, ['show', `${base}:${at}`]);
+    if (shown.status !== 0) throw new PrepError(`git show ${base}:${at}: ${shown.stderr.trim()}`, 1);
 
-    return r.status === 0 ? r.stdout : null;
+    return shown.stdout;
+};
+/** Per reported file, what the PR does to each of its tests that ran. */
+const changesOf = (repo: string, base: string, from: string, pr: RunSummary): Map<string, Map<string, Change>> => {
+    const byFile = new Map<string, Map<string, Change>>();
+    for (const file of new Set(pr.tests.map(t => t.file))) {
+        const runFile = runFileOf(pr.files, file);
+        if (runFile === null || !fs.existsSync(path.join(from, 'suite', 'e2e', runFile)))
+            throw new PrepError(`${file}: not among the run's files in ${from}/suite/e2e`, 2);
+        const titles = [...new Set(pr.tests.filter(t => t.file === file).map(t => t.title))];
+        const text = fs.readFileSync(path.join(from, 'suite', 'e2e', runFile), 'utf8');
+        byFile.set(file, changedTests(baseText(repo, base, runFile), text, titles));
+    }
+
+    return byFile;
 };
 
 const resultsDir = (work: string): string => path.join(work, 'abverify');
@@ -203,17 +288,13 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const abLabel = (side: 'pr' | 'base', target: Target, rerun = false): string =>
     `ab-${side}-${target}${rerun ? '-rerun' : ''}`;
 const testKey = (t: TestResult): string => `${t.file}\u0000${t.title}\u0000${t.project}`;
-const flakeOf = (flakes: Flake[], t: TestResult, target: Target): Flake | null => {
-    const e = firstError(t);
-
-    return failed(t) ? matchFlake(flakes, { model: t.project, target, step: e.step, message: e.message ?? '' }) : null;
-};
+const byKey = (s: RunSummary | null): Map<string, TestResult> => new Map((s?.tests ?? []).map(t => [testKey(t), t]));
 const workPr = (work: string) => {
     const w = readWork(work);
     if (!w?.pr || !w.sides.base || !w.sides.pr)
         throw new PrepError(`no PR in ${work}: suite-env variant <pr> first`, 2);
 
-    return { repo: w.repo, pr: w.pr, base: w.sides.base.sha, head: w.sides.pr.sha };
+    return { repo: w.repo, base: w.sides.base.sha, head: w.sides.pr.sha };
 };
 
 export interface VerifyOptions {
@@ -225,92 +306,138 @@ export interface VerifyOptions {
     repeat: number;
     log?: Log;
 }
-/** Both sides' runs per target, and one more run of the PR's failures no known flake explains. */
+/** Per target, both sides' runs, then one more run of the failures that need one (see the header). */
 export const runBoth = async (o: VerifyOptions): Promise<void> => {
-    const log = o.log ?? say;
-    workPr(o.work);
-    const flakes = loadFlakes();
-    for (const target of o.targets) {
-        // a rerun left from an earlier run would be read as this one's
-        removeSummary(o.work, abLabel('pr', target, true));
-        const common = { work: o.work, target, models: o.models, repeat: o.repeat, from: o.from, files: o.files, log };
-        const pr = await run({ ...common, side: 'pr', label: abLabel('pr', target) });
-        const base = await run({ ...common, side: 'base', label: abLabel('base', target) });
-        for (const s of [pr, base]) if (s.setupError) log(`${s.label}: ${s.setupError}`);
-        const unexplained = pr.tests.filter(t => failed(t) && !flakeOf(flakes, t, target));
-        if (unexplained.length)
-            await run({
-                ...common,
-                side: 'pr',
-                repeat: 1,
-                models: [...new Set(unexplained.map(t => t.project))],
-                grep: unexplained.map(t => escapeRe(t.title)).join('|'),
-                label: abLabel('pr', target, true),
-            });
-    }
-};
-
-/**
- * Sorts the saved runs of each target into verdicts, and writes WORK/abverify/results.{json,md}. `from`: the checkout
- * whose tests ran, to tell which the PR adds or changes. Runs again after a fix to flakes.json without running a test.
- */
-export const sortRuns = (o: { work: string; from: string; targets: Target[]; log?: Log }): Verdict[] => {
     const log = o.log ?? say;
     const w = workPr(o.work);
     const flakes = loadFlakes();
-    const verdicts: Verdict[] = [];
+    const files = testFiles(o.from, o.files);
+    for (const target of o.targets) {
+        // runs left from an earlier run would be read as this one's
+        for (const side of ['pr', 'base'] as const)
+            for (const rerun of [false, true]) removeSummary(o.work, abLabel(side, target, rerun));
+        const common = { work: o.work, target, models: o.models, repeat: o.repeat, from: o.from, files, log };
+        const pr = await run({ ...common, side: 'pr', label: abLabel('pr', target) });
+        const base = await run({ ...common, side: 'base', label: abLabel('base', target) });
+        for (const s of [pr, base]) if (s.setupError) log(`${s.label}: ${s.setupError}`);
+        const changes = changesOf(w.repo, w.base, o.from, pr);
+        const baseBy = byKey(base);
+        const prBy = byKey(pr);
+        const again = {
+            pr: pr.tests.filter(
+                t =>
+                    failed(t) && !sharedFailure(isChange(changes.get(t.file)?.get(t.title)), baseBy.get(testKey(t)), t),
+            ),
+            base: base.tests.filter(b => {
+                const t = prBy.get(testKey(b));
+
+                return ran(t) && !failed(t) && flakeOf(flakes, b, target) !== null;
+            }),
+        };
+        for (const side of ['pr', 'base'] as const) {
+            const tests = again[side];
+            if (!tests.length) continue;
+            await run({
+                ...common,
+                side,
+                repeat: 1,
+                models: [...new Set(tests.map(t => t.project))],
+                grep: [...new Set(tests.map(t => escapeRe(t.title)))].join('|'),
+                label: abLabel(side, target, true),
+            });
+        }
+    }
+};
+
+export interface Results {
+    v: 1;
+    base: string;
+    head: string;
+    /** a run that failed before any test, or a target without both sides' runs */
+    setup: { target: Target; run: string; error: string }[];
+    verdicts: Verdict[];
+}
+const sameRun = (a: RunSummary, b: RunSummary): boolean =>
+    a.files.join('\u0000') === b.files.join('\u0000') && a.models.join() === b.models.join() && a.repeat === b.repeat;
+const sideOf = (t: TestResult | undefined): Ratio & Failure => ({
+    passed: t?.passed ?? 0,
+    runs: t?.runs ?? 0,
+    ...firstError(t),
+});
+
+/**
+ * Sorts the saved runs of each target into verdicts, and writes WORK/abverify/results.{json,md}. `from`: the checkout
+ * whose tests ran, to tell which the PR adds or changes.
+ */
+export const sortRuns = (o: { work: string; from: string; targets: Target[] }): Results => {
+    const w = workPr(o.work);
+    const flakes = loadFlakes();
+    const results: Results = { v: 1, base: w.base, head: w.head, setup: [], verdicts: [] };
+    let sorted = 0;
     for (const target of o.targets) {
         const pr = readSummary(o.work, abLabel('pr', target));
         const base = readSummary(o.work, abLabel('base', target));
         if (!pr || !base) {
-            log(`${target}: no saved runs of both sides, skipped`);
+            results.setup.push({ target, run: abLabel(pr ? 'base' : 'pr', target), error: 'no saved run' });
             continue;
         }
-        if (pr.sha !== w.head || base.sha !== w.base)
-            throw new PrepError(`${target}: the saved runs are of other builds than ${o.work}'s PR: run again`, 2);
-        const again = readSummary(o.work, abLabel('pr', target, true));
-        const reruns = new Map(
-            again && again.sha === pr.sha && again.at >= pr.at ? again.tests.map(t => [testKey(t), t]) : [],
-        );
-        const baseBy = new Map(base.tests.map(t => [testKey(t), t]));
-        const changedBy = new Map<string, Map<string, Change>>();
-        for (const file of new Set(pr.tests.map(t => t.file))) {
-            const runFile = runFileOf(pr.files, file);
-            const local = runFile ? path.join(o.from, 'suite', 'e2e', runFile) : null;
-            if (!runFile || !local || !fs.existsSync(local))
-                throw new PrepError(`${file}: not among the run's files in ${o.from}/suite/e2e`, 2);
-            const titles = [...new Set(pr.tests.filter(t => t.file === file).map(t => t.title))];
-            changedBy.set(
-                file,
-                changedTests(baseText(w.repo, w.base, runFile), fs.readFileSync(local, 'utf8'), titles),
+        if (pr.sha !== w.head || base.sha !== w.base || base.at < pr.at || !sameRun(pr, base))
+            throw new PrepError(
+                `${target}: the saved base and PR runs are not one run of ${o.work}'s PR: run again`,
+                2,
             );
-        }
+        sorted += 1;
+        const rerunOf = (s: RunSummary | null, of: RunSummary): RunSummary | null =>
+            s && s.sha === of.sha && s.at >= base.at ? s : null;
+        const prRerun = rerunOf(readSummary(o.work, abLabel('pr', target, true)), pr);
+        const baseRerun = rerunOf(readSummary(o.work, abLabel('base', target, true)), base);
+        for (const s of [pr, base, prRerun, baseRerun])
+            if (s?.setupError) results.setup.push({ target, run: s.label, error: s.setupError });
+        const changes = changesOf(w.repo, w.base, o.from, pr);
+        const baseBy = byKey(base);
+        const prRerunBy = byKey(prRerun);
+        const baseRerunBy = byKey(baseRerun);
+        const isFlake = (t: TestResult): boolean => flakeOf(flakes, t, target) !== null;
         for (const t of pr.tests) {
             const b = baseBy.get(testKey(t));
-            const flake = flakeOf(flakes, t, target);
-            const rerun = reruns.get(testKey(t));
-            const change = changedBy.get(t.file)?.get(t.title) ?? null;
-            verdicts.push({
+            const prAgain = prRerunBy.get(testKey(t));
+            const baseAgain = baseRerunBy.get(testKey(t));
+            const change = changes.get(t.file)?.get(t.title) ?? null;
+            const prFlake = flakeOf(flakes, t, target);
+            const baseFlake = failed(t) ? null : flakeOf(flakes, baseAgain ?? b, target);
+            const flake = prFlake ?? baseFlake;
+            results.verdicts.push({
                 target,
                 model: t.project,
                 file: t.file,
                 title: t.title,
                 change,
-                base: { passed: b?.passed ?? 0, runs: b?.runs ?? 0, ...firstError(b) },
-                pr: { passed: t.passed, runs: t.runs, ...firstError(t) },
-                ...(rerun ? { rerun: { passed: rerun.passed, runs: rerun.runs } } : {}),
-                outcome: sortOutcome({ changed: change !== null, base: b, pr: t, rerun, flake }),
-                ...(flake ? { flake: flake.id } : {}),
+                base: sideOf(b),
+                pr: sideOf(t),
+                ...(baseAgain ? { baseRerun: sideOf(baseAgain) } : {}),
+                ...(prAgain ? { prRerun: sideOf(prAgain) } : {}),
+                outcome: sortOutcome({
+                    changed: isChange(change),
+                    base: b,
+                    pr: t,
+                    baseRerun: baseAgain,
+                    prRerun: prAgain,
+                    isFlake,
+                }),
+                ...(flake ? { flake: { id: flake.id, side: prFlake ? 'pr' : 'base' } } : {}),
             });
         }
     }
-    if (!verdicts.length) throw new PrepError(`no saved runs in ${o.work}/e2e: run first`, 2);
+    if (!sorted) throw new PrepError(`no saved runs of both sides in ${o.work}/e2e: run first`, 2);
     fs.mkdirSync(resultsDir(o.work), { recursive: true });
-    fs.writeFileSync(path.join(resultsDir(o.work), 'results.json'), `${JSON.stringify(verdicts, null, 2)}\n`);
-    fs.writeFileSync(path.join(resultsDir(o.work), 'results.md'), renderResults(verdicts, w.base, w.head));
+    fs.writeFileSync(path.join(resultsDir(o.work), 'results.json'), `${JSON.stringify(results, null, 2)}\n`);
+    fs.writeFileSync(path.join(resultsDir(o.work), 'results.md'), renderResults(results));
 
-    return verdicts;
+    return results;
 };
+/** Something fails on the PR, or a run of the PR's side could not start. */
+export const failsOnPr = (r: Results): boolean =>
+    r.verdicts.some(v => v.outcome === 'caused-by-pr') || r.setup.some(s => s.run.startsWith('ab-pr-'));
 
 // ------------------------------------------------------------------ the report
 const LABEL: Record<Outcome, string> = {
@@ -322,35 +449,55 @@ const LABEL: Record<Outcome, string> = {
     'already-failing': 'fails on base too',
     'known-flake': 'known flake',
     'fixed-by-pr': 'fixed by the PR',
+    'no-base': 'no result on base',
     skipped: 'skipped',
 };
+const CHANGE: Record<Change, string> = { new: ' (new)', changed: ' (changed)', unknown: ' (in a changed file)' };
 const cell = (s: string): string => s.replaceAll('|', '&#124;').replaceAll('\n', ' ');
-const ratio = (r: { passed: number; runs: number }): string => (r.runs ? `${r.passed}/${r.runs}` : '–');
+const ratio = (r: Ratio): string => (r.runs ? `${r.passed}/${r.runs}` : '–');
+const withRerun = (r: Ratio, again: Ratio | undefined): string =>
+    `${ratio(r)}${again ? `, rerun ${ratio(again)}` : ''}`;
 
-export const renderResults = (vs: Verdict[], base: string, head: string): string => {
+const noteOf = (v: Verdict): string => {
+    switch (v.outcome) {
+        case 'known-flake':
+            return v.flake ? ` (${v.flake.id}${v.flake.side === 'base' ? ', on base' : ''})` : '';
+        case 'pr-effect': {
+            const step = (v.baseRerun ?? v.base).step;
+
+            return step ? ` (base fails at: ${step})` : '';
+        }
+        case 'caused-by-pr':
+            return [
+                v.pr.step ? ` (at: ${v.pr.step})` : '',
+                v.flake ? ` (matches ${v.flake.id}, failed again)` : '',
+            ].join('');
+        default:
+            return '';
+    }
+};
+
+export const renderResults = (r: Results): string => {
     const counts = new Map<Outcome, number>();
-    for (const v of vs) counts.set(v.outcome, (counts.get(v.outcome) ?? 0) + 1);
+    for (const v of r.verdicts) counts.set(v.outcome, (counts.get(v.outcome) ?? 0) + 1);
     const out = [
-        `Base \`${base.slice(0, 10)}\`, PR \`${head.slice(0, 10)}\`: the PR's e2e tests on both builds.`,
+        `Base \`${r.base.slice(0, 10)}\`, PR \`${r.head.slice(0, 10)}\`: the PR's e2e tests on both builds.`,
         '',
+    ];
+    if (r.setup.length) {
+        for (const s of r.setup) out.push(`- **${s.target}, ${s.run} did not run its tests:** ${cell(s.error)}`);
+        out.push('');
+    }
+    out.push(
         [...counts].map(([o, n]) => `${LABEL[o]}: ${n}`).join(' · '),
         '',
         '| Test | Model | Target | Base | PR | Outcome |',
         '| --- | --- | --- | --- | --- | --- |',
-    ];
-    for (const v of vs) {
-        const note =
-            v.outcome === 'known-flake' && v.flake
-                ? ` (${v.flake})`
-                : v.outcome === 'pr-effect' && v.base.step
-                  ? ` (base fails at: ${v.base.step})`
-                  : v.outcome === 'caused-by-pr' && v.pr.step
-                    ? ` (at: ${v.pr.step})`
-                    : '';
+    );
+    for (const v of r.verdicts)
         out.push(
-            `| ${cell(v.title)}${v.change ? ` (${v.change})` : ''} | ${v.model} | ${v.target} | ${ratio(v.base)} | ${ratio(v.pr)}${v.rerun ? `, rerun ${ratio(v.rerun)}` : ''} | ${cell(LABEL[v.outcome] + note)} |`,
+            `| ${cell(v.title)}${v.change ? CHANGE[v.change] : ''} | ${v.model} | ${v.target} | ${withRerun(v.base, v.baseRerun)} | ${withRerun(v.pr, v.prRerun)} | ${cell(LABEL[v.outcome] + noteOf(v))} |`,
         );
-    }
 
     return `${out.join('\n')}\n`;
 };
@@ -388,10 +535,10 @@ export const main = async (argv: string[]): Promise<number> => {
         const from = (): string => (o.from ? path.resolve(o.from) : checkoutHere());
         const targets = parseTargets(o.target ?? 'web,desktop');
         const sorted = (): number => {
-            const vs = sortRuns({ work, from: from(), targets });
+            const r = sortRuns({ work, from: from(), targets });
             say(fs.readFileSync(path.join(resultsDir(work), 'results.md'), 'utf8'));
 
-            return vs.some(v => v.outcome === 'caused-by-pr') ? 1 : 0;
+            return failsOnPr(r) ? 1 : 0;
         };
         switch (cmd) {
             case 'run': {

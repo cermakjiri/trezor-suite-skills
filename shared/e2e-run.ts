@@ -46,6 +46,8 @@ type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
 const E2E = path.join('suite', 'e2e');
+// the step of a failure inside a hook, which the JSON reporter drops
+const STEPS_REPORTER = path.join(import.meta.dirname, 'playwright-steps-reporter.mjs');
 export const MODELS = ['T3W1', 'T3T1', 'T3B1', 'T2T1', 'T1B1'] as const;
 
 // ------------------------------------------------------------------ the report
@@ -57,8 +59,11 @@ export interface TestResult {
     passed: number;
     failed: number;
     skipped: number;
-    /** the first error's first line and the step it failed in, per failed run (no values beyond what the error says) */
-    errors: { message: string; step: string | null }[];
+    /**
+     * Per failed run: the first error's first line (and the locator a timed-out call waited for), the step it failed
+     * in, and where it was thrown (file:line under suite/e2e). Summaries written before `at` existed lack it.
+     */
+    errors: { message: string; step: string | null; at?: string | null }[];
 }
 export interface RunSummary {
     label: string;
@@ -92,8 +97,51 @@ const failedStep = (steps: unknown[]): string | null => {
     return null;
 };
 
-/** Playwright's JSON report as one line per test and project, its repeats folded together. */
-export const summarizeReport = (report: unknown): { tests: TestResult[]; setupError?: string } => {
+/** The key of one run of a test in the JSON report and in playwright-steps-reporter.mjs's lines. */
+const runKey = (project: string, title: string, startTime: string, workerIndex: unknown): string =>
+    [project, title, startTime, String(workerIndex)].join('\u0000');
+/** playwright-steps-reporter.mjs's lines: the step of each failed run, from every step category. */
+export const readFailedSteps = (file: string): Map<string, string | null> => {
+    const steps = new Map<string, string | null>();
+    if (!exists(file)) return steps;
+    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+            const v: unknown = JSON.parse(line);
+            if (isObj(v) && (v.step === null || isStr(v.step)))
+                steps.set(runKey(str(v.project), str(v.title), str(v.startTime), v.workerIndex), v.step);
+        } catch {
+            // a line cut off by a killed run
+        }
+    }
+
+    return steps;
+};
+/** The first line of an error's message, and the locator a timed-out call waited for (its call log says which). */
+const errorText = (message: string, fallback: string): string => {
+    const lines = plain(message).split('\n');
+    const first = (lines.find(l => l.trim()) ?? fallback).trim();
+    const waited = lines.map(l => /^\s*- waiting for (.+)$/.exec(l)?.[1]).find(Boolean);
+
+    return (waited ? `${first} (waiting for ${waited.trim()})` : first).slice(0, 300);
+};
+/** Where an error was thrown, relative to suite/e2e (both sides run the same tests, so it is the same place). */
+const errorAt = (location: unknown): string | null => {
+    if (!isObj(location) || !isStr(location.file) || typeof location.line !== 'number') return null;
+    const marker = `/${E2E}/`;
+    const i = location.file.lastIndexOf(marker);
+
+    return `${i >= 0 ? location.file.slice(i + marker.length) : path.basename(location.file)}:${location.line}`;
+};
+
+/**
+ * Playwright's JSON report as one line per test and project, its repeats folded together. `steps`: the failed runs'
+ * steps from playwright-steps-reporter.mjs, which sees the steps inside hooks the JSON report drops.
+ */
+export const summarizeReport = (
+    report: unknown,
+    steps: Map<string, string | null> = new Map(),
+): { tests: TestResult[]; setupError?: string } => {
     const tests = new Map<string, TestResult>();
     const walk = (suite: unknown, file: string): void => {
         if (!isObj(suite)) return;
@@ -123,11 +171,12 @@ export const summarizeReport = (report: unknown): { tests: TestResult[]; setupEr
                     else {
                         r.failed += 1;
                         const err = arr(res.errors).find(isObj) ?? (isObj(res.error) ? res.error : null);
-                        const message =
-                            plain(str(err?.message))
-                                .split('\n')
-                                .find(l => l.trim()) ?? status;
-                        r.errors.push({ message: message.trim().slice(0, 300), step: failedStep(arr(res.steps)) });
+                        const key = runKey(project, str(spec.title), str(res.startTime), res.workerIndex);
+                        r.errors.push({
+                            message: errorText(str(err?.message), status),
+                            step: steps.has(key) ? (steps.get(key) ?? null) : failedStep(arr(res.steps)),
+                            at: errorAt(err?.location),
+                        });
                     }
                 }
                 tests.set(key, r);
@@ -154,7 +203,13 @@ const isTestResult = (v: unknown): v is TestResult =>
     isStr(v.project) &&
     ['runs', 'passed', 'failed', 'skipped'].every(k => typeof v[k] === 'number') &&
     Array.isArray(v.errors) &&
-    v.errors.every(e => isObj(e) && isStr(e.message) && (e.step === null || isStr(e.step)));
+    v.errors.every(
+        e =>
+            isObj(e) &&
+            isStr(e.message) &&
+            (e.step === null || isStr(e.step)) &&
+            (e.at === undefined || e.at === null || isStr(e.at)),
+    );
 /** A summary this file wrote; anything else in the dir is skipped. */
 export const isRunSummary = (v: unknown): v is RunSummary =>
     isObj(v) &&
@@ -363,21 +418,34 @@ const sideRecord = async (
     return { sha: s.sha, record };
 };
 
+/** Test files relative to suite/e2e in one spelling (`./tests/x` is `tests/x`): a summary names each as the run did. */
+export const testFiles = (from: string, files: string[]): string[] =>
+    files.map(f => {
+        const n = path.posix.normalize(f);
+        if (
+            path.isAbsolute(n) ||
+            n.startsWith('..') ||
+            !fs.statSync(path.join(from, E2E, n), { throwIfNoEntry: false })?.isFile()
+        )
+            throw new PrepError(`${f}: not a test file under ${from}/${E2E}`, 2);
+
+        return n;
+    });
+
 /** One Playwright run in the side's clone; resolves with its summary (also written to WORK/e2e/<label>.json). */
-export const run = async (o: RunOptions): Promise<RunSummary> => {
+export const run = async (opts: RunOptions): Promise<RunSummary> => {
+    const o = { ...opts, files: testFiles(opts.from, opts.files) };
     const log = o.log ?? say;
     for (const m of o.models)
         if (!(MODELS as readonly string[]).includes(m)) throw new PrepError(`unknown model ${m}`, 2);
-    for (const f of o.files)
-        if (path.isAbsolute(f) || f.includes('..') || !exists(path.join(o.from, E2E, f)))
-            throw new PrepError(`${f}: not a file under ${o.from}/${E2E}`, 2);
     const { sha, record } = await sideRecord(o.work, o.side, o.target);
     const label = o.label ?? `${o.side}-${o.target}-${o.models.join('+')}`;
     if (!/^[\w.+-]+$/.test(label)) throw new PrepError(`--label is letters, digits and . _ + -, not ${label}`, 2);
     const dir = resultsDir(o.work);
     fs.mkdirSync(dir, { recursive: true });
     const report = path.join(dir, `${label}.report.json`);
-    fs.rmSync(report, { force: true });
+    const stepsFile = path.join(dir, `${label}.steps.jsonl`);
+    for (const f of [report, stepsFile]) fs.rmSync(f, { force: true });
     // this run's own key: two runs of one WORK (base and PR side by side) must not re-enter each other's leases
     const key = `suite-e2e:${o.work}:${process.pid}`;
     const node = clonesNode(record.clone);
@@ -417,6 +485,7 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
             const env: NodeJS.ProcessEnv = {
                 ...nodeEnv(record.clone),
                 PLAYWRIGHT_JSON_OUTPUT_NAME: report,
+                SUITE_E2E_STEPS_FILE: stepsFile,
                 PERF_HEAVY_KEY: key,
                 TENV_EMULATOR_KEY: key,
             };
@@ -434,7 +503,7 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
                 `--config=./playwright-config/playwright-${o.target}.config.ts`,
                 ...o.models.map(m => `--project=${m}`),
                 `--repeat-each=${o.repeat}`,
-                '--reporter=line,json',
+                `--reporter=line,json,${STEPS_REPORTER}`,
                 // a file tagged @webOnly or @desktopOnly has no tests on the other target: not a failure
                 '--pass-with-no-tests',
                 `--output=${path.join(dir, `${label}-artifacts`)}`,
@@ -454,7 +523,7 @@ export const run = async (o: RunOptions): Promise<RunSummary> => {
             const exitCode = await waitExit(tests);
             tests = null;
             const parsed = exists(report)
-                ? summarizeReport(JSON.parse(fs.readFileSync(report, 'utf8')))
+                ? summarizeReport(JSON.parse(fs.readFileSync(report, 'utf8')), readFailedSteps(stepsFile))
                 : { tests: [], setupError: `no report: see ${path.join(dir, `${label}.log`)}` };
             const summary: RunSummary = {
                 label,

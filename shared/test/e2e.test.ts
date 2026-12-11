@@ -63,13 +63,77 @@ describe('the Playwright report', () => {
             { runs: w?.runs, passed: w?.passed, failed: w?.failed, file: w?.file },
             { runs: 2, passed: 1, failed: 1, file: 'wallet/a.test.ts' },
         );
-        assert.deepEqual(w?.errors, [{ message: 'Error: expect(received)', step: 'expect.toEqual' }]);
+        assert.deepEqual(w?.errors, [{ message: 'Error: expect(received)', step: 'expect.toEqual', at: null }]);
         assert.equal(tests.find(t => t.project === 'T3T1')?.skipped, 1);
+    });
+    test('a failure in a hook has its step from the steps reporter, with where it was thrown and what it waited for', () => {
+        const startTime = '2026-12-11T07:29:58.065Z';
+        const hooked = {
+            suites: [
+                {
+                    file: 'wallet/a.test.ts',
+                    specs: [
+                        {
+                            title: 'syncs once',
+                            tests: [
+                                {
+                                    projectName: 'T3W1',
+                                    results: [
+                                        result('failed', {
+                                            startTime,
+                                            workerIndex: 1,
+                                            errors: [
+                                                {
+                                                    message:
+                                                        "TimeoutError: locator.click: Timeout 300ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByTestId('@settings-coins/discovery-button')\u001b[22m\n",
+                                                    location: {
+                                                        file: '/clones/b2c8.e2e/suite/e2e/support/pageObjects/settings/settingsPage.ts',
+                                                        line: 331,
+                                                        column: 9,
+                                                    },
+                                                },
+                                            ],
+                                        }),
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+            errors: [],
+        };
+        const stepsFile = path.join(dir, 'a.steps.jsonl');
+        const line = (workerIndex: number, step: string) =>
+            JSON.stringify({ project: 'T3W1', title: 'syncs once', startTime, workerIndex, step });
+        // another worker's run that started in the same millisecond, and a line a killed run cut off
+        fs.writeFileSync(stepsFile, `${line(0, 'other')}\n${line(1, 'DevicePrompt.allowAutoconnect()')}\n{"proj`);
+        const [t] = e2e.summarizeReport(hooked, e2e.readFailedSteps(stepsFile)).tests;
+        assert.deepEqual(t?.errors, [
+            {
+                message:
+                    "TimeoutError: locator.click: Timeout 300ms exceeded. (waiting for getByTestId('@settings-coins/discovery-button'))",
+                step: 'DevicePrompt.allowAutoconnect()',
+                at: 'support/pageObjects/settings/settingsPage.ts:331',
+            },
+        ]);
     });
     test('a run that failed before any test says why', () => {
         const r = e2e.summarizeReport({ suites: [], errors: [{ message: 'SyntaxError: x\n at y' }] });
         assert.equal(r.setupError, 'SyntaxError: x');
     });
+});
+
+test('test files are named one way, and only files run', () => {
+    const from = path.join(dir, 'checkout');
+    fs.mkdirSync(path.join(from, 'suite', 'e2e', 'tests', 'wallet'), { recursive: true });
+    fs.writeFileSync(path.join(from, 'suite', 'e2e', 'tests', 'wallet', 'a.test.ts'), '');
+    assert.deepEqual(e2e.testFiles(from, ['./tests/wallet/a.test.ts', 'tests//wallet/a.test.ts']), [
+        'tests/wallet/a.test.ts',
+        'tests/wallet/a.test.ts',
+    ]);
+    assert.throws(() => e2e.testFiles(from, ['tests/wallet']), /not a test file/);
+    assert.throws(() => e2e.testFiles(from, ['../e2e/tests/wallet/a.test.ts']), /not a test file/);
 });
 
 describe('the desktop launcher patch', () => {

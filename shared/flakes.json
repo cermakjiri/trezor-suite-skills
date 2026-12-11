@@ -12,8 +12,8 @@
     {
       "id": "first-discovery-race",
       "title": "Networks enabled while the first discovery runs are never offered for activation",
-      "step": "changeNetworks|activateCoins|activate",
-      "message": "Timeout|toBeVisible|activate",
+      "step": "^SettingsPage\\.changeNetworks\\(",
+      "message": "discovery-button",
       "doc": "flakes.md#networks-enabled-while-the-first-discovery-runs-are-never-offered-for-activation"
     },
     {

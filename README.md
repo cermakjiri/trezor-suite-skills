@@ -37,6 +37,7 @@ shared/
   e2e-run.ts             suite/e2e Playwright runs against a cached build, under the locks; the e2e gate
   abverify.ts            suite-ab-verify's CLI: base and PR runs, the sorting, results.md for a PR comment
   flakes.json            known e2e setup flakes by signature (described in docs/flakes.md)
+  playwright-steps-reporter.mjs  the step each failed e2e run stopped in, inside hooks too (the JSON report drops them)
   guards.ts              the checks readers of outside data build their guards from
   clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
