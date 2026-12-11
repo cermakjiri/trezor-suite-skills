@@ -11,7 +11,8 @@ description: >
   change made Suite faster, slower, janky or leaky, or raises re-renders, TBT, reflow, dropped
   frames, INP, memory growth, IndexedDB cost or DOM size, even without the word "profile". Not for
   writing the fix, suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky
-  tests or branch summaries; function-level A/B: rig/fnbench.mjs.
+  tests or branch summaries, or exploring a build without timing it (suite-drive); function-level
+  A/B: rig/fnbench.mjs.
 ---
 
 # Suite performance A/B

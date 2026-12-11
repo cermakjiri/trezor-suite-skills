@@ -211,8 +211,10 @@ Issue #1 questions this plan settles:
   runs out, the driver quits the app and releases everything it took. `suite-env launch --minutes <n>` sets it;
   `web-e2e.sh serve` and `desktop-e2e.sh run` take it from `E2E_APP_MINUTES`, so `rc.sh run` gets it too.
 - **Q3 (`RC_DEVICE=none` still on a bridge):** the `seed` mode of `suite-states` keeps Suite off the bridge, so
-  another session's emulator never shows up in a seeded app. P2 picks the switch and proves it on both targets;
-  record-changes' `RC_DEVICE=none` takes the same switch in P7.
+  another session's emulator never shows up in a seeded app. Web: the app keeper blocks the bridge's URL
+  (`127.0.0.1:21328`, `localhost:21328`) on every page. Desktop, whose main process talks to the bridge where CDP
+  cannot block it: the launch holds the emulator and stops it, so the bridge answers with no device. record-changes'
+  `RC_DEVICE=none` takes the same switch in P7.
 - **Q6 (the lost exploration trigger):** "explore a build in an MCP" moves to `suite-drive`'s description, which also
   names suite-perf-ab for anything timed.
 

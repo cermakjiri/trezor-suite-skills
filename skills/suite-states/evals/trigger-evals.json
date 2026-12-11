@@ -1,0 +1,33 @@
+[
+  {
+    "query": "start the PR build from a remembered ETH wallet, no device needed, I just want to look at the account page",
+    "should_trigger": true
+  },
+  { "query": "put suite web into a state with a standard and a hidden wallet on the emulator", "should_trigger": true },
+  {
+    "query": "seed 60 ethereum accounts into the desktop app so I can see how the sidebar scrolls",
+    "should_trigger": true
+  },
+  {
+    "query": "skip onboarding and give me a doge wallet on the mock backend in the base build",
+    "should_trigger": true
+  },
+  { "query": "same starting point on base and PR: onboarded all-all seed with bitcoin", "should_trigger": true },
+  {
+    "query": "I need a funded regtest wallet in suite desktop to try the send flow of this PR",
+    "should_trigger": true
+  },
+  { "query": "apply the remembered-evm-wallet state on desktop in device mode", "should_trigger": true },
+  { "query": "which named wallet states do we have for walkthroughs?", "should_trigger": true },
+  {
+    "query": "add a new named state to suite/e2e/support/states for a cardano wallet with staking",
+    "should_trigger": false
+  },
+  { "query": "write a playwright test that starts from the hidden wallet state", "should_trigger": false },
+  { "query": "measure how long switching between 60 accounts takes on this branch", "should_trigger": false },
+  { "query": "build base and head of PR 36028", "should_trigger": false },
+  { "query": "how do I add a hidden wallet in Trezor Suite as a user?", "should_trigger": false },
+  { "query": "seed the IndexedDB of suite-native with accounts for a jest test", "should_trigger": false },
+  { "query": "record a before/after clip of the dashboard with a seeded wallet", "should_trigger": false },
+  { "query": "wipe the emulator and set it up with the 12-word seed", "should_trigger": false }
+]

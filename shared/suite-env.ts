@@ -38,7 +38,18 @@ import {
 } from './builds.ts';
 import { attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { LEASES, acquireLease, leaseHeldBy, lockStatus, releaseLease, useClone, waitFree, withLock } from './lock.ts';
-import { MNEMONICS, TenvError, bridgePort, prepare, profileOf, regtest, up } from './tenv.ts';
+import {
+    MNEMONICS,
+    PORTS,
+    TenvError,
+    bridgePort,
+    connect as tenvConnect,
+    prepare,
+    profileOf,
+    regtest,
+    tcpOpen,
+    up,
+} from './tenv.ts';
 import { PrepError, nvmrcNode } from './worktree.ts';
 
 type Log = (line: string) => void;
@@ -85,6 +96,8 @@ export interface AppState {
     url: string | null;
     /** the seed by name ("custom phrase" for a phrase): work.json never holds a phrase */
     device: { model: string; seed: string; passphrase: boolean } | null;
+    /** kept off the bridge (a seeded app): no device of another session shows up in it */
+    isolated?: boolean;
     tools: ToolsCheck | null;
 }
 export interface BackendState {
@@ -104,6 +117,15 @@ export interface Work {
     sides: Record<string, { sha: string; profile: Profile }>;
     apps: Partial<Record<Target, AppState>>;
     backend?: BackendState;
+    /** the last state suite-states applied, with its check (counts only) */
+    state?: {
+        name: string;
+        mode: 'seed' | 'device';
+        target: Target;
+        appliedAt: string;
+        ok: boolean;
+        check: { accounts: Record<string, number>; devices: number; selectedDevice: boolean; route: string | null };
+    };
 }
 
 type Obj = Record<string, unknown>;
@@ -147,6 +169,7 @@ export const parseWork = (text: string, file: string): Work => {
     if (!isObj(v.apps) || !Object.entries(v.apps).every(([t, a]) => (t === 'web' || t === 'desktop') && isApp(a)))
         return bad('apps');
     if (v.backend !== undefined && !isBackend(v.backend)) return bad('backend');
+    if (v.state !== undefined && !(isObj(v.state) && isStr(v.state.name) && isObj(v.state.check))) return bad('state');
     if (v.pr !== undefined && !(isObj(v.pr) && isStr(v.pr.head) && isStr(v.pr.base))) return bad('pr');
 
     return v as unknown as Work;
@@ -275,6 +298,20 @@ export const setUpDevice = async (
             log(`device setup failed (${(e as Error).message}): once more`);
             await sleep(3000);
         }
+    }
+};
+
+/** Web Suite's bridge transport (transport-common BridgeTransport: http://127.0.0.1:21328), by both host names. */
+export const BRIDGE_URLS = ['http://127.0.0.1:21328/*', 'http://localhost:21328/*'];
+/** The emulator off, the bridge left answering: an app on it finds no device. Without a tenv container: nothing. */
+export const stopEmulator = async (log: Log = say): Promise<void> => {
+    if (!(await tcpOpen(PORTS.controller))) return;
+    const c = await tenvConnect(30000, () => {});
+    try {
+        await c.request('emulator-stop');
+        log('emulator stopped: the app finds no device on the bridge');
+    } finally {
+        c.close();
     }
 };
 
@@ -464,6 +501,12 @@ export interface LaunchOptions {
     target: Target;
     profile: Profile;
     device: { model: string; seed: string; passphrase: boolean } | null;
+    /**
+     * Keep the app off the bridge (issue #1 Q3), for a state seeded without a device: web blocks the bridge's URL in
+     * the keeper; desktop, whose main process reaches the bridge where CDP cannot block it, holds the emulator with
+     * the emulator stopped instead.
+     */
+    isolate?: boolean;
     minutes: number;
     keepProfile: boolean;
     log?: Log;
@@ -493,7 +536,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
     const driver = DRIVER[o.target];
     const machineKey = driver.key(out);
     const key = appKey(out);
-    const emuKey = o.device ? key : null;
+    const emuKey = o.device || (o.isolate && o.target === 'desktop') ? key : null;
     // Until the driver holds them, the machine and the emulator are this process's, taken mode=lease (stale by age
     // only, after 45 min): a kill meanwhile (a tool's timeout, Ctrl-C) frees them here instead.
     let handedOver = false;
@@ -533,6 +576,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
             minutes: o.minutes,
             url,
             device: o.device ? { ...o.device, seed: seedLabel(o.device.seed) } : null,
+            ...(o.isolate ? { isolated: true } : {}),
             tools: null,
         };
         for (;;) {
@@ -547,6 +591,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
             });
             try {
                 if (o.device) await setUpDevice(record.clone, o.device.model, o.device.seed, o.device.passphrase, log);
+                else if (emuKey) await stopEmulator(log);
             } catch (e) {
                 releaseResources(machineKey, emuKey);
                 throw e;
@@ -595,7 +640,9 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
                     path.join(import.meta.dirname, 'app-keeper.ts'),
                     '--out',
                     out,
-                    ...(url ? ['--init', GATE_SCRIPT, '--navigate', url] : []),
+                    ...(url ? ['--init', GATE_SCRIPT] : []),
+                    ...(url && o.isolate ? BRIDGE_URLS.flatMap(u => ['--block', u]) : []),
+                    ...(url ? ['--navigate', url] : []),
                 ],
                 { cwd: o.work, env: process.env, logFile: keeperLog },
             );
@@ -642,8 +689,26 @@ export const quit = async (work: string, target: Target, log: Log = say): Promis
         CDP_PORT_KEY: appKey(out),
         TENV_EMULATOR_KEY: appKey(out),
     };
-    const child = spawn('bash', [DRIVER[target].script, 'quit', out], { cwd, env, stdio: 'inherit' });
-    const code = await waitExit(child);
+    const driver = (verb: 'quit' | 'release'): Promise<number> =>
+        waitExit(spawn('bash', [DRIVER[target].script, verb, out], { cwd, env, stdio: 'inherit' }));
+    let code = await driver('quit');
+    // The driver gives the app 15 s to quit. One that takes longer still runs in the driver's process group (spawned
+    // detached, so the group is the driver's pid): end the group, then free what its driver held.
+    if (code !== 0 && app && isAlive(app.driverPid)) {
+        log(`the ${target} app did not quit in time: ending its process group`);
+        const group = (signal: NodeJS.Signals): void => {
+            try {
+                process.kill(-app.driverPid, signal);
+            } catch {
+                // the group is gone
+            }
+        };
+        group('SIGTERM');
+        for (let i = 0; i < 20 && isAlive(app.driverPid); i++) await sleep(500);
+        if (isAlive(app.driverPid)) group('SIGKILL');
+        await sleep(500);
+        code = isAlive(app.driverPid) ? code : await driver('release');
+    }
     if (app) fs.rmSync(path.join(app.clone, '.perf-ab-users', `${app.driverPid}.json`), { force: true });
     if (code !== 0) throw new PrepError(`quit failed (exit ${code}): the app may still run`, 1);
     if (w)

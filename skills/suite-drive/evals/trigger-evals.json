@@ -1,0 +1,36 @@
+[
+  {
+    "query": "the PR build is running on 9222, click through the send form and tell me which test ids it renders",
+    "should_trigger": true
+  },
+  {
+    "query": "explore the desktop build in the chrome devtools MCP and check what the store holds after a reconnect",
+    "should_trigger": true
+  },
+  { "query": "count how many account syncs happen on base vs PR when the backend reconnects", "should_trigger": true },
+  {
+    "query": "use the suite.* automation tools to go to the eth account and read its balance from state",
+    "should_trigger": true
+  },
+  {
+    "query": "drive the running web app with the playwright MCP and confirm the passphrase on the emulator",
+    "should_trigger": true
+  },
+  { "query": "are there console errors when I open the staking page in this build?", "should_trigger": true },
+  { "query": "list_3p_developer_tools shows nothing on the suite page, why?", "should_trigger": true },
+  {
+    "query": "how many getAccountInfo calls does the mock get between these two steps on desktop?",
+    "should_trigger": true
+  },
+  { "query": "trace the account switch in the devtools MCP and tell me how long it took", "should_trigger": false },
+  { "query": "launch the PR's desktop build with an emulator", "should_trigger": false },
+  { "query": "record a clip of the onboarding flow on both builds", "should_trigger": false },
+  { "query": "fix the failing e2e test send-doge.test.ts", "should_trigger": false },
+  { "query": "add a new tool to suite/automation-tools that lists open modals", "should_trigger": false },
+  { "query": "debug the suite-native app with flipper", "should_trigger": false },
+  {
+    "query": "open the deployed dev preview of the branch and take a screenshot of the dashboard",
+    "should_trigger": false
+  },
+  { "query": "profile re-renders of the accounts list with React DevTools", "should_trigger": false }
+]
