@@ -24,7 +24,8 @@
  * --port=<n> that port. The session's pid, port and URL go to <run>/open-<side>.json; the web
  * profile is per run and side. It registers as a user of the clone it serves and, with
  * device=emulator, holds the emulator until it closes (before the port: the lock order; port 9222 is waited for
- * first while holding nothing, so the emulator is never held idle while another session's app has the port) — it never
+ * first while holding nothing, and with the emulator held for 5 minutes at most, so the emulator is never held idle
+ * for long while another session's app has the port) — it never
  * takes the machine slot, so another run's timing session next to it sees its CPU as load.
  */
 import fs from 'node:fs';
@@ -33,6 +34,7 @@ import path from 'node:path';
 import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.mjs';
 import { launch } from './launch.mjs';
 import { LEASES, acquire, busyWith, holderText, cloneOf, useClone, waitFree } from './locks.mjs';
+import { HOLD_WAIT_MS } from '../../../shared/suite-env.ts';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -65,16 +67,23 @@ const busy = port =>
     });
 
 const cdpInfo = () => ({ kind: 'explore', run: RUN_ID, label: `open ${side.key}` });
-/** Port 9222's lease, waited for while another session's app or exploration has it; held until this process exits. */
-const holdCdp = async () => {
+class HeldTooLong extends Error {}
+let cdpHeld = false;
+/**
+ * Port 9222's lease, waited for while another session's app or exploration has it (until `deadline`, then
+ * HeldTooLong); held until this process exits.
+ */
+const holdCdp = async (deadline = Infinity) => {
     let next = 0;
     await acquire('cdp', cdpInfo(), {
         onWait: w => {
+            if (Date.now() > deadline) throw new HeldTooLong();
             if (Date.now() < next) return;
             next = Date.now() + 30000;
             log(`waiting for CDP port 9222 · ${holderText(w.holder)} (--port=auto takes the next free port instead)`);
         },
     });
+    cdpHeld = true;
 };
 /**
  * The CDP port: 9222 under its lease (default); with --port=auto 9222 when nobody has it, else the first free one
@@ -94,7 +103,7 @@ const pickPort = async () => {
         throw new Error('no free port in 9223-9299');
     }
     const p = args.port ? Number(args.port) : 9222;
-    if (p === 9222) await holdCdp();
+    if (p === 9222 && !cdpHeld) await holdCdp();
     if (await busy(p))
         throw new Error(
             `127.0.0.1:${p} already answers and no session of these skills holds it (a Chrome with remote debugging?) — stop it, or pass --port=auto to take the next free one`,
@@ -111,22 +120,36 @@ const main = async () => {
         label: `open ${side.key}`,
     });
     if (device === 'emulator' && !(run.emulator && run.emulator.prepare === false)) {
-        // port 9222 waited for while holding nothing (Q1): the emulator is never held idle for another session's app
-        if (args.port === undefined || Number(args.port) === 9222)
-            await waitFree(LEASES.cdp, `open:${RUN_ID}:${side.key}:${process.pid}`, log);
-        let next = 0;
-        await acquire(
-            'emulator',
-            { kind: 'explore', run: RUN_ID, label: `open ${side.key}` },
-            {
-                onWait: w => {
-                    if (Date.now() < next) return;
-                    next = Date.now() + 30000;
-                    log(`waiting for the emulator · ${holderText(w.holder)}`);
+        // Q1: port 9222 waited for while holding nothing, then the emulator, then the port (the lock order), waited for
+        // with the emulator held for HOLD_WAIT_MS at most: then the emulator goes back until the port is free again
+        const on9222 = args.port === undefined || Number(args.port) === 9222;
+        for (;;) {
+            if (on9222) await waitFree(LEASES.cdp, `open:${RUN_ID}:${side.key}:${process.pid}`, log);
+            let next = 0;
+            const emulator = await acquire(
+                'emulator',
+                { kind: 'explore', run: RUN_ID, label: `open ${side.key}` },
+                {
+                    onWait: w => {
+                        if (Date.now() < next) return;
+                        next = Date.now() + 30000;
+                        log(`waiting for the emulator · ${holderText(w.holder)}`);
+                    },
                 },
-            },
-        );
-        log('emulator', JSON.stringify(await (await import('./tenv.mjs')).prepare(run.emulator || {})));
+            );
+            log('emulator', JSON.stringify(await (await import('./tenv.mjs')).prepare(run.emulator || {})));
+            if (!on9222) break;
+            try {
+                await holdCdp(Date.now() + HOLD_WAIT_MS);
+                break;
+            } catch (e) {
+                if (!(e instanceof HeldTooLong)) throw e;
+                emulator.release();
+                log(
+                    `CDP port 9222 stayed busy for ${Math.round(HOLD_WAIT_MS / 60000)} min: the emulator goes back until it is free`,
+                );
+            }
+        }
     }
     const { port: PORT, portLock } = await pickPort();
     if (PORT !== 9222)

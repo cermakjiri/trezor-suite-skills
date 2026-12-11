@@ -70,12 +70,12 @@ sides differ — the guide markdown is bundled, but only a scenario that opens t
 
 **What the build sees.** The webpack config loads `<repo>/.env.local` through dotenv
 (`packages/suite/webpack/env.ts`); a developer's `.env.local` (TanStack devtools, transport ping,
-codesign…) would reach every build. The checkout clones it along, so the rig renames it to
-`.env.local.perf-ab-ignored` in the clone and scrubs the same knobs from the environment
+codesign…) would reach every build. The checkout clones it along, so the build renames it to
+`.env.local.suite-build-ignored` in the clone and scrubs the same knobs from the environment
 (`INSTRUMENT_CODE`, `NODE_ENV`, `IS_CODESIGN_BUILD`, `TANSTACK_REACT_QUERY_DEV_TOOLS`,
 `TRANSPORT_BROWSER_PING`, `ASSET_PREFIX`, `TEST_BUILD`, …, `SENTRY_AUTH_TOKEN=''`), then sets the
-profile's. Node is the revision's `.nvmrc` one when nvm has it (else the running Node, on both sides,
-with a warning).
+profile's. Node is the revision's `.nvmrc` one when nvm has it (else the newest installed Node of its
+major, on both sides; `preflight.mjs` warns).
 
 **Installs.** Offline from the checkout's `.yarn/cache` first. A target branch newer than the
 checkout locks packages that cache never saw (`YN0080 … blocked`): the rig then installs again with
@@ -92,9 +92,10 @@ with `enableMirror` off yarn names cache files by cache key (`<pkg>-10.zip`) ins
 fails, run `build.mjs` with the sandbox off.
 
 **Variants.** A side with a `patch` (a reverted hunk, a tweaked constant) gets the patch committed in
-its clone with a fixed identity and the base commit's date — the same patch on the same base gives the
-same commit, and that commit is what its bundle carries (`side.buildSha`), so a variant is told apart
-from its base without a marker too.
+the main checkout (`refs/suite-env/variants/<sha12>-<variant>`) with a fixed identity, message and the
+base commit's date — the same patch on the same base gives the same commit whatever the side calls it,
+and that commit names its clone and is what its bundle carries (`side.buildSha`), so a variant is told
+apart from its base without a marker too.
 
 ## Profiles: what is built
 
@@ -222,7 +223,7 @@ Several runs can share the machine — several agents, several PRs, web and desk
 | Shared                         | Guarded by                                                                                                                                                                                                                                                  | So                                                                                                                                                                                                                                                    |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | the CPU, for measuring         | the **machine slot** (`$PERF_AB_HOME/locks/machine`): every page session, any role, and every yarn step of a build; it is also the other skills' heavy-work lock (`/private/tmp/claude/perf-heavy.lock`: their builds, app checks, recordings, bundle A/Bs) | one at a time per machine, first come first served; sessions of several plans interleave, a build step slots in between two sessions; a session waiting shows stage `queued` (status, plan heartbeat), and its wait is left out of the ETA's overhead |
-| a clone                        | `locks/clone-<name>` while building it; `<clone>/.perf-ab-users/` while a session or exploration serves it                                                                                                                                                  | a run needing the same commit waits, then finds it built; `--rebuild` and `cleanup.mjs` refuse a clone in use                                                                                                                                         |
+| a clone                        | `locks/clone-<name>` while building it; `<clone>/.perf-ab-users/` while a session or exploration serves it                                                                                                                                                  | a run needing the same commit waits, then finds it built; a build that is not cached and `cleanup.mjs` refuse a clone in use                                                                                                                          |
 | the emulator (trezor-user-env) | `locks/emulator`, taken after the machine slot; also the other skills' emulator lease (`/private/tmp/claude/tenv-emulator.lock`)                                                                                                                            | sessions take turns; an exploration holds it while open; `tenv.mjs down/prepare` refuse while someone else holds it                                                                                                                                   |
 | CDP port 9222                  | the **cdp lease** (`/private/tmp/claude/cdp-9222.lock`, shared with the other skills' app launchers), held by `open.mjs` for as long as it is open                                                                                                          | a second exploration, or another skill's app, waits for it; `--port=auto` takes the next free port instead (the MCPs as configured attach to 9222 only)                                                                                               |
 | run state                      | one folder per run; desktop profiles `apps/<run>-<side>`, web exploration profiles `profiles/<run>-web-<side>`, `<run>/open-<side>.json`                                                                                                                    | nothing per-run is shared                                                                                                                                                                                                                             |

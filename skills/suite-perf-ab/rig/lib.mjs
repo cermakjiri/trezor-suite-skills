@@ -187,17 +187,10 @@ export const playwright = repo => importFromRepo(repo, 'playwright-core');
  *            leaves CI), so its codesign check rejects it: no message-system banners on either side.
  *   preview  IS_CODESIGN_BUILD unset — what CI previews (dev.suite.sldev.cz) and the e2e builds are.
  */
+// `shared`: the profile of shared/builds.ts that builds it (which sets the variables), and names its clones
 export const PROFILES = {
-    release: {
-        env: { IS_CODESIGN_BUILD: 'true' },
-        codesign: true,
-        about: 'IS_CODESIGN_BUILD=true, as released: no redux-logger, production endpoints',
-    },
-    preview: {
-        env: {},
-        codesign: false,
-        about: 'IS_CODESIGN_BUILD unset, as CI previews: redux-logger on every dispatch, develop endpoints',
-    },
+    release: { codesign: true, shared: 'release' },
+    preview: { codesign: false, shared: 'plain' },
 };
 export const DEFAULT_PROFILE = 'release';
 /** The run's build profile: --profile, run.json build.profile, else release. */

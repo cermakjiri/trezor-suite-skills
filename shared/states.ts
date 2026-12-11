@@ -532,8 +532,9 @@ const seedInto = async (
 
 /**
  * Seeds a named state into an app that is already up (record-changes' setup: its rig launched the app): the state's
- * remembered wallets through suite.seed, its networks on their default backends, then Home. The page needs the
- * automation tools on; the app should be kept off the bridge (RC_DEVICE=none).
+ * remembered wallets through suite.seed, its networks on their default backends, then Home. A state's mock backend
+ * is not started: its accounts sync with the live backends (as record-changes' synthetic wallets always have). The page
+ * needs the automation tools on; the app should be kept off the bridge (RC_DEVICE=none).
  */
 export const seedNamed = async (
     page: Page,

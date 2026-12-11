@@ -27,6 +27,7 @@ import { parseArgs } from 'node:util';
 import { isObj, isStr } from './guards.ts';
 import {
     type BuildRecord,
+    PROFILES,
     type PrRevisions,
     type Profile,
     type Target,
@@ -294,6 +295,14 @@ export const releaseResources = (machineKey: string, emuKey: string | null): voi
 };
 
 // ------------------------------------------------------------------ device
+/** --profile for builds an app is driven in: the automation tools are off in a codesign (release) build. */
+const toolsProfile = (v: string | undefined): Profile => {
+    const p = parseProfile(v);
+    if (PROFILES[p].codesign)
+        throw new PrepError(`--profile ${p} is a codesign build, which has no automation tools: e2e or plain`, 2);
+
+    return p;
+};
 export const resolveSeed = (seed: string | undefined): string => {
     const s = (seed ?? 'mnemonic_all').trim();
     if (s.includes(' ') || MNEMONICS[s]) return s;
@@ -932,7 +941,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 if (!arg || !/^\d+$/.test(arg)) break;
                 const work = checkWork(o.work);
                 const repo = repoOf(o.repo);
-                const profile = parseProfile(o.profile);
+                const profile = toolsProfile(o.profile);
                 const targets = parseTargets(o.target ?? 'web,desktop');
                 const pr = await prRevisions(repo, Number(arg), { rebased: o.rebased });
                 const sides: Record<string, string> = { base: pr.base, pr: pr.head };
@@ -973,7 +982,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     repo,
                     sha: await resolveRev(repo, arg),
                     targets: parseTargets(o.target),
-                    profile: parseProfile(o.profile),
+                    profile: toolsProfile(o.profile),
                 });
                 say(r.clone);
 
@@ -988,7 +997,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     repo: w?.repo ?? repoOf(o.repo),
                     ref: arg,
                     target: oneTarget(o.target),
-                    profile: parseProfile(o.profile),
+                    profile: toolsProfile(o.profile),
                     device: o.device ? { model: o.device, seed: resolveSeed(o.seed), passphrase: o.passphrase } : null,
                     minutes: minutesOf(o.minutes, 90),
                     keepProfile: o['keep-profile'],

@@ -88,7 +88,8 @@ const main = async () => {
         add('checkout', 'fail', e.message);
     }
     if (repo) {
-        const b = nvmrcNode(repo);
+        // the pick shared/builds.ts makes: .nvmrc's, else the newest installed of its major
+        const b = nvmrcNode(repo, { sameMajor: true });
         const nvm = b.want;
         const sameMajor = !nvm || nvm.split('.')[0] === process.versions.node.split('.')[0];
         add(
@@ -101,7 +102,7 @@ const main = async () => {
             b.exact ? 'ok' : 'warn',
             b.exact
                 ? `${b.version} ${b.bin} (builds use each revision's .nvmrc Node)`
-                : `.nvmrc ${b.want} is not installed — builds would use ${process.version} (nvm install ${b.want})`,
+                : `.nvmrc ${b.want} is not installed — builds would use ${b.version} (nvm install ${b.want})`,
         );
         try {
             const pw = readJson(resolveFromRepo(repo, 'playwright-core/package.json')).version;

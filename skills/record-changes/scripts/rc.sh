@@ -70,7 +70,8 @@ step() { echo; echo "== $* =="; }
 abs() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac; }
 
 # How far a revision is behind the target branch. A clip of a stale base proves little about what will merge,
-# and an old base often needs node_modules the checkout no longer has. Prints a rebase suggestion past the limit.
+# and an old base may need packages the main checkout's yarn cache lacks (the build fetches them). Prints a rebase
+# suggestion past the limit.
 behind_check() {
   local rev="$1" target="${2:-origin/develop}" max="${RC_BEHIND_MAX:-100}" n days base
   git -C "$WT" rev-parse -q --verify "$rev^{commit}" >/dev/null || { echo "behind: unknown revision $rev" >&2; return 2; }
@@ -125,6 +126,24 @@ need_target() {
 need_label() {
   [[ "${1:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "a label is lowercase letters, digits and dashes"
   LABEL="$1"
+}
+
+# A build waits for the machine, which this WORK's own app (web or desktop) holds for as long as it is up: it would
+# wait for `rc.sh quit` instead of building.
+need_apps_down() {
+  local k
+  for k in "web:$WORK/web" "e2e:$WORK/desktop"; do
+    heavy_holds "$k" && die "this WORK's app ($k) is up or starting and holds the machine a build needs: rc.sh quit $WORK first" 1
+  done
+  return 0
+}
+
+# use_clone <clone> <pid>: <pid> serves the clone's build (shared/lock.ts cloneUsers), so no build, builds rm or
+# cleanup.mjs takes the clone from under it; the entry goes with the process.
+use_clone() {
+  mkdir -p "$1/.perf-ab-users" &&
+    printf '{"pid":%s,"since":"%s","kind":"record","label":"record-changes %s (%s)","run":"%s"}\n' \
+      "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$LABEL" "$TARGET" "$WORK" > "$1/.perf-ab-users/$2.json"
 }
 
 # flow_name <file>: flow-send.mjs → send
@@ -182,16 +201,31 @@ label_clone() {
 # its driver has the app up and takes them over; if it stops before that, they are freed here.
 RC_HOLD=""
 hold_machine_and_emulator() { # key, then whether the emulator is needed (1/0)
+  local out rc
   RC_HOLD="$1"
-  # First another session's app or exploration on :9222, waited for before the machine and never while holding it
-  # (the driver takes the port once the device is up), then the machine.
-  step "CDP port 9222, then the machine"
-  app_machine_take "$RC_HOLD" "record-changes $LABEL ($TARGET) in $WT" "$CDP_PORT_KEY"
-  if [ "$2" = 1 ]; then
+  while :; do
+    # First another session's app or exploration on :9222, waited for before the machine and never while holding it
+    # (the driver takes the port once the device is up), then the machine.
+    step "CDP port 9222, then the machine"
+    app_machine_take "$RC_HOLD" "record-changes $LABEL ($TARGET) in $WT" "$CDP_PORT_KEY"
+    [ "$2" = 1 ] || return 0
+    # The emulator without waiting while the machine is held (Q1): when another session has it, the machine goes back
+    # until the emulator is free, then both are taken again.
     step "emulator"
-    emulator_acquire "$TENV_EMULATOR_KEY" "record-changes $LABEL in $WORK"
-    emulator_keepalive "$TENV_EMULATOR_KEY"
-  fi
+    out="$(shared_node lock acquire "$TENV_EMULATOR_KEY" "record-changes $LABEL in $WORK" --lock emulator --pid "$$" \
+      ${WT:+--wt "$WT"} --no-wait 2>&1)"
+    rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out"
+    if [ "$rc" = 0 ]; then
+      emulator_keepalive "$TENV_EMULATOR_KEY"
+      return 0
+    fi
+    case "$out" in *"[lock] BUSY"*) ;; *) exit "$rc" ;; esac
+    heavy_keepalive_stop
+    heavy_release "$RC_HOLD" >/dev/null
+    echo "the emulator is busy ($(emulator_owner)): the machine goes back while this run waits for it"
+    shared_node lock wait-free "$TENV_EMULATOR_KEY" --lock emulator || exit $?
+  done
 }
 handed_over() {
   heavy_keepalive_stop
@@ -311,6 +345,7 @@ case "$CMD" in
     need_work "${1:-}"; need_target "${2:-}"
     PAIR="${3:-}"; BEFORE="${4:-}"; AFTER="${5:-}"
     [ -n "$BEFORE" ] || die "usage: rc.sh pair <WORK> <web|desktop> <pair> <before-rev> [after-rev]"
+    need_apps_down
     behind_check "${AFTER:-HEAD}" "${RC_TARGET_BRANCH:-origin/develop}"
     need_label "$PAIR-before"; build_at "$BEFORE" || exit 1
     need_label "$PAIR-after"; build_at "$AFTER" || exit 1
@@ -318,6 +353,7 @@ case "$CMD" in
 
   build)
     need_work "${1:-}"; need_target "${2:-}"; need_label "${3:-}"
+    need_apps_down
     build_at "${4:-}" || exit 1
     ;;
 
@@ -435,6 +471,7 @@ case "$CMD" in
     hold_machine_and_emulator "$APP_KEY" "$NEED_EMULATOR"
     step "build"
     CLONE="$(label_clone)" || exit 1
+    use_clone "$CLONE" "$$" || die "cannot register in $CLONE/.perf-ab-users"
     echo "using $TARGET build $LABEL @ $(cat "$STORE/$LABEL.rev") ($CLONE)"
     mkdir -p "$OUT" || die "cannot create $OUT"
     printf '%s\n' "$CLONE" > "$OUT/clone"
@@ -484,6 +521,8 @@ case "$CMD" in
     echo $! > "$OUT/driver.pid"
     disown
     set +m
+    # the driver serves the clone for the app's whole life
+    use_clone "$CLONE" "$(cat "$OUT/driver.pid")" || die "cannot register in $CLONE/.perf-ab-users"
     # `wait` polls for the port, CDP and the browser; it cannot tell that the driver already gave up (a port held by
     # someone else still answers). So watch the driver beside it and stop at once when it exits.
     WAIT_LOG="$WORK/logs/wait-$LABEL.log"

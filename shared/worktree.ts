@@ -25,7 +25,7 @@
  *   node worktree.ts clone --from CHECKOUT --to DEST
  *   node worktree.ts fetch --repo DIR -- <git fetch arguments>
  */
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { type ChildProcess, type SpawnOptions, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -270,6 +270,42 @@ export interface InstallResult {
     out: string;
     logFile: string | null;
 }
+// ------------------------------------------------------------------ build steps' processes
+/** The process groups of the steps this process runs (yarn, and the webpack under it). */
+const stepGroups = new Set<number>();
+let signalsWatched = false;
+/**
+ * A build step in its own process group, ended with this process: a build that is killed (its exit handlers free its
+ * clone and machine locks) leaves no webpack writing into the clone or loading the machine. A signal ends this process
+ * (and so its steps) unless the caller has a handler of its own, which then decides.
+ */
+export const spawnStep = (cmd: string, argv: string[], o: SpawnOptions): ChildProcess => {
+    if (!signalsWatched) {
+        signalsWatched = true;
+        process.on('exit', () => {
+            for (const pid of stepGroups) {
+                try {
+                    process.kill(-pid, 'SIGTERM');
+                } catch {
+                    // the group is gone
+                }
+            }
+        });
+        for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+            process.on(s, () => {
+                if (process.listenerCount(s) === 1) process.exit(128 + (os.constants.signals[s] ?? 1));
+            });
+    }
+    const child = spawn(cmd, argv, { ...o, detached: true });
+    const { pid } = child;
+    if (pid) {
+        stepGroups.add(pid);
+        child.once('exit', () => stepGroups.delete(pid));
+    }
+
+    return child;
+};
+
 /** Run yarn without blocking the event loop; its output goes to logFile (or is collected) and comes back with the code. */
 const runYarn = (
     o: Pick<InstallOptions, 'repo' | 'node' | 'baseEnv' | 'env'>,
@@ -285,13 +321,13 @@ const runYarn = (
 
     return new Promise(resolve => {
         let out = '';
-        const child = spawn(o.node ?? process.execPath, [yarnPathOf(o.repo), ...argv], {
+        const child = spawnStep(o.node ?? process.execPath, [yarnPathOf(o.repo), ...argv], {
             cwd: o.repo,
             env,
             stdio: ['ignore', 'pipe', 'pipe'],
         });
-        child.stdout.on('data', d => (out += d));
-        child.stderr.on('data', d => (out += d));
+        child.stdout?.on('data', d => (out += d));
+        child.stderr?.on('data', d => (out += d));
         const done = (code: number): void => {
             if (logFile) {
                 fs.mkdirSync(path.dirname(logFile), { recursive: true });

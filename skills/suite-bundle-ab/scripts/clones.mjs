@@ -131,12 +131,20 @@ const recoverStalePark = clone => {
 };
 
 // ------------------------------------------------------------------ prepare
-/** A clone of the commit in the shared build cache, with its install: the rig's release first, then plain, then e2e. */
-const rigCloneOf = sha => {
+const servingText = (clone, users) =>
+    `${path.basename(clone)} serves an app (${users.map(u => `${u.label || u.kind || 'a process'} pid ${u.pid}`).join(', ')}): parking its build dir would pull it from under that session`;
+/**
+ * A clone of the commit in the shared build cache, with its install, that serves no app: the rig's release first,
+ * then plain, then e2e. `busy` collects the ones an app has.
+ */
+const rigCloneOf = (sha, busy) => {
     for (const profile of ['release', 'plain', 'e2e']) {
         const clone = path.join(perfHome(), 'clones', `${sha.slice(0, 12)}.${profile}`);
         const rec = readRecord(clone);
-        if (rec && rec.sha === sha && (rec.installedAt || Object.keys(rec.targets).length)) return clone;
+        if (!rec || rec.sha !== sha || !(rec.installedAt || Object.keys(rec.targets).length)) continue;
+        const users = cloneUsers(clone);
+        if (!users.length) return clone;
+        busy.push(servingText(clone, users));
     }
 
     return null;
@@ -158,10 +166,13 @@ const prepare = async () => {
     if (!['auto', 'rig', 'fresh'].includes(source)) fail(`--source is auto, rig or fresh, not ${source}`);
     const doInstall = opt.install && !opt['no-install'];
     const platforms = opt.platforms.split(/[\s,]+/).filter(Boolean);
-    let clone = source === 'fresh' ? null : rigCloneOf(sha);
+    const busy = [];
+    let clone = source === 'fresh' ? null : rigCloneOf(sha, busy);
     if (!clone && source === 'rig')
         fail(
-            `the build cache has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`,
+            busy.length
+                ? `${busy.join('; ')} — wait for it to end`
+                : `the build cache has no clone of ${sha.slice(0, 12)} in ${path.join(perfHome(), 'clones')} (use --clones fresh)`,
         );
     if (!clone) {
         // an install-only clone of the shared build cache: its clone, checkout, clean and install are
@@ -177,6 +188,8 @@ const prepare = async () => {
                 log: say,
             })
         ).clone;
+        const users = cloneUsers(clone);
+        if (users.length) fail(`${servingText(clone, users)} — wait for it to end`);
     }
     const logDir = path.join(BUNDLE_HOME, 'logs', sha.slice(0, 12));
     fs.mkdirSync(logDir, { recursive: true });
@@ -218,12 +231,13 @@ const build = async () => {
     const { clone, sha, platform, label, out } = opt;
     if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out)
         fail('build needs --clone --sha --platform web|desktop|desktop-main --label --out');
-    const users = cloneUsers(clone);
-    if (users.length)
-        fail(
-            `a suite-perf-ab session is serving ${clone}'s build (pids ${users.map(u => u.pid).join(', ')}); parking it would pull it from under that session — wait, or use --clones fresh`,
-        );
     const outDir = path.resolve(out);
+    // before waiting for the clone and the machine, and again right before parking: an app may have started meanwhile
+    const refuseServed = () => {
+        const users = cloneUsers(clone);
+        if (users.length) fail(`${servingText(clone, users)} — wait for it to end, then run again`);
+    };
+    refuseServed();
     await withCloneLock(clone, `bundle-ab build ${label}/${platform}`, async () => {
         recoverStalePark(clone);
         // the slot before parking: a rig clone's build stays in place while this waits its turn
@@ -236,6 +250,8 @@ const build = async () => {
                       onWait: ({ holder }) => sayOnce(`waiting for the machine slot: ${holderText(holder)}`),
                   },
               );
+        // fail() exits: the exit handlers drop the slot and the clone lock
+        refuseServed();
         let child = null;
         let interrupted = null;
         // On a signal the build is stopped first, then the parked dir comes back (finally below).

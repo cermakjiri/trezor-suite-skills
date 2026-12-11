@@ -45,10 +45,12 @@ checks them).
   the run) or ask the user; do not kill someone else's app.
 - **The emulator: reuse it or start one, without asking.** `run` reuses whatever emulator container
   is up (this rig's, `tenv.sh`'s, another session's) and starts its own when none is. There is only
-  ever one, since Suite always talks to the bridge on 21328. With a device or a chain, `run` holds the
-  emulator from before its wipe until `rc.sh quit`, so the sessions of these skills (record-changes,
-  perf-code-splitting's checks, suite-perf-ab, suite-bundle-ab) wait for each other instead of wiping
-  it under each other; it prints `[lock] waiting … for the emulator, held by:` meanwhile. When `run`
+  ever one, since Suite always talks to the bridge on 21328. With a device or a chain (and desktop
+  with `RC_DEVICE=none`, which stops it), `run` holds the emulator from before its wipe until
+  `rc.sh quit`, so the sessions of these skills (record-changes, perf-code-splitting's checks,
+  suite-perf-ab, suite-bundle-ab) wait for each other instead of wiping it under each other. While
+  another session has it, `run` gives the machine back and waits for the emulator holding nothing
+  (`the emulator is busy (…)`), then takes both again. When `run`
   still warns that another app is on the bridge, that app is outside these skills (a manual Suite, a
   Playwright e2e run): go on, check the clip and record again if it shows a disconnect.
   `RC_DEVICE_KEEP=1` uses the running emulator as it is, with no wipe or re-seed. That is fine for
@@ -77,11 +79,9 @@ checks them).
 - **Check how far behind the target it is**: `rc.sh behind <after-sha>` (`pair` runs it too).
   Past `RC_BEHIND_MAX` (default 100 commits) it says SUGGEST REBASE. Then ask the user, up front,
   whether to rebase the branch first, because rebasing rewrites it and needs a force-push. Without a
-  yes, record as it is and say in the comment which base the clips ran on. A far-behind branch also
-  tends to need dependencies the checkout no longer has installed: build from a worktree whose
-  `yarn.lock` matches the revision. Copy the generated, gitignored assets
-  (`suite-common/message-system/files/config.v1.*`, `suite/app-assets/files/{browser-detection,favicon.js,guide}`)
-  from a sibling checkout, or the build fails with "Module not found".
+  yes, record as it is and say in the comment which base the clips ran on. An old base builds as it
+  is: the build cache installs each revision for its own `yarn.lock` (fetching what the main checkout's
+  cache lacks) and regenerates the generated, gitignored assets.
 - If the branch is rebased while you work, the SHAs are gone. Resolve them again from `git log`
   before any rebuild, and say in the PR comment which clips were recorded against the old base.
 

@@ -3,19 +3,19 @@
  * cached by commit, variant and build profile: a second run against the same base reuses its build.
  *
  *   node build.mjs --run=<name|dir> [--targets=web|desktop|web,desktop] [--sides=A,B]
- *        [--profile=release|preview] [--rebuild] [--network-install] [--node=<binary>] [--slot=off]
- *        [--repo=<checkout>]
+ *        [--profile=release|preview] [--rebuild] [--network-install] [--repo=<checkout>]
  *
  * First the revisions: run.json `base` (revs.mjs) must say the feature branch is up to date with its
  * target branch, or that being behind was accepted. Without a `base` (sides written by hand: an A/A
  * run, a variant) it says so and goes on.
  *
  * Per side, CI's recipe (.github/workflows/build-suite-web.yml, build-suite-desktop-e2e.yml) in a
- * clone of the main checkout:
+ * clone of the main checkout, by the build cache every skill shares (shared/builds.ts):
  *   clone         clonefile.py (suite-skills shared/): APFS clonefile of the checkout, ~20 s
  *   checkout      git checkout --force --detach <sha>. A `patch` (a variant: a reverted hunk, a tweaked
- *                 constant) is applied and committed with a fixed author and date, so the variant has a
- *                 deterministic commit of its own, and that is what its bundle carries. .env.local
+ *                 constant) is first committed in the main checkout with a fixed author, message and date,
+ *                 so the variant has a deterministic commit of its own, and that is what its bundle
+ *                 carries. .env.local
  *                 (inherited from the checkout, read by the webpack config through dotenv) is set
  *                 aside: a build sees the rig's environment only
  *   yarn install  offline, --immutable --mode=skip-build, ~3 s (--network-install lets yarn fetch)
@@ -30,14 +30,14 @@
  *                 coverage (rig/fingerprint.mjs); its React Compiler coverage is recorded
  * with SENTRY_AUTH_TOKEN='', every knob a shell or .env.local could leak scrubbed (INSTRUMENT_CODE,
  * NODE_ENV, IS_CODESIGN_BUILD, TANSTACK_REACT_QUERY_DEV_TOOLS, TRANSPORT_BROWSER_PING, ASSET_PREFIX,
- * TEST_BUILD, …), the profile's variables set (lib.mjs PROFILES: release = IS_CODESIGN_BUILD=true, the
- * default; preview = unset), by the Node the revision's .nvmrc pins when nvm has it (else the running
- * Node, with a warning; --node=<binary> overrides).
+ * TEST_BUILD, …), the profile's variables set (shared/builds.ts PROFILES: release = IS_CODESIGN_BUILD=true,
+ * the default; preview, which the shared cache calls plain = unset), by the Node the revision's .nvmrc
+ * pins when nvm has it (else the newest installed Node of its major; preflight.mjs warns).
  *
  * Parallel runs: one build per clone at a time (another run that needs the same commit waits, then
- * finds it built), and every yarn step, the install included, holds the machine slot (rig/locks.mjs), so
- * no install or build runs next to another run's page session. --rebuild refuses a clone that a live session or
- * exploration is serving. --slot=off skips the slot.
+ * finds it built), and every yarn step, the install included, holds the machine slot (shared/lock.ts), so
+ * no install or build runs next to another run's page session. A build that is not cached refuses a clone
+ * that a live session, exploration or recording is serving.
  *
  * Writes sha, buildSha, profile, clone, web, desktop, fingerprint and guide into run.json's sides —
  * a merge-write: the file is read again right before writing and nothing else changes, so edits
@@ -48,16 +48,17 @@
  * --profile with --sides builds just those sides another way: a build-config A/B (the same commit in
  * two profiles); run.json's build.profile then stays the run's, and preflight and the report say the
  * sides differ.
- * Clones live in $PERF_AB_HOME/clones/<sha12>[-<variant>].<profile> (~1-2 GiB of real blocks each once
- * built); cleanup.mjs removes them.
+ * Clones live in $PERF_AB_HOME/clones/<sha12 of the build commit>.<release|plain> (~1-2 GiB of real
+ * blocks each once built), next to the other skills' clones; cleanup.mjs removes them.
  *
  * Progress: steps are numbered per side ("[A 3/7] web build … (last 0:52)", then "… done in 0:53"),
  * a heartbeat line every 30 s of a step (every step's output goes to its log file, never to stdout).
  * $PERF_AB_HOME/timings.json keeps the last durations of every step for the estimates;
  * <run dir>/build-status.json has the side, step, its estimate, any wait and the state for status.mjs.
  *
- * Adding a target (suite-native later): an entry in TARGET below — its prep, its yarn steps, its output
- * dir and check — plus a fingerprint part (fingerprint.mjs partsOf) and a launcher (launch.mjs).
+ * Adding a target (suite-native later): its prep, yarn steps and outputs in shared/builds.ts (TARGET_STEPS,
+ * outputsOf), its output dir and check in TARGET below, a fingerprint part (fingerprint.mjs partsOf) and a
+ * launcher (launch.mjs).
  *
  * Runs inside the Bash sandbox (the clone dir is under ~/.local/share).
  */
@@ -237,7 +238,7 @@ for (const [sig, code] of [
 // targets this invocation built: another side on the same clone (an A/A run) reuses them, --rebuild or not
 const builtNow = new Set();
 // the shared cache (shared/builds.ts) calls the rig's preview profile plain
-const SHARED_PROFILE = PROFILE === 'preview' ? 'plain' : PROFILE;
+const SHARED_PROFILE = PROFILES[PROFILE].shared;
 // what a side needs: computed up front for the estimate, and again when its turn comes
 const jobOf = key => {
     const side = run.sides[key];

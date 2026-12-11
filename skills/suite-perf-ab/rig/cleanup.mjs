@@ -29,9 +29,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { parseArgs, home, readJson, tryJson, exists, log, repoRoot, mainCheckout, git, resolveIn } from './lib.mjs';
+import {
+    parseArgs,
+    home,
+    readJson,
+    tryJson,
+    exists,
+    log,
+    repoRoot,
+    mainCheckout,
+    git,
+    resolveIn,
+    PROFILES,
+} from './lib.mjs';
 import { queue, holderText, cloneUsers } from './locks.mjs';
-import { readRecord } from '../../../shared/builds.ts';
+import { cloneName, readRecord, variantRef } from '../../../shared/builds.ts';
 
 const args = parseArgs();
 const H = home();
@@ -48,6 +60,20 @@ const ls = d =>
               .filter(n => !n.startsWith('.'))
               .map(n => path.join(d, n))
         : [];
+const repo = (() => {
+    try {
+        return mainCheckout(repoRoot(args.repo)) || repoRoot(args.repo);
+    } catch {
+        return null;
+    }
+})();
+const gitOr = argv => {
+    try {
+        return git(argv, repo) || null;
+    } catch {
+        return null;
+    }
+};
 const runs = ls(path.join(H, 'runs'));
 const usedBy = {};
 const add = (name, run) => (usedBy[name] = usedBy[name] || new Set()).add(run);
@@ -60,17 +86,23 @@ for (const r of runs) {
                 const m = p && p.match(/clones\/([^/]+)/);
                 if (m) add(m[1], path.basename(r));
             }
-            // pinned but not built yet: the clone build.mjs will make for it (its naming)
+            // pinned but not built yet: the clone build.mjs will make for it (shared/builds.ts naming)
             const sha = [s.sha, s.rev].find(x => /^[0-9a-f]{40}$/.test(x || ''));
-            if (!sha) continue;
-            let variant = s.variant || null;
-            if (!variant && s.patch) {
-                const f = resolveIn(r, s.patch);
-                variant = exists(f)
-                    ? `patch-${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
-                    : null;
+            const sharedProfile = (PROFILES[s.profile || profile] || {}).shared;
+            if (!sha || !sharedProfile) continue;
+            if (!s.patch) {
+                add(cloneName(sha, sharedProfile), path.basename(r));
+                continue;
             }
-            add(`${sha.slice(0, 12)}${variant ? `-${variant}` : ''}.${s.profile || profile}`, path.basename(r));
+            // a variant's clone is named by its commit, which exists once build.mjs has made it (else no clone has it)
+            const f = resolveIn(r, s.patch);
+            const variant =
+                s.variant ||
+                (exists(f)
+                    ? `patch-${crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
+                    : null);
+            const commit = variant && repo ? gitOr(['rev-parse', '--verify', '-q', variantRef(sha, variant)]) : null;
+            if (commit) add(cloneName(commit, sharedProfile), path.basename(r));
         }
     } catch {
         // not a run dir
@@ -78,13 +110,6 @@ for (const r of runs) {
 }
 // a clone other work still needs: pinned by another run, or the tip of a local branch others are based on
 let branchTips = null;
-const repo = (() => {
-    try {
-        return mainCheckout(repoRoot(args.repo)) || repoRoot(args.repo);
-    } catch {
-        return null;
-    }
-})();
 const baseOf = sha => {
     if (!repo || !sha) return null;
     try {
@@ -148,7 +173,7 @@ const inUse = c => {
         : null;
 };
 const remove = (p, why) => {
-    const clone = p.includes(`${path.sep}clones${path.sep}`);
+    const clone = path.dirname(p) === path.join(H, 'clones');
     const busy = clone ? inUse(p) : null;
     if (busy) {
         log('kept', p, `— in use: ${busy}`);
@@ -170,7 +195,13 @@ const remove = (p, why) => {
 };
 
 if (args.clone) {
-    remove(path.join(H, 'clones', String(args.clone)), '(--clone)');
+    const name = String(args.clone);
+    const p = path.join(H, 'clones', name);
+    if (name.includes('/') || name.startsWith('.') || !exists(p)) {
+        log(`--clone takes the name of a clone in ${path.join(H, 'clones')}, not ${name}`);
+        process.exit(2);
+    }
+    remove(p, '(--clone)');
 } else if (args.clones) {
     const older = Number(args.olderThan ?? 0);
     for (const c of clones) {

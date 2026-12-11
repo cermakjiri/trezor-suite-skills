@@ -43,8 +43,9 @@
  * A child process runs inside its parent's lease when PERF_HEAVY_KEY / TENV_EMULATOR_KEY / CDP_PORT_KEY names the
  * holding key.
  *
- * Clone users: a session or exploration that serves a clone's build registers in <clone>/.perf-ab-users/<pid>.json;
- * build.mjs --rebuild refuses while a live one is there.
+ * Clone users: a session, exploration or recording that serves a clone's build registers in
+ * <clone>/.perf-ab-users/<pid>.json; a build that is not cached (shared/builds.ts), builds rm and cleanup.mjs refuse
+ * the clone while a live one is there.
  *
  * CLI (the bash scripts reach it through shared/heavy-lock.sh):
  *   node lock.ts acquire <key> <label> [--lock machine|emulator|cdp] [--mode lease|process] [--pid N] [--wt DIR]

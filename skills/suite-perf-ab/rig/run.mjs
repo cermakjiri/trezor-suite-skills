@@ -86,7 +86,7 @@ import {
 } from './lib.mjs';
 import { launch } from './launch.mjs';
 import { Pcore } from './pcore.mjs';
-import { acquire, holderText, slotOff, cloneOf, useClone } from './locks.mjs';
+import { LEASES, acquire, holderText, refreshLease, slotOff, cloneOf, useClone } from './locks.mjs';
 import { releaseResources, takeResources } from '../../../shared/suite-env.ts';
 
 const T0 = Date.now();
@@ -349,7 +349,18 @@ const main = async () => {
                 log: sideLog,
                 onWait: (lock, holder) => queued(lock)({ holder, ahead: 1, waitedMs: Date.now() - t0 }),
             });
-            held.push({ release: () => releaseResources(key, emuKey) });
+            // fresh for older lock copies, which judge a lease by its age (as shared/e2e-run.ts does)
+            const refresh = setInterval(() => {
+                refreshLease(LEASES.machine.path(), key);
+                if (emuKey) refreshLease(LEASES.emulator.path(), emuKey);
+            }, 60000);
+            refresh.unref();
+            held.push({
+                release: () => {
+                    clearInterval(refresh);
+                    releaseResources(key, emuKey);
+                },
+            });
         } else if (USES_EMULATOR) held.push(await acquire('emulator', who, { onWait: queued('emulator') }));
         QUEUE_MS = Date.now() - t0;
         if (QUEUE_MS >= 1000)
