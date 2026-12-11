@@ -220,6 +220,25 @@ Issue #1 questions this plan settles:
 
 Q4, Q5 and Q7 stay in issue #1; nothing here depends on them.
 
+## Results (P6, P7)
+
+- **P6, #36028 replayed with `pr-e2e-workflow`:** the same result as by hand. The EVM reconnect scenarios show the
+  change (2 → 1 and 6 → 2 syncs, web and desktop); a new block and DOGE stay unchanged on both. The gate passed 60/60;
+  the run needed one rerun batch, for three T3W1 web setup timeouts. The related existing tests (staking, sends, yield,
+  pending transactions) pass 20/20 on base and PR. The run stopped before the push.
+- **P6, #36102 (a UI text PR):** three scenarios (the ETH details label on web and desktop, DOGE as the control, the
+  debug-only Add-account type picker) and one new test, which passed the gate 12/12 and shows the change 4/4.
+  Dogfooding fixed what it hit: a free-space guard, regtest brought up for regtest tests, mock auto-replace, the
+  desktop orphan sweep, and the hand-over of the run's locks to the Playwright runner.
+- **P7, one build cache:** `shared/builds.ts` builds every clone (`<sha12>.e2e`, `.plain`, `.release`). suite-perf-ab's
+  `rig/build.mjs`, record-changes' `rc.sh` and suite-bundle-ab's `clones.mjs` build through it; a patched variant is
+  a commit of its own. `rig/run.mjs`, `rig/open.mjs` and `rc.sh` take their resources as Q1 says, and
+  `RC_DEVICE=none` keeps Suite off the bridge as Q3 says.
+- **P7, one seeding path:** named states through `shared/states.ts`, which record-changes now seeds with
+  (`seedNamed`). The one exception is suite-perf-ab's timed seeds, which stay page-level: its release builds are
+  codesign builds, which never ship the automation tools, and its seeds must stay the same workload byte for byte
+  (`skills/suite-perf-ab/references/seeding.md`).
+
 ## Risks
 
 - **The shared emulator stays the bottleneck.** The `seed` mode and the mocked backend keep most work device-free;
