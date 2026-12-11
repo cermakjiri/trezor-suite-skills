@@ -218,6 +218,11 @@ export interface Take {
     cdpKey: string | null;
     label: string;
     wt: string;
+    /**
+     * lease (default): the holds outlive this process (an app's launcher keeps them); process: this process holds them,
+     * and they are free the moment it is gone (it may hand them on, rebindLease)
+     */
+    mode?: 'lease' | 'process';
     log?: Log;
     holdWaitMs?: number;
 }
@@ -235,7 +240,7 @@ export const takeResources = async (o: Take): Promise<void> => {
             spec: LEASES.machine,
             key: o.machineKey,
             label: o.label,
-            mode: 'lease',
+            mode: o.mode ?? 'lease',
             pid: process.pid,
             wt: o.wt,
             waitingRoom: 'machine',
@@ -248,7 +253,7 @@ export const takeResources = async (o: Take): Promise<void> => {
                 spec: LEASES.emulator,
                 key: o.emuKey,
                 label: o.label,
-                mode: 'lease',
+                mode: o.mode ?? 'lease',
                 pid: process.pid,
                 wt: o.wt,
                 waitingRoom: 'emulator',

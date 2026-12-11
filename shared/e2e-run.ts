@@ -535,6 +535,8 @@ export const run = async (opts: RunOptions): Promise<RunSummary> => {
                 cdpKey: null,
                 label: `e2e ${label}`,
                 wt: record.clone,
+                // free the moment this process is gone, until the runner is started and they are handed to it
+                mode: 'process',
                 log,
             });
             const env: NodeJS.ProcessEnv = {
