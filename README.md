@@ -172,8 +172,8 @@ branch in a separate `git worktree`, run `pnpm check` there, and merge into this
 
 ## Development
 
-Node >= 26.14.0 runs everything (TypeScript through Node's type stripping, no build step); the skills themselves need
-no install. The dev tooling does:
+Node >= 26.14.0 runs everything (TypeScript through Node's type stripping, no build step). Run `pnpm install` once in the
+checkout (or worktree) to install `zod` (the sole runtime dependency for `shared/` and `skills/`) and the dev tooling:
 
 ```bash
 pnpm install
@@ -185,11 +185,13 @@ pnpm format    # oxfmt over md, json, yaml, js and ts
 `pnpm test` runs `shared/test/*.test.ts` with `node --test`; the lock tests use temporary lock paths and never touch
 the real ones.
 
-TypeScript in `shared/` and `tools/`:
+TypeScript in `shared/`, `skills/` and `tools/`:
 
 - erasable syntax only (`erasableSyntaxOnly`): no `enum`, `namespace` or constructor parameter properties;
 - explicit `.ts` extensions on relative imports, `import type` for types (`verbatimModuleSyntax`);
-- runtime imports from `node:` built-ins only, so the skills run without `node_modules`;
+- runtime imports from `node:` built-ins plus `zod` (schema-first validation via `shared/parse.ts`); `tools/` and
+  `shared/node-version.mjs` stay `node:` built-ins only so external repos can run `suite-skills-check` without extra
+  runtime dependencies;
 - no `*/` inside a comment, which ends it early.
 
 The skills' JavaScript is not type-checked yet (`checkJs: false`). One commit reformatted everything with oxfmt; set

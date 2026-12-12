@@ -1,7 +1,7 @@
 {
   "name": "suite-skills",
   "private": true,
-  "description": "Agent skills for Trezor Suite work and the scripts they share. Dev tooling only: the skills run on Node built-ins.",
+  "description": "Agent skills for Trezor Suite work and the scripts they share.",
   "license": "UNLICENSED",
   "bin": {
     "suite-skills-check": "tools/run.mjs"
@@ -16,6 +16,9 @@
     "check:links": "node tools/check-links.ts",
     "check:skills": "node tools/check-skills.ts",
     "test": "node --test --test-timeout=120000 shared/test/*.test.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

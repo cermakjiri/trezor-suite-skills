@@ -34,21 +34,15 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-import { errorMessage } from './errors.ts';
+import { PrepError, errorMessage } from './errors.ts';
 import { perfAbHome } from './lock.ts';
+
+export { PrepError };
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
 export const CLONEFILE = path.join(import.meta.dirname, 'clonefile.py');
-
-export class PrepError extends Error {
-    readonly exitCode: number;
-    constructor(message: string, exitCode = 1) {
-        super(message);
-        this.exitCode = exitCode;
-    }
-}
 
 // ------------------------------------------------------------------ layout
 /** Before the per-app layout (2026-09-20) the apps were packages/suite-web and packages/suite-desktop. */

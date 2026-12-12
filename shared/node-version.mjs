@@ -1,10 +1,13 @@
-// Node version preflight for shared/. Plain JavaScript on purpose: it has to run, and fail with a clear message, on a
-// Node older than MIN_NODE (or too old to strip types from shared/*.ts).
-//   node shared/node-version.mjs     exit 0 on a new enough Node, else prints why and exits 3
-import { realpathSync } from 'node:fs';
+// Node version and runtime-dependency preflight for shared/. Plain JavaScript on purpose: it has to run, and fail with
+// a clear message, on a Node older than MIN_NODE (or too old to strip types from shared/*.ts) or in a fresh worktree
+// whose node_modules have not been installed yet.
+//   node shared/node-version.mjs     exit 0 when Node and runtime deps are ready, else prints why and exits 3
+import { existsSync, realpathSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MIN_NODE = '26.14.0';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Whether a version string (default: this process's) is at least MIN_NODE. */
 export const nodeOk = (version = process.versions.node) => {
@@ -24,6 +27,12 @@ export const nodeProblem = () =>
           `stripping); this is ${process.version} at ${process.execPath}. Put a newer Node first on PATH ` +
           '(e.g. nvm use 26) and run the command again.';
 
+/** Whether the sole runtime dependency (zod) is installed under `root/node_modules`. */
+export const depsProblem = (root = REPO_ROOT) =>
+    existsSync(path.join(root, 'node_modules', 'zod', 'package.json'))
+        ? null
+        : `missing runtime dependency zod in ${root}/node_modules: run \`pnpm install\` in ${root} and try again.`;
+
 const invokedDirectly = () => {
     try {
         return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
@@ -33,7 +42,7 @@ const invokedDirectly = () => {
 };
 
 if (invokedDirectly()) {
-    const problem = nodeProblem();
+    const problem = nodeProblem() ?? depsProblem();
     if (problem) {
         console.error(`FATAL: ${problem}`);
         process.exit(3);
