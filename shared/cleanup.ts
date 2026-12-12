@@ -24,13 +24,16 @@
  *               KEEP.
  *   never       yarn-cache, yarn-global, timings.json, machine.json, bin/, locks/, and runs/ apart from hidden
  *               checkouts.
+ *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
+ *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
+ *               clones/ from before the shared cache follow the clone rule; electron/ and logs/ stay.
  * Every removal goes to $PERF_AB_HOME/cleanup.log: time, kind, path, the free space it gave back, the reason.
  *
  * CLI:
  *   node cleanup.ts [--du]                        list: clones with their recorded real cost (--du: du's apparent size,
  *                                                 slow, and it counts blocks a clone shares again), runs, folders, locks
  *   node cleanup.ts --auto [--yes] [--repo DIR]   the rule: lists what it would remove and why; --yes removes it
- *   node cleanup.ts --keep=<run> [--reason TEXT]  write runs/<run>/KEEP
+ *   node cleanup.ts --keep=<run> [--reason TEXT]  write runs/<run>/KEEP (suite-perf-ab's run, else suite-bundle-ab's)
  *   node cleanup.ts --clone=<name> [--run=<id>] [--force]       remove one clone
  *   node cleanup.ts --clones --older-than=<days> [--run=<id>] [--force]   remove clones unused for that long
  *   node cleanup.ts --apps                        remove the desktop user-data folders nobody uses
@@ -41,6 +44,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -388,8 +392,9 @@ const uniqueWork = (p: string, repo: string | null): string | null => {
     const url = gitIn(p, ['remote', 'get-url', 'origin']);
     if (!url || !/[/:]trezor\/trezor-suite(\.git)?$/.test(url))
         return `its origin is ${url || 'none'}, not trezor-suite`;
-    // --no-optional-locks: no index refresh written, which would make it look used
-    const dirty = gitIn(p, ['--no-optional-locks', 'status', '--porcelain'], 120000);
+    // --no-optional-locks: no index refresh written, which would make it look used. A submodule's pointer (a copy of
+    // the main checkout carries its submodule state) is nobody's work
+    const dirty = gitIn(p, ['--no-optional-locks', 'status', '--porcelain', '--ignore-submodules=all'], 120000);
     if (dirty === null) return 'git status failed';
     if (dirty) return `uncommitted changes in ${dirty.split('\n').length} paths`;
     const onRemote = (cwd: string): boolean =>
@@ -566,7 +571,7 @@ export const repoFor = (flag: string | undefined): string | null => {
 
 // ------------------------------------------------------------------ the plan and its removal
 export interface Item {
-    kind: 'clone' | 'hidden checkout' | 'app' | 'profile';
+    kind: 'clone' | 'hidden checkout' | 'app' | 'profile' | 'bundle clone' | 'run scratch';
     path: string;
     name: string;
     decision: Decision;
@@ -631,6 +636,82 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
             cost: null,
             decision: decideFolder(
                 { lastUsedMs: f.lastUsedMs, inUse: f.inUse, keptBy: f.run && byId.get(f.run)?.keep ? f.run : null },
+                now,
+            ),
+        });
+    }
+    items.push(...bundleItems(lines, repo, branch, now));
+
+    return items;
+};
+
+// ------------------------------------------------------------------ suite-bundle-ab's home
+/** suite-bundle-ab's own home ($BUNDLE_AB_HOME): its runs, Electron binaries, and clones from before the shared cache. */
+export const bundleHome = (): string =>
+    process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
+/** A suite-bundle-ab run's scratch: app copies, browser profiles and per-run caches its next run makes again. */
+const BUNDLE_SCRATCH = [
+    path.join('load', 'apps'),
+    path.join('load', 'profiles'),
+    path.join('load', 'brcache'),
+    'babel-cache',
+];
+/**
+ * The same rule in suite-bundle-ab's home: its runs stay (reports, summaries, the emitted JS it compared); a run's
+ * scratch goes after a day unless the run has a KEEP file or a process uses it; `clones/`, which nothing has written
+ * since the skill builds in the shared cache (2026-12-11), follows the clone rule, kept when it holds work found nowhere
+ * else; `electron/` (downloaded binaries) and `logs/` stay.
+ */
+const bundleItems = (
+    lines: string[],
+    repo: string | null,
+    branch: (head: string | null) => () => BranchState,
+    now: number,
+): Item[] => {
+    const root = bundleHome();
+    const items: Item[] = [];
+    for (const run of ls(path.join(root, 'runs')).filter(d => fs.statSync(d).isDirectory())) {
+        const keep = exists(path.join(run, 'KEEP'));
+        const busy = usedOnCommandLine(run, lines);
+        for (const rel of BUNDLE_SCRATCH) {
+            const p = path.join(run, rel);
+            if (!exists(p)) continue;
+            items.push({
+                kind: 'run scratch',
+                path: p,
+                name: `suite-bundle-ab/runs/${path.basename(run)}/${rel}`,
+                cost: null,
+                decision: decideFolder(
+                    {
+                        lastUsedMs: newestUnder(p, 2),
+                        inUse: busy ? 'a process uses its run' : null,
+                        keptBy: keep ? `suite-bundle-ab/runs/${path.basename(run)}` : null,
+                    },
+                    now,
+                ),
+            });
+        }
+    }
+    for (const p of ls(path.join(root, 'clones')).filter(d => exists(path.join(d, '.git')))) {
+        const lastUsedMs = Math.max(
+            newestUnder(p, Infinity),
+            newest(['HEAD', 'index', path.join('logs', 'HEAD')].map(f => path.join(p, '.git', f))),
+        );
+        const head = gitIn(p, ['rev-parse', '--verify', '-q', 'HEAD']);
+        items.push({
+            kind: 'bundle clone',
+            path: p,
+            name: `suite-bundle-ab/clones/${path.basename(p)}`,
+            cost: null,
+            decision: decideClone(
+                {
+                    lastUsedMs,
+                    inUse: usedOnCommandLine(p, lines) ? 'a process runs in it' : null,
+                    keptBy: [],
+                    namedByActive: [],
+                    branch: branch(head && /^[0-9a-f]{40}$/.test(head) ? head : null),
+                    unique: () => uniqueWork(p, repo),
+                },
                 now,
             ),
         });
@@ -708,10 +789,11 @@ export const autoCleanup = async (
         if (await removePath(it, it.decision.why, log)) removed.push(it);
     }
     const kept = items.filter(i => i.decision.keep);
-    for (const it of kept.filter(i => i.kind === 'clone' || i.kind === 'hidden checkout'))
+    for (const it of kept.filter(i => ['clone', 'hidden checkout', 'bundle clone'].includes(i.kind)))
         log(`keep ${it.name}${it.cost !== null ? ` (${gib(it.cost)})` : ''}: ${it.decision.why}`);
-    const folders = kept.filter(i => i.kind === 'app' || i.kind === 'profile');
-    if (folders.length) log(`keep ${folders.length} app/profile folders (KEEP, in use or used within a day)`);
+    const folders = kept.filter(i => ['app', 'profile', 'run scratch'].includes(i.kind));
+    if (folders.length)
+        log(`keep ${folders.length} app, profile and run scratch folders (KEEP, in use or used within a day)`);
     const freedBytes = exists(home()) ? freeBytes(home()) - before : 0;
     log(
         o.yes
@@ -850,9 +932,11 @@ export const main = async (argv: string[]): Promise<number> => {
         return 0;
     }
     if (o.keep !== undefined) {
-        const dir = path.join(home(), 'runs', o.keep);
-        if (o.keep.includes('/') || !exists(dir)) {
-            console.error(`--keep takes the id of a run in ${path.join(home(), 'runs')}, not ${o.keep}`);
+        const dir = [path.join(home(), 'runs', o.keep), path.join(bundleHome(), 'runs', o.keep)].find(exists) ?? '';
+        if (o.keep.includes('/') || !dir) {
+            console.error(
+                `--keep takes the id of a run in ${path.join(home(), 'runs')} or ${path.join(bundleHome(), 'runs')}, not ${o.keep}`,
+            );
 
             return 2;
         }

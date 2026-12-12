@@ -151,6 +151,8 @@ describe('--auto --yes on a home', () => {
         home = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-test-'));
         Object.assign(process.env, {
             PERF_AB_HOME: home,
+            // never the real one: --yes here removes
+            BUNDLE_AB_HOME: path.join(home, 'bundle'),
             PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
             TENV_EMULATOR_LOCK: path.join(home, 'emulator.lock'),
         });
@@ -176,8 +178,8 @@ describe('--auto --yes on a home', () => {
         run('busy', { A: { sha: '4'.repeat(40) } }, true);
         const oldRun = run('old', { A: { clone: stale } });
         // two copies of a trezor-suite checkout: one whose HEAD is on a remote branch, one with a commit only it has
-        const checkout = (dir: string, pushed: boolean): string => {
-            const p = path.join(oldRun, 'verify', dir);
+        const checkout = (dir: string, pushed: boolean, parent = path.join(oldRun, 'verify')): string => {
+            const p = path.join(parent, dir);
             fs.mkdirSync(p, { recursive: true });
             const git = (...a: string[]): void => {
                 const r = spawnSync(
@@ -209,6 +211,15 @@ describe('--auto --yes on a home', () => {
         const hidden = checkout('copy', true);
         const unpushed = checkout('local', false);
         age(oldRun);
+        // suite-bundle-ab's home: a run's scratch, a KEEP run's, and a clone from before the shared cache
+        const bundle = path.join(home, 'bundle');
+        const scratch = path.join(bundle, 'runs', 'old-ab', 'babel-cache');
+        const keptScratch = path.join(bundle, 'runs', 'retro-ab', 'load', 'apps');
+        for (const p of [scratch, keptScratch]) fs.mkdirSync(p, { recursive: true });
+        fs.writeFileSync(path.join(bundle, 'runs', 'old-ab', 'report.md'), 'r');
+        fs.writeFileSync(path.join(bundle, 'runs', 'retro-ab', 'KEEP'), '');
+        const legacy = checkout('aaaaaaaaaaaa', true, path.join(bundle, 'clones'));
+        age(bundle);
         for (const f of ['apps/retro-A', 'apps/old-A', 'profiles/old-web-B']) {
             fs.mkdirSync(path.join(home, f), { recursive: true });
             age(path.join(home, f));
@@ -222,7 +233,16 @@ describe('--auto --yes on a home', () => {
             log: l => lines.push(l),
         });
         const gone = r.removed.map(i => i.name).sort();
-        assert.deepEqual(gone, ['111111111111.e2e', 'apps/old-A', 'profiles/old-web-B', 'runs/old/verify/copy']);
+        assert.deepEqual(gone, [
+            '111111111111.e2e',
+            'apps/old-A',
+            'profiles/old-web-B',
+            'runs/old/verify/copy',
+            'suite-bundle-ab/clones/aaaaaaaaaaaa',
+            'suite-bundle-ab/runs/old-ab/babel-cache',
+        ]);
+        assert.ok(!fs.existsSync(scratch) && !fs.existsSync(legacy));
+        assert.ok(fs.existsSync(keptScratch) && fs.existsSync(path.join(bundle, 'runs', 'old-ab', 'report.md')));
         for (const p of [
             kept,
             served,
@@ -240,7 +260,7 @@ describe('--auto --yes on a home', () => {
         assert.match(why('444444444444.release'), /named by busy/);
         assert.match(why('runs/old/verify/local'), /holds work found nowhere else \(HEAD is on no remote branch/);
         const log = fs.readFileSync(path.join(home, 'cleanup.log'), 'utf8').trim().split('\n');
-        assert.equal(log.length, 4);
+        assert.equal(log.length, 6);
         assert.match(
             log.find(l => l.includes('111111111111.e2e')) ?? '',
             /^\S+\tclone\t\S+\t-?\d+\tlast used 3\.0 d ago/,

@@ -169,7 +169,9 @@ checkout, which has had no node_modules, 6–9.5 GiB), and its build.json record
 every skill runs at its end and `builds.ts build` runs when a build lacks space: runs and a `KEEP` run's apps,
 profiles and clones stay; a clone (or a checkout hidden in a run) goes once it is unused for a day, no run active within
 a day names it and its branch is dead (no open PR's head, no live branch's tip); unknown means keep. Without `--yes` it
-only lists; removals are logged in `$PERF_AB_HOME/cleanup.log`.
+only lists; removals are logged in `$PERF_AB_HOME/cleanup.log`. In suite-bundle-ab's home the same rule removes a run's
+scratch (`load/apps`, `load/profiles`, `load/brcache`, `babel-cache`) after a day and its pre-shared-cache `clones/`;
+its runs, `electron/` and `logs/` stay.
 
 suite-e2e (`shared/e2e-run.ts`) runs Playwright inside a clone, under its lock, with the author's `suite/e2e` mirrored
 in for the run and the clone's own put back afterwards; its desktop runs get a `--user-data-dir` under the WORK, as
