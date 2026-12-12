@@ -767,7 +767,7 @@ node rig/boot.mjs --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
   machine); SIGINT/SIGTERM quit the app in flight and its helpers before the lock is freed.
 - Desktop and synthetic only for now; a device boot (the emulator lease, a prepared emulator per pass), a web cold
   load (a fresh context, the same probe) and `report.mjs` integration are follow-ups.
-  suite-bundle-ab's `load/boot-desktop.mjs` times the boot of its own bundle builds (lifecycle marks, ABBA); this one
+  suite-bundle-ab's `load/boot-desktop.ts` times the boot of its own bundle builds (lifecycle marks, ABBA); this one
   times the rig's sides, any change, main process included, with the checks above.
 
 ## Other scripts

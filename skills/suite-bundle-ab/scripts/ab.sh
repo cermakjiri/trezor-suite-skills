@@ -21,7 +21,7 @@
 # through an EXIT trap, also on failure. Writes report.md, run.log, one summary JSON per build
 # and a copy of each build's emitted JS into the output directory.
 #
-# --clones builds each side in its own clone instead (clones.mjs): a clone of that commit in the
+# --clones builds each side in its own clone instead (clones.ts): a clone of that commit in the
 # build cache every skill shares (shared/builds.ts) when it has one (auto, rig), else an install-only
 # clone of it made there (fresh), installed for its own lockfile. Use it
 # whenever another session shares the working tree. A clone's build dir is parked and put back
@@ -34,6 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"
 # shellcheck source=../../../shared/heavy-lock.sh
 source "$SHARED/heavy-lock.sh"
+shared_node_check
 CALLER_PWD="$PWD"
 REPO="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "not in a git repo"; exit 2; }
 cd "$REPO" || exit 2
@@ -162,7 +163,7 @@ if [ "$CODE" = "200" ]; then
 fi
 
 # The apps moved from suite/ to suite-app/ in November 2026 (6a2be617947 web, bec6238e066 desktop)
-# and a run can straddle the move, so each side's layout is read from its own tree; build-one.js
+# and a run can straddle the move, so each side's layout is read from its own tree; build-one.ts
 # probes the checked-out tree the same way.
 APP_ROOTS="suite-app suite"
 app_dir_at() { # sha platform → the repo-relative app directory holding webpack.config.ts, or nothing
@@ -196,7 +197,7 @@ for side in "${SIDES[@]}"; do
   done
 done
 
-# (clones.mjs checks each clone for these instead)
+# (clones.ts checks each clone for these instead)
 [ -z "$CLONES" ] && case " $PLATFORMS " in
   *" desktop "*)
     for d in packages/connect-data/files/firmware packages/transport-bridge/dist/ui; do
@@ -231,13 +232,13 @@ FIRST_HASH=""; FIRST_KEY=""; FIRST_LABEL=""; LOCKS_DIFFER=0
 for side in "${SIDES[@]}"; do
   IFS='|' read -r label sha mode variant <<< "$side"
   key="$sha"; [ "$mode" = worktree ] && key=worktree
-  h="$(lock_text "$key" | node "$SCRIPT_DIR/deps.js" hash -)"
+  h="$(lock_text "$key" | "${SHARED_NODE:-node}" "$SCRIPT_DIR/deps.ts" hash -)"
   if [ -z "$FIRST_HASH" ]; then
     FIRST_HASH="$h"; FIRST_KEY="$key"; FIRST_LABEL="$label"
   elif [ "$h" != "$FIRST_HASH" ]; then
     LOCKS_DIFFER=1
     say "preflight: $FIRST_LABEL and $label resolve different npm packages:"
-    node "$SCRIPT_DIR/deps.js" diff <(lock_text "$FIRST_KEY") <(lock_text "$key") | tee -a "$LOG"
+    "${SHARED_NODE:-node}" "$SCRIPT_DIR/deps.ts" diff <(lock_text "$FIRST_KEY") <(lock_text "$key") | tee -a "$LOG"
   fi
 done
 if [ "$LOCKS_DIFFER" = 1 ] && [ "$INSTALL" = 0 ] && [ -z "$CLONES" ]; then
@@ -251,7 +252,7 @@ else say "preflight: --no-install — one node_modules serves every side"; fi
 if [ "$LOAD" = 1 ]; then
   say "preflight: --load — every side but new-nocompiler also builds web in the release profile (IS_CODESIGN_BUILD=true), kept as <label>-release-web-build for scripts/load"
   case " $LOAD_PLATFORMS " in *" desktop "*)
-    say "preflight: --load — and the desktop app in the release profile: renderer (<label>-release-desktop-build) and main process with its runtime modules (<label>-release-desktop-main, build-main.js)" ;;
+    say "preflight: --load — and the desktop app in the release profile: renderer (<label>-release-desktop-build) and main process with its runtime modules (<label>-release-desktop-main, build-main.ts)" ;;
   esac
 fi
 
@@ -293,7 +294,7 @@ yarn_install() { # why
   # The sandbox proxy aborts tarball streams at random ("ReadError: The server aborted pending
   # request"); every tarball that did arrive stays in the cache, so up to five attempts make progress
   # (shared/worktree.ts). Yarn rewrites some workspace manifests on install (e.g. a one-line
-  # `sideEffects` array spread over several lines) without changing their content; build-one.js then
+  # `sideEffects` array spread over several lines) without changing their content; build-one.ts then
   # refuses the tree because tracked files are modified, so the manifests whose JSON is unchanged are
   # put back. Not in --worktree mode, where tracked changes are the user's own.
   local -a repair
@@ -328,7 +329,7 @@ regen_message_system() { # label
 }
 
 # The machine-wide lock around each checkout-mode install and build: either beside a timed session or another skill's
-# build disturbs both (in --clones mode clones.mjs takes it). Inside ab-locked.sh's hold (checkout, then machine)
+# build disturbs both (in --clones mode clones.ts takes it). Inside ab-locked.sh's hold (checkout, then machine)
 # they just go on.
 MACHINE_KEY="ab:$REPO:$$"
 machine_take() { heavy_hold "$MACHINE_KEY" "bundle A/B $1 in $REPO"; }
@@ -348,19 +349,19 @@ build() { # label platform sha mode variant [release] [clone dir]
   say "$label/$p: building$([ -n "$clone" ] && echo " in $clone")$([ -n "$codesign" ] && echo ' (release profile, kept for scripts/load)')"
   if [ -n "$clone" ]; then
     ALLOW_STALE_DEPS="$stale" NO_REACT_COMPILER="$nocompiler" CODESIGN="$codesign" KEEP_BUILD="$keep" \
-      node "$SCRIPT_DIR/clones.mjs" build --clone "$clone" --sha "$sha" --platform "$p" --label "$label" --out "$OUT" \
+      "${SHARED_NODE:-node}" "$SCRIPT_DIR/clones.ts" build --clone "$clone" --sha "$sha" --platform "$p" --label "$label" --out "$OUT" \
       < /dev/null > "$OUT/$label-$p.log" 2>&1
     rc=$?
   else
     machine_take "$label/$p"
     if [ "$p" = desktop-main ]; then
       ALLOW_DIRTY="$dirty" CODESIGN="$codesign" NODE_OPTIONS=--max-old-space-size=8192 \
-        node "$SCRIPT_DIR/build-main.js" "$REPO" "$label" "$OUT" "$sha" \
+        "${SHARED_NODE:-node}" "$SCRIPT_DIR/build-main.ts" "$REPO" "$label" "$OUT" "$sha" \
         < /dev/null > "$OUT/$label-$p.log" 2>&1
     else
       ALLOW_DIRTY="$dirty" NO_REACT_COMPILER="$nocompiler" ALLOW_STALE_DEPS="$stale" CODESIGN="$codesign" KEEP_BUILD="$keep" \
         NODE_OPTIONS=--max-old-space-size=8192 \
-        node "$SCRIPT_DIR/build-one.js" "$REPO" "$p" "$label" "$OUT" "$sha" "$OUT/babel-cache" \
+        "${SHARED_NODE:-node}" "$SCRIPT_DIR/build-one.ts" "$REPO" "$p" "$label" "$OUT" "$sha" "$OUT/babel-cache" \
         < /dev/null > "$OUT/$label-$p.log" 2>&1
     fi
     rc=$?
@@ -421,7 +422,7 @@ restore() {
 say "=== suite-bundle-ab: $(for s in "${SIDES[@]}"; do IFS='|' read -r l sha m v <<< "$s"; printf '%s=%s%s%s ' "$l" "$(git rev-parse --short "$sha")" "$([ "$m" = worktree ] && echo '+worktree')" "$([ "$v" = no-react-compiler ] && echo '(compiler off)')"; done)platforms='$PLATFORMS'"
 say "out: $OUT"
 if [ -n "$CLONES" ]; then
-  say "if this run is killed: node $SCRIPT_DIR/clones.mjs restore --clone <clone> puts a parked build dir back (the next build does it by itself)"
+  say "if this run is killed: node $SCRIPT_DIR/clones.ts restore --clone <clone> puts a parked build dir back (the next build does it by itself)"
 else
   say "if this run is killed: git checkout $START_REF$([ "$WORKTREE" = 1 ] && echo ' && git stash pop'), then move $OUT/orig/<build dir with / as _> back$([ "$INSTALL" = 1 ] && echo ', then yarn install --immutable')"
 fi
@@ -436,7 +437,7 @@ if [ -n "$CLONES" ]; then
     clone_args=(prepare --sha "$sha" --source "$CLONES" --platforms "$PLATFORMS")
     [ "$INSTALL" = 0 ] && clone_args+=(--no-install)
     say "$label: preparing a clone of $(git rev-parse --short "$sha") (--clones $CLONES)"
-    node "$SCRIPT_DIR/clones.mjs" "${clone_args[@]}" < /dev/null > "$OUT/clone-$label.log" 2>&1
+    "${SHARED_NODE:-node}" "$SCRIPT_DIR/clones.ts" "${clone_args[@]}" < /dev/null > "$OUT/clone-$label.log" 2>&1
     rc=$?
     sed 's/^/    /' "$OUT/clone-$label.log" | grep -v '^    CLONE=' | tee -a "$LOG"
     clone="$(sed -n 's/^CLONE=//p' "$OUT/clone-$label.log" | tail -1)"
@@ -508,7 +509,7 @@ say "=== builds done"
 report() { # old new [platforms]
   echo
   echo "## $1 → $2"
-  node "$SCRIPT_DIR/compare.js" "$OUT" "$1" "$2" ${3:-$PLATFORMS}
+  "${SHARED_NODE:-node}" "$SCRIPT_DIR/compare.ts" "$OUT" "$1" "$2" ${3:-$PLATFORMS}
 }
 {
   report old new
@@ -519,7 +520,7 @@ report() { # old new [platforms]
     echo "_The release-profile builds below are what scripts/load serves and launches; the delta should match the one above._"
     case " $LOAD_PLATFORMS " in
       *" desktop "*) report old-release new-release "web desktop"
-        node "$SCRIPT_DIR/mainsize.mjs" "$OUT" old-release new-release ;;
+        "${SHARED_NODE:-node}" "$SCRIPT_DIR/mainsize.ts" "$OUT" old-release new-release ;;
       *) report old-release new-release web ;;
     esac
   fi
@@ -528,10 +529,10 @@ cat "$OUT/report.md"
 say "report, run log, per-build summaries and emitted JS: $OUT"
 if [ "$LOAD" = 1 ]; then
   say "loading part (outside the sandbox, in the background; see SKILL.md):"
-  say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT --device       # remembered-wallet profile (emulator)"
-  say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT                # consent-only profile (connect screen)"
+  say "  node $SCRIPT_DIR/load/prep.ts --out $OUT --device       # remembered-wallet profile (emulator)"
+  say "  node $SCRIPT_DIR/load/prep.ts --out $OUT                # consent-only profile (connect screen)"
   case " $LOAD_PLATFORMS " in *" desktop "*)
-    say "  node $SCRIPT_DIR/load/prep.mjs --out $OUT --platform desktop --device   # desktop remembered-wallet profile" ;;
+    say "  node $SCRIPT_DIR/load/prep.ts --out $OUT --platform desktop --device   # desktop remembered-wallet profile" ;;
   esac
-  say "  node $SCRIPT_DIR/load/plan.mjs --out $OUT$([ "$LOAD_PLATFORMS" != web ] && echo ' --platform both') && node $SCRIPT_DIR/load/agg.mjs --out $OUT"
+  say "  node $SCRIPT_DIR/load/plan.ts --out $OUT$([ "$LOAD_PLATFORMS" != web ] && echo ' --platform both') && node $SCRIPT_DIR/load/agg.ts --out $OUT"
 fi

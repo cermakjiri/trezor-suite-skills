@@ -66,7 +66,7 @@ bundles or dev builds, time builds or CI, or write the optimization.
 | [`suite-perf-ab`](https://github.com/cermakjiri/trezor-suite-skills/tree/main/skills/suite-perf-ab), its neighbour in the suite-skills repo | only for `--clones` and the loading part: they use its clones, its power gate and its statistics (the locks are the repo's `shared/`) |
 | macOS on APFS                                                                                                                               | clones and browser profiles are `clonefile()` copies                                                                                  |
 | Playwright Chromium (`yarn playwright install chromium`)                                                                                    | the loading part                                                                                                                      |
-| Docker Desktop                                                                                                                              | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.mjs --device`)                                   |
+| Docker Desktop                                                                                                                              | only to prepare the remembered-wallet profile from a trezor-user-env emulator (`prep.ts --device`)                                    |
 | Electron's download cache (`~/Library/Caches/electron/…/electron-v<version>-darwin-<arch>.zip`)                                             | the desktop loading part; `node node_modules/electron/install.js` in a checkout fills it                                              |
 
 Clones live in the build cache every skill shares (`~/.local/share/suite-perf-ab/clones`,
@@ -106,15 +106,15 @@ bash $SK/ab.sh --clones --load --platform web --out ~/.local/share/suite-bundle-
 
 L=$SK/load
 OUT=~/.local/share/suite-bundle-ab/runs/<name>
-node $L/prep.mjs --out $OUT --device        # remembered-wallet profile (wipes the emulator)
-node $L/prep.mjs --out $OUT                 # consent-only profile
-node $L/plan.mjs --out $OUT                 # cold, Fast 4G, warm, control
-node $L/agg.mjs --out $OUT                  # → $OUT/load/report.md
+node $L/prep.ts --out $OUT --device         # remembered-wallet profile (wipes the emulator)
+node $L/prep.ts --out $OUT                  # consent-only profile
+node $L/plan.ts --out $OUT                  # cold, Fast 4G, warm, control
+node $L/agg.ts --out $OUT                   # → $OUT/load/report.md
 
 # desktop: build with --platform desktop (or both), then
-node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator
-node $L/plan.mjs --out $OUT --platform desktop   # cold launch, warm launch, control
-node $L/agg.mjs --out $OUT
+node $L/prep.ts --out $OUT --platform desktop --device --keep-emulator
+node $L/plan.ts --out $OUT --platform desktop    # cold launch, warm launch, control
+node $L/agg.ts --out $OUT
 ```
 
 `SKILL.md` has the method and how to read a result. `references/pitfalls.md` lists the ways this

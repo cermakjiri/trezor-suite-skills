@@ -1,11 +1,11 @@
 /**
  * Preloaded into the desktop app's main process (`electron -r desktop-hook.cjs <app dir> …`, see
- * desktop.mjs launchBoot) before the app's own entry runs. It times one launch and writes what it
+ * desktop.ts launchBoot) before the app's own entry runs. It times one launch and writes what it
  * saw to the result file named in the config ($BOOT_AB_CONFIG), then quits the app:
  *
  *   main process: when this hook ran (≈ the main script started), `ready`, the main window's
  *   webContents created, its first navigation;
- *   renderer: the init script (lib.mjs initScript, the same instrument as on web) registered as a
+ *   renderer: the init script (lib.ts initScript, the same instrument as on web) registered as a
  *   session preload before any window exists, so Electron runs it in every new document before the
  *   page's scripts (in the preload world, 999: the DOM and the performance timeline are the page's);
  *   read back from that world once the page showed, plus the navigation timing, paints, file reads

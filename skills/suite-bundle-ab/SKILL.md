@@ -108,8 +108,8 @@ bash $SK/ab.sh --load                # also keep release-profile builds per side
 
 `ab.sh` runs a preflight that touches nothing, then checks out each revision (oldest first), runs
 `yarn install --immutable` so the tree carries the dependencies that revision's lockfile declares,
-builds it with `build-one.js`, measures the emitted bytes from disk, and finally prints `report.md` —
-one `compare.js` section per pair (`old → new`, plus `base → new` and `new-nocompiler → new` when
+builds it with `build-one.ts`, measures the emitted bytes from disk, and finally prints `report.md` —
+one `compare.ts` section per pair (`old → new`, plus `base → new` and `new-nocompiler → new` when
 asked). An EXIT trap restores the starting checkout, the stash (`--worktree`), pre-existing build
 directories and, with one more install, a `node_modules` matching the restored tree — also when a
 build fails. It refuses to start on a dirty tree unless `--worktree` is given. `--no-install` keeps
@@ -118,7 +118,7 @@ resolve different npm packages.
 
 Pass `--out` into the session scratchpad: parallel sessions share `$TMPDIR`. Each production build
 takes ~25–45 s on an M4, so even a six-build run finishes in about four minutes — re-running to
-confirm a surprising result is always worth it. `compare.js <out> <oldLabel> <newLabel>` can be
+confirm a surprising result is always worth it. `compare.ts <out> <oldLabel> <newLabel>` can be
 re-run on the saved summaries at any time.
 
 ### Before you start
@@ -134,7 +134,7 @@ re-run on the saved summaries at any time.
    once.
 3. **`node_modules` follows the checkout.** Every side is installed with `yarn install --immutable
    --mode=skip-build` right after its checkout and the starting tree is re-installed at the end, so a
-   tree installed days ago, before a rebase, no longer taints the numbers; `build-one.js` still refuses to report
+   tree installed days ago, before a rebase, no longer taints the numbers; `build-one.ts` still refuses to report
    when the toolchain (webpack, terser, babel and its plugins) or any bundled package is a version
    the checked-out `yarn.lock` never resolves. A warm-cache install is a few seconds. The repo keeps
    its package zips in a project cache (`enableGlobalCache: false`), and a linked worktree created by
@@ -163,7 +163,7 @@ say in the report that the delta includes a config change.
 
 ### Shared working tree: `--clones`
 
-`--clones [auto|rig|fresh]` builds every side in its own copy of the repo (`scripts/clones.mjs`), so
+`--clones [auto|rig|fresh]` builds every side in its own copy of the repo (`scripts/clones.ts`), so
 the working tree, its `node_modules` and its build dirs are never touched — the mode to use whenever
 another session shares the checkout:
 
@@ -177,10 +177,10 @@ another session shares the checkout:
   config regenerated. Kept for later runs and other skills.
 - **auto** (default) — rig when the cache has a clone of the commit, else fresh.
 
-`build-one.js` empties the build dir it builds into, and a rig clone's build dir is what that rig
-serves, so `clones.mjs build` parks the clone's build dir (`<dir>.bundle-ab-parked`, with a marker
+`build-one.ts` empties the build dir it builds into, and a rig clone's build dir is what that rig
+serves, so `clones.ts build` parks the clone's build dir (`<dir>.bundle-ab-parked`, with a marker
 file recording the pid) and puts it back afterwards — also when the build fails or is interrupted;
-a run killed with SIGKILL is healed by the next build, or by `node clones.mjs restore --clone <dir>`.
+a run killed with SIGKILL is healed by the next build, or by `node clones.ts restore --clone <dir>`.
 It shares the rig's locks: `clone-<name>` around anything that touches a clone (the rig builds into
 the same ones), `machine` around a clone's install and the webpack build, so neither runs next to any
 run's timed session. It refuses a rig clone whose build a live suite-perf-ab session is serving. Without
@@ -197,7 +197,7 @@ cannot combine with `--clones` (it measures the working tree itself).
 
 ## Reading the result
 
-Per platform, `compare.js` prints the headline table, a provenance line (toolchain identical?
+Per platform, `compare.ts` prints the headline table, a provenance line (toolchain identical?
 production proven? bundled packages matching each lockfile?), then:
 
 - **The boot delta split**: in-place growth of boot chunks, chunks that left or entered the boot set,
@@ -261,13 +261,13 @@ background:
 ```bash
 L=~/.claude/skills/suite-bundle-ab/scripts/load
 OUT=~/.local/share/suite-bundle-ab/runs/<name>      # durable: the plan takes ~15 min
-node $L/prep.mjs --out $OUT --device                # remembered-wallet profile "wallet"; wipes the emulator
+node $L/prep.ts --out $OUT --device                 # remembered-wallet profile "wallet"; wipes the emulator
                                                     #   (--keep-emulator: use it as it is, no wipe)
-node $L/prep.mjs --out $OUT                         # consent-only profile "consent" (connect screen)
-node $L/plan.mjs --out $OUT                         # cold, thr, warm, ctl; --passes all adds cold4x, connect
-node $L/plan.mjs --out $OUT --passes device         # optional: cold boots with the emulator connected
-node $L/plan.mjs --out $OUT --extra-routes /settings,/accounts   # a cold pass per extra route
-node $L/agg.mjs --out $OUT                          # → $OUT/load/report.md, summary.json
+node $L/prep.ts --out $OUT                          # consent-only profile "consent" (connect screen)
+node $L/plan.ts --out $OUT                          # cold, thr, warm, ctl; --passes all adds cold4x, connect
+node $L/plan.ts --out $OUT --passes device          # optional: cold boots with the emulator connected
+node $L/plan.ts --out $OUT --extra-routes /settings,/accounts   # a cold pass per extra route
+node $L/agg.ts --out $OUT                           # → $OUT/load/report.md, summary.json
 ```
 
 Pass `--out` to `ab.sh` under `~/.local/share/suite-bundle-ab/runs/<name>` rather than the
@@ -291,7 +291,7 @@ change moved nothing (same Fast 4G result on the old origin once the Bridge was 
 
 Each piece is there because the shortcut produced a wrong number once:
 
-- **A real HTTP server per side** (`lib.mjs createServer`, Node `http` on 127.0.0.1) with
+- **A real HTTP server per side** (`lib.ts createServer`, Node `http` on 127.0.0.1) with
   production's cache headers (index.html `max-age=3600`, assets `max-age=14400`,
   `vary: accept-encoding`) and brotli q11, precompressed before the first boot and cached on disk.
   Never Playwright `route.fulfill`: a fulfilled route turns the HTTP cache off and never touches
@@ -301,11 +301,11 @@ Each piece is there because the shortcut produced a wrong number once:
   the boot fails. It is also the Suite dev server's port: stop the dev server, do not move the
   port. Each boot counts the requests that failed, per host, and the agg prints them in each
   side's checks: anything there means the boot is not the one users get.
-- **No Trezor Bridge in reach, on purpose.** `lib.mjs launchArgs` sends the page's Bridge calls to
+- **No Trezor Bridge in reach, on purpose.** `lib.ts launchArgs` sends the page's Bridge calls to
   a closed port, so the probe is refused in 1 ms, as on a machine without Trezor Bridge, and Suite
   starts WebUSB with no device: a returning user who opens Suite before plugging the Trezor in.
   That boot depends on the build, the profile and the remote backends only. The other candidate,
-  the emulator left connected through the Bridge (`boot.mjs --device`, the `device` pass), puts a
+  the emulator left connected through the Bridge (`boot.ts --device`, the `device` pass), puts a
   Docker Bridge and an emulator into the window being measured: its handshake starts right as the
   loading screen ends, the emulator answers a message in 3–10 ms (hardware was never measured), it
   fails the firmware hash check, a web user's own transport is WebUSB rather than a Bridge, and
@@ -325,10 +325,10 @@ Each piece is there because the shortcut produced a wrong number once:
   sampled every frame (it fades in, so "shown" and "visible" differ), and the first element of the
   page; resource timing gives each page-chunk request (chunk id → webpack name from the build) and
   the brotli bytes on the wire for every request that started before the page showed.
-- **Page specs from the build, not from a person.** `build-one.js` records the build's named async
+- **Page specs from the build, not from a person.** `build-one.ts` records the build's named async
   chunk groups, the route table it bundled (`router-config/src/routeConfig.ts`, evaluated) and which
   lazy group each page imports (the key before each `import()` in `webComponents.ts`, read from the
-  code webpack parsed). `lib.mjs pageSpec` resolves a route like the app does — exact page, else a
+  code webpack parsed). `lib.ts pageSpec` resolves a route like the app does — exact page, else a
   nested route's parent, else `suite-index` — to its group's chunks outside the boot set and its page
   chunk (the one named after the group). The page counts as shown when the first element whose
   `data-testid` only the page chunk defines (no boot file has it) enters the DOM; `--content=<testid>`
@@ -339,7 +339,7 @@ Each piece is there because the shortcut produced a wrong number once:
   direction only when every session median of one side lies beyond every one of the other **and**
   the permutation p ≤ 0.1. Two blocks (4 v 4) are the minimum that can be called (p 0.029); the
   control's one block (2 v 2) never calls, it only lands. The rig's machine lock is held per session
-  (no build or other run's session beside it); `plan.mjs` waits for AC power.
+  (no build or other run's session beside it); `plan.ts` waits for AC power.
 - **A positive control.** `ctl` holds the page chunk 6 s on boots 1 and 2 of every 4 (0 I I 0) and
   reports how much of it lands in time to page per side. On a side where the page chunk is on the
   critical path it must land within 70–110 %, or the instrument is blind and nothing above counts. A
@@ -353,7 +353,7 @@ Each piece is there because the shortcut produced a wrong number once:
 
 ### Profiles
 
-`prep.mjs` gives consent (tracking off), turns device checks off and, with `--device`, wipes the
+`prep.ts` gives consent (tracking off), turns device checks off and, with `--device`, wipes the
 suite-perf-ab rig's trezor-user-env emulator (`node ~/.claude/skills/suite-perf-ab/rig/tenv.mjs up`
 first), discovers its standard wallet (`all all … all`) and remembers it in IndexedDB — boots then
 render a returning user's dashboard from storage. It ends with a verify boot in the state the
@@ -364,14 +364,14 @@ Prep holds the rig's `emulator` lock. A wipe gives the emulator a new device id,
 profile prepared against the old one stops matching it, so when another session owns the
 container or other runs keep device profiles, pass `--keep-emulator`: the emulator is used as it
 is (started without a wipe when stopped), whatever wallet it holds. The profile's `.json` records
-the device id; `boot.mjs --device` refuses an emulator with another one.
+the device id; `boot.ts --device` refuses an emulator with another one.
 
 Profiles belong to their origin (`http://localhost:8000`); a profile prepared elsewhere is refused,
 prepare it again. Prep runs on the old side's build; if the change migrates storage, prepare one
 profile per side.
 
 **Sides far apart (months of commits) need the same wallet, not two discoveries.** A side boots
-from `<profile>.<label>` when that profile exists (`lib.mjs sideProfileDir`), else from the shared
+from `<profile>.<label>` when that profile exists (`lib.ts sideProfileDir`), else from the shared
 one. Two `--device` preps do not give equal wallets: the same seed discovered by a June and a
 December build remembered 35 and 46 accounts (the newer build finds more Ethereum accounts), and a
 build that stores data differently would otherwise migrate the other's database in every boot.
@@ -379,12 +379,12 @@ Prepare the old side with `--device`, then give the new side the same data, migr
 upgrading user has it:
 
 ```bash
-node $L/prep.mjs --out $OUT --device                                              # wallet, on old
-node $L/prep.mjs --out $OUT --from wallet --label new --name wallet.new            # same wallet, opened once by new
-node $L/prep.mjs --out $OUT --label new --name consent.new                         # consent profile for new
-node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator            # desktop-wallet, on old
+node $L/prep.ts --out $OUT --device                                               # wallet, on old
+node $L/prep.ts --out $OUT --from wallet --label new --name wallet.new            # same wallet, opened once by new
+node $L/prep.ts --out $OUT --label new --name consent.new                         # consent profile for new
+node $L/prep.ts --out $OUT --platform desktop --device --keep-emulator            # desktop-wallet, on old
 node ~/.claude/skills/suite-perf-ab/rig/tenv.mjs down                              # --from needs no device in reach
-node $L/prep.mjs --out $OUT --platform desktop --from desktop-wallet --label new --name desktop-wallet.new
+node $L/prep.ts --out $OUT --platform desktop --from desktop-wallet --label new --name desktop-wallet.new
 ```
 
 The desktop boots then run in the `own` Bridge state (no device), like the web default. Prep waits
@@ -394,11 +394,11 @@ earlier prep's session still holds it, and reads each build's own shape of the s
 lifecycle state. Check what each profile holds before timing anything (accounts per coin, stored
 transactions): the retro-26-12 run did it with a small probe that opens a copy of each profile.
 A revision before the per-app layout (2026-09) builds its main process from
-`packages/suite-desktop-core` (`build-main.js`), so the desktop loading part reaches back that far.
+`packages/suite-desktop-core` (`build-main.ts`), so the desktop loading part reaches back that far.
 
 ### Reading the loading result
 
-`agg.mjs` leads with one row per pass: time to page A → B, Δ and its call, BundleLoader shown per
+`agg.ts` leads with one row per pass: time to page A → B, Δ and its call, BundleLoader shown per
 side (boots, median ms), the page-chunk request start relative to the end of InitialLoading, the
 InitialLoading end Δ, and JS on the wire before the page. Then the control line, the lifecycle marks
 block (see "Lifecycle marks in the loading report"), then per pass every
@@ -439,29 +439,29 @@ Checks: no timeout, no failed request, commit proof 6/0 in every session.
 
 With desktop among the platforms, `ab.sh --load` keeps per side, besides the release web build
 (its page map names the page the desktop boots wait for): the release renderer
-(`<label>-release-desktop-build/`, `build-one.js`) and the release main process with what it
-`require()`s at run time (`<label>-release-desktop-main/`, `build-main.js`: `dist/`, the runtime
+(`<label>-release-desktop-build/`, `build-one.ts`) and the release main process with what it
+`require()`s at run time (`<label>-release-desktop-main/`, `build-main.ts`: `dist/`, the runtime
 modules copied from the tree they were installed in, and `package.json` with the version
 electron-builder writes into a packaged app). The load scripts put the two together into one
 unpacked app, `load/apps/<label>-release/`. `report.md` gains the main process's bytes beside the
-renderer's (`mainsize.mjs`).
+renderer's (`mainsize.ts`).
 
 Then, outside the sandbox, in the background:
 
 ```bash
-node $L/prep.mjs --out $OUT --platform desktop --device --keep-emulator   # profile "desktop-wallet"
-node $L/plan.mjs --out $OUT --platform desktop      # dcold, dwarm, dctl
-node $L/plan.mjs --out $OUT --platform both         # web and desktop passes in one plan
-node $L/agg.mjs --out $OUT                          # one report, a section per platform
+node $L/prep.ts --out $OUT --platform desktop --device --keep-emulator    # profile "desktop-wallet"
+node $L/plan.ts --out $OUT --platform desktop       # dcold, dwarm, dctl
+node $L/plan.ts --out $OUT --platform both          # web and desktop passes in one plan
+node $L/agg.ts --out $OUT                           # one report, a section per platform
 ```
 
 ### What makes the desktop numbers valid
 
-- **A plain launch, timed from the spawn.** `boot-desktop.mjs` starts
+- **A plain launch, timed from the spawn.** `boot-desktop.ts` starts
   `Electron -r desktop-hook.cjs <app dir> --user-data-dir=<profile copy> --expose-store` itself.
   The hook runs in the main process before the app's entry and records `ready`, the window's
   webContents and its first navigation; it registers the same init script as web
-  (`lib.mjs initScript`) as a session preload before the window exists, so it runs in the first
+  (`lib.ts initScript`) as a session preload before the window exists, so it runs in the first
   document before any app script, reads it back once the page showed, and quits the app.
   Registering it over the webContents' DevTools protocol lands ~100 ms after the first navigation
   started and missed the first document in every launch. Every time is an epoch, so main-process
@@ -481,7 +481,7 @@ node $L/agg.mjs --out $OUT                          # one report, a section per 
   none of them has the binary. The report names the version per side.
 - **The Bridge the app finds is part of the boot.** Desktop Suite uses whatever answers on
   `127.0.0.1:21328` and starts its bundled Bridge only when nothing does (`modules/bridge.ts`). The
-  plan reads the port once (`desktop.mjs bridgeState`) and every session must find the same:
+  plan reads the port once (`desktop.ts bridgeState`) and every session must find the same:
   `own` (nothing there: the app's own Bridge, no device unless a real Trezor is plugged into the
   Mac — the boots record what they saw) or `emulator` (the rig's trezor-user-env answers: the
   session holds the `emulator` lock, `ensureDevice` checks it is the device the profile remembers
@@ -497,7 +497,7 @@ node $L/agg.mjs --out $OUT                          # one report, a section per 
   is a fresh profile, not a cold disk.
 - **Instruments that do not depend on the screen or the Mac's settings.** Electron cannot run
   headless on macOS: every launch opens the window. Occlusion and background throttling are
-  switched off (`desktop.mjs DESKTOP_SWITCHES`), so a window covered by other work behaves like a
+  switched off (`desktop.ts DESKTOP_SWITCHES`), so a window covered by other work behaves like a
   visible one. The language is pinned to en-US as on web: desktop Suite otherwise follows the
   system language (on a Mac set to another language, prep's English selectors found nothing). Sentry never leaves
   the machine.
@@ -508,7 +508,7 @@ node $L/agg.mjs --out $OUT                          # one report, a section per 
 
 ### Reading the desktop result
 
-`agg.mjs` leads with one row per desktop pass: time to page A → B with its call, process → window
+`agg.ts` leads with one row per desktop pass: time to page A → B with its call, process → window
 (the main process: Electron start, `app.js`, module init), window → navigation (the renderer
 process spawn), navigation → InitialLoading end (the renderer boot: parse, store hydration, the
 IPC waits, the backends), the InitialLoading end Δ and the page after it, then the control line and
@@ -606,26 +606,26 @@ happened. The ones that bite hardest:
 - **A stale `node_modules` builds plausible bytes for neither revision.** A tree installed before the
   last rebase carried `@tanstack/react-query` 5.101.4 where the lockfile said 5.103.1, and an older
   `babel-plugin-styled-components` that rewrites every styled component. `ab.sh` installs after every
-  checkout, and `build-one.js` still checks the toolchain and every bundled package against the
+  checkout, and `build-one.ts` still checks the toolchain and every bundled package against the
   checked-out `yarn.lock`, so this now only bites with `--no-install`.
 - **The desktop build never cleans its output.** Chunks from the previous run survive with different
-  content hashes, so sizes and greps silently mix two builds. `build-one.js` empties the build
+  content hashes, so sizes and greps silently mix two builds. `build-one.ts` empties the build
   directory first — after `ab.sh` has parked whatever was there.
 - **A dev build can masquerade as a production one.** `(time SOME_VAR=x yarn …)` in zsh loses the
-  script's own `NODE_ENV=production`. `build-one.js` drives webpack programmatically, sets the
+  script's own `NODE_ENV=production`. `build-one.ts` drives webpack programmatically, sets the
   environment itself, and fails unless the result is minified, `source-map`, free of HMR assets and
   hashed, rather than reporting a 73 MB "regression".
 
 The scripts also guard the one error that inverts a conclusion while looking entirely plausible:
-**the repo moving underneath the run**. `build-one.js` verifies HEAD against the SHA it was told to
+**the repo moving underneath the run**. `build-one.ts` verifies HEAD against the SHA it was told to
 build, before and after, and that no tracked file changed (in `--worktree` mode: that the working
-tree did not change); `compare.js` refuses to compare two summaries that claim the same input. On
+tree did not change); `compare.ts` refuses to compare two summaries that claim the same input. On
 either refusal, re-run — and if the user is actively committing, ask them to pause rather than
 racing them.
 
 **The apps moved from `suite/` to `suite-app/` in November 2026** (`suite-app/web-app`,
 `suite-app/desktop-app-renderer`, which emits into `suite-app/desktop-app/build`). The scripts read
-each side's layout from its own tree, so a run can straddle the move; `compare.js` prints the build
+each side's layout from its own tree, so a run can straddle the move; `compare.ts` prints the build
 directory per platform and says when it changed between the sides.
 
 ## Afterwards

@@ -10,7 +10,7 @@ Hit 2026-10-04: the tree had been installed three days and two rebases earlier, 
 `@tanstack/react-query` 5.101.4 (bundled; the lockfile said 5.103.1) and `babel-plugin-styled-components`
 2.1.4 (the lockfile said 2.3.0; it transforms every styled component). Both halves of an A/B share one
 tree, so a delta can survive this — but the absolute numbers belong to no revision, and a stale babel
-plugin changes the very transform the delta is made of. `build-one.js` compares the toolchain (before
+plugin changes the very transform the delta is made of. `build-one.ts` compares the toolchain (before
 building) and every bundled package (after) with the checked-out `yarn.lock` and fails on a mismatch.
 Two ways to get this check wrong by hand: `node_modules/.yarn-state.yml` keys are locators such as
 `name@virtual:<hash>#npm:x` or `name@patch:…`, so matching them against `yarn.lock` reports hundreds
@@ -18,7 +18,7 @@ of false misses — compare installed `package.json` versions instead. Since 202
 `yarn install --immutable` after every checkout and once more on restore (the user asked for it after
 a branch whose lockfile differed only in workspace entries), so a mismatched tree only recurs with
 `--no-install`; a lockfile diff that touches workspace entries alone still changes no package
-(`deps.js hash` ignores workspaces), which is what the `--no-install` preflight relies on.
+(`deps.ts hash` ignores workspaces), which is what the `--no-install` preflight relies on.
 
 **`yarn install` inside the Claude sandbox.**
 Yarn ignores `HTTP(S)_PROXY`, defaults to a registry that is not allowlisted, and cannot write
@@ -40,7 +40,7 @@ rebuild every allowlisted package "because its dependency tree changed" — the 
 browser downloads failed in the sandbox, `usb`, `sharp`, `better-sqlite3`, `bcrypto` and friends
 recompiled. None of that is part of a webpack production build, so `ab.sh` installs with
 `--mode=skip-build`; the scripts stay pending and the user's next plain `yarn install` runs them.
-A cloned worktree's `node_modules` can be stale in exactly this way while `build-one.js` stays
+A cloned worktree's `node_modules` can be stale in exactly this way while `build-one.ts` stays
 silent: its check covers the toolchain and the bundled packages, not `electron-builder`.
 
 **A linked worktree's `.yarn/cache` is nearly empty.**
@@ -60,20 +60,20 @@ the seed goes there, and yarn never cleans a cache folder outside the project.
 `createBaseConfig.ts` restates the default cache identifier and adds the React Compiler's version, but
 nothing else. After an install that bumps `babel-plugin-styled-components`, the default
 `node_modules/.cache/babel-loader` would serve the old plugin's output for every unchanged file.
-`build-one.js` points babel-loader at a private cache in the output directory, shared by every build of
+`build-one.ts` points babel-loader at a private cache in the output directory, shared by every build of
 one run; a cold build costs only ~25–30 s.
 
 **Extra CLI args do not reliably survive yarn scripts.**
 On the old `@trezor/suite-build` chain (`build:web` → `web` → `base` → `webpack`), `--json=stats.json`
 exited 0 and wrote nothing (2026-09-19). The per-app configs are TypeScript with `export default`, so
-`build-one.js` loads them through `tsx/cjs`, unwraps `.default` (otherwise the config arrives as a
+`build-one.ts` loads them through `tsx/cjs`, unwraps `.default` (otherwise the config arrives as a
 module namespace and the run dies on "mode is undefined") and drives webpack programmatically. The
 config sets `mode: 'production'` itself.
 
 **The apps move between top-level directories.**
 On 2026-11-06 every run aborted with "predates the per-app webpack layout": the web app had moved to
 `suite-app/web-app` (6a2be617947) and the desktop renderer to `suite-app/desktop-app-renderer`
-(bec6238e066), while the scripts hardcoded `suite/…`. `ab.sh` and `build-one.js` now probe
+(bec6238e066), while the scripts hardcoded `suite/…`. `ab.sh` and `build-one.ts` now probe
 `suite-app/` then `suite/` per revision (by the tracked `webpack.config.ts`, so a directory the other
 layout left behind with ignored `node_modules` never matches), park and clean the build directories
 of both layouts, and record `appDir`/`buildDir` in each summary.
@@ -81,7 +81,7 @@ of both layouts, and record `appDir`/`buildDir` in each summary.
 **The desktop renderer build does not clean its output.**
 `yarn workspace @suite/desktop-app build:ui` runs the renderer's `build` script, which has no rimraf
 (`@suite/web-app`'s `build` does). Chunks from the previous run survive with different content hashes,
-so totals and greps mix two builds. `build-one.js` empties the directory before every build.
+so totals and greps mix two builds. `build-one.ts` empties the directory before every build.
 
 **Existing build directories can belong to someone else.**
 On 2026-10-04 `suite/web-app/build` held another session's build from that morning. `ab.sh` renames
@@ -93,7 +93,7 @@ write into the real directory.
 **A dev build masquerading as production.**
 In zsh, `(time SOME_VAR=x yarn suite:build:web)` loses the `NODE_ENV=production` the script sets,
 emitting `eval-source-map` and `*-wps-hmr.js` — 73 MB of JS instead of ~21 MB, which reads as a
-catastrophic regression. `build-one.js` asserts production mode, minimization, `devtool: 'source-map'`,
+catastrophic regression. `build-one.ts` asserts production mode, minimization, `devtool: 'source-map'`,
 no `*hmr*` assets and no unhashed `js/app.js`.
 
 **A running webpack dev server writes into the same directory continuously.**
@@ -110,9 +110,9 @@ swapped underneath it. Harmless to the measurement, but mention it so the user r
 2026-09-19: the user amended the commit under test mid-run, so both halves recorded the same revision —
 the bytes were fine, the labels were wrong, which is worse than a failed run. 2026-09-21: a file that
 was identical in both revisions was edited 12 s into the fourth build, so `git checkout` carried the
-edit along silently and no SHA check could see it. `build-one.js` now checks HEAD against the intended
+edit along silently and no SHA check could see it. `build-one.ts` now checks HEAD against the intended
 SHA and that no tracked file is modified, both before and after the build (in `--worktree` mode: that
-the working-tree diff did not change); `compare.js` refuses a pair whose two summaries claim the same
+the working-tree diff did not change); `compare.ts` refuses a pair whose two summaries claim the same
 input. Parallel Claude sessions share the working tree, so check `ListAgents` before a run.
 
 **Never commit between the two halves yourself.**
@@ -122,7 +122,7 @@ one line in the caveats — but committing _during_ a run changes it for reasons
 
 **`SENTRY_AUTH_TOKEN` changes the output and uploads source maps.**
 When set (possibly via `.env.local`), `sentryWebpackPlugin` activates, injects debug ids, and uploads
-to Sentry — an external side effect during what should be a local measurement. `build-one.js` sets it
+to Sentry — an external side effect during what should be a local measurement. `build-one.ts` sets it
 to the empty string. Setting rather than deleting matters: dotenv's `.env.local` pass uses
 `override: false`, so a deleted key would be refilled.
 
@@ -161,13 +161,13 @@ number buries a 900 KB JS change in noise. Lead with JS.
 
 **Lazy-loading wins move bytes; they rarely delete them.** Expect the boot set to drop sharply while
 total JS stays flat or grows slightly (code-splitting overhead). Both numbers belong in the report.
-`compare.js` splits the boot delta into in-place growth and chunks that left, entered, vanished from or
+`compare.ts` splits the boot delta into in-place growth and chunks that left, entered, vanished from or
 were added to the boot set; an earlier version assumed every boot saving was relocation and reported
 an in-place shrink as "unaccounted for".
 
 **Per-package attribution cannot come from `stats.toJson()`.** With `nestedModules`, the leaves inside
 a ConcatenatedModule have neither `name` nor `identifier`, so every scope-hoisted group silently rolls
-into "(other)" — a real 447 KB chunk once read as `(other) 496.2K`. `build-one.js` walks
+into "(other)" — a real 447 KB chunk once read as `(other) 496.2K`. `build-one.ts` walks
 `compilation.chunkGraph`, flattens `module.modules` and reads each leaf's `resource`. Those byte counts
 are post-loader source sizes: they apportion a delta, they are not emitted bytes. Truncating a
 per-chunk package map (an older version kept the top 25) turns a package crossing the cutoff into
@@ -226,11 +226,11 @@ routes.
 **A preview build is not what users boot.** Without `IS_CODESIGN_BUILD=true` the app wires
 redux-logger into every dispatch and talks to develop endpoints (token definitions, earn workers,
 Suite Sync). The bytes barely differ (+14 B on the boot set here), the boot path does. `--load` builds
-a release-profile copy per side for the boots; `lib.mjs sideOf` refuses a preview build.
+a release-profile copy per side for the boots; `lib.ts sideOf` refuses a preview build.
 
 **The rig's `parseArgs` camel-cases flags.** `--inject-ms=6000` arrives as `args.injectMs`; the
 run's first control read `args['inject-ms']`, got `undefined`, injected nothing, and "landed 0 %"
-(2026-11-28, discarded). The load scripts declare every flag (`lib.mjs cli`, `node:util` strict
+(2026-11-28, discarded). The load scripts declare every flag (`lib.ts cli`, `node:util` strict
 mode) and abort on an unknown one, so a flag is either read or the run refuses to start.
 
 **Webpack origin locations point into post-babel code.** A chunk group's `origins[].loc` is a
@@ -239,7 +239,7 @@ disk; reading the source file at that line picked neighbouring pages' keys. When
 is scope-hoisted, `origin.module` is a ConcatenatedModule and the location belongs to its
 `rootModule`'s own code. And babel annotates React's `lazy(` with `/*#__PURE__*/` (but not a
 custom `lazyWithPreload(`), so a key regex must allow a comment between `key:` and the call —
-without that, the old side of the 2026-11-28 run resolved no page at all. `build-one.js` handles all
+without that, the old side of the 2026-11-28 run resolved no page at all. `build-one.ts` handles all
 three; `pageSpec` fails loudly when a route resolves to no group.
 
 **The first session per side spends ~30 s compressing.** Brotli q11 over ~730 files happens before
@@ -255,11 +255,11 @@ Attribute it to the Suspense fallback, not to network time.
 `transferSize 0`; a cold boot shows ~2 of 26, the same on both sides (which two, and why, was not
 established). Compare the ratio between sides and passes (warm ≈ 1), not against zero.
 
-**The emulator is shared** ([the emulator](shared/environment.md#the-emulator)). `prep.mjs --device`
+**The emulator is shared** ([the emulator](shared/environment.md#the-emulator)). `prep.ts --device`
 wipes the rig's trezor-user-env emulator, and a wipe gives it a new device id: every device profile prepared against the old one stops matching it. If
 another session started the container (`trezor-user-env-perf` on 2026-11-28) or other runs keep
 device profiles, pass `--keep-emulator` (the emulator as it is, started without a wipe when
-stopped) or copy a profile already prepared on the same origin. Only prep and `boot.mjs --device`
+stopped) or copy a profile already prepared on the same origin. Only prep and `boot.ts --device`
 touch the emulator, each under the rig's `emulator` lock; the default boots never reach it.
 
 **A Bridge whose emulator is stopped adds 4 s to every boot.** The trezor-user-env Bridge talks to
@@ -269,12 +269,12 @@ Suite's full-page loading screen waits for the first transport event
 (`suite-app/app/src/Preloader/useWaitForTransport.ts`), so on 2026-11-28, when prep stopped the
 emulator and left the Bridge up, the spinner of every boot on both sides lasted ~4.5 s instead of
 ~1.1 s, and the report blamed the backends for it. Boots now find no Bridge at all:
-`lib.mjs launchArgs` maps its address to a closed port, the probe is refused in 1 ms as on a
-machine without Trezor Bridge, and Suite starts WebUSB with no device. `boot.mjs --device` is the
+`lib.ts launchArgs` maps its address to a closed port, the probe is refused in 1 ms as on a
+machine without Trezor Bridge, and Suite starts WebUSB with no device. `boot.ts --device` is the
 only way to a reachable Bridge, and `ensureDevice` first checks that the emulator answers as the
 device the profile remembers and that `/enumerate` returns it at once. The signal to look for: a
 remembered wallet that needs 4 s or more to show on localhost is waiting for something that is not
-Suite. `prep.mjs` warns when its verify boot does.
+Suite. `prep.ts` warns when its verify boot does.
 
 **A wait both sides share still changes the delta.** The 4 s above sat on A and B alike, and the
 unthrottled deltas survived the fix (cold −247 → −249, warm −274 → −277). Fast 4G did not:
@@ -289,7 +289,7 @@ changes nothing that happens after it; re-run rather than argue that it cancels.
 and every staking request failed on every boot (16 before a boot's read, 32 over a 12 s recording).
 They did not hold the spinner, but the boot was not the one users get. The scripts serve from
 `http://localhost:8000` (the port of the Suite dev server: stop it first, do not move the port),
-each boot counts failed requests per host, and `agg.mjs` prints them in every side's checks. A
+each boot counts failed requests per host, and `agg.ts` prints them in every side's checks. A
 profile still belongs to the origin it was prepared on; `--host` and `--port` exist to read an old
 profile, not to pick another origin.
 
@@ -305,7 +305,7 @@ interaction on a loaded app, not for the launch itself.
 
 **A Bridge on 127.0.0.1:21328 decides the desktop boot** ([why](shared/environment.md#the-bridge-on-21328)).
 On this machine a desktop launch either connects the emulator through tenv's Bridge, or (the container
-up, its Bridge stopped) finds the port taken and nothing answering. `desktop.mjs bridgeState` names the state, the plan fixes it for
+up, its Bridge stopped) finds the port taken and nothing answering. `desktop.ts bridgeState` names the state, the plan fixes it for
 the run, each session checks it again, and the web lesson applies: an emulator stopped behind the
 Bridge would add 4 s to every launch, so emulator sessions go through `ensureDevice`.
 
@@ -333,12 +333,12 @@ copies (`load/apps/<name>/`).
 **An unpacked app is version 1.0.0.** `app.getVersion()` reads the app dir's `package.json`, and
 `suite-app/desktop-app/package.json` says 1.0.0; electron-builder writes the Suite version in
 (`extraMetadata`), and Suite's e2e set it through `PLAYWRIGHT_RUN`, which also changes other code
-paths. `build-main.js` writes `version` and `name` into the kept `package.json` the way the
+paths. `build-main.ts` writes `version` and `name` into the kept `package.json` the way the
 packaged app has them, so the message system and analytics see the real version.
 
 **Clones have no Electron binary.** They are installed with `yarn install --mode=skip-build`, so
 `electron/install.js` never ran and `node_modules/electron/dist` does not exist (in the main
-checkout either, at the time of writing). `desktop.mjs electronBinary` extracts the zip of the
+checkout either, at the time of writing). `desktop.ts electronBinary` extracts the zip of the
 version the side locks from `~/Library/Caches/electron` into `$BUNDLE_AB_HOME/electron`; when the
 zip is missing, run `node node_modules/electron/install.js` in a checkout that locks it.
 

@@ -1,15 +1,15 @@
 /**
  * Prepare a browser profile once; every boot starts from a copy of it.
  *
- *   node prep.mjs --out <ab.sh out dir> [--device [--keep-emulator]] [--label old]
- *                 [--name wallet|consent] [--port 8000] [--host localhost]
+ *   node prep.ts --out <ab.sh out dir> [--device [--keep-emulator]] [--label old]
+ *                [--name wallet|consent] [--port 8000] [--host localhost]
  *
  *   --device   the emulator's standard wallet ("all all … all", T3T1) discovered and remembered in
  *              IndexedDB: boots render the dashboard of a remembered wallet, the common
  *              returning-user boot. Needs the suite-perf-ab rig's trezor-user-env (tenv.mjs up) and
  *              holds its `emulator` lock; wipes and re-seeds that emulator, so only when no other
  *              session is using it. The emulator is left running: the default boots never reach
- *              the Bridge (lib.mjs launchArgs), and boots with --device need it as it is.
+ *              the Bridge (lib.ts launchArgs), and boots with --device need it as it is.
  *   --keep-emulator   with --device: do not wipe. The emulator is used as it is (started without
  *              a wipe when stopped), whatever wallet it holds. Keeps its device id, which every
  *              device profile prepared against it is bound to.
@@ -19,40 +19,47 @@
  * Prepared against <label>'s release build (default old) on http://localhost:8000; boots must use
  * the same origin (IndexedDB belongs to it). If the change under test migrates storage, prepare
  * one profile per side (--label, --name) and boot each side with its own: a profile named
- * `<profile>.<label>` is the one that side's boots take (lib.mjs sideProfileDir).
+ * `<profile>.<label>` is the one that side's boots take (lib.ts sideProfileDir).
  *   --from <profile>   with --label and --name: no device; copy that prepared profile and open it
  *              once with this side's build, so its storage migrations run and both sides remember
  *              the same wallet (what an upgrading user has). Sides far apart discover different
  *              account sets from the same seed, so two --device preps would not compare like with like.
  * Writes <out>/load/profiles/<name>/ and <name>.json. Run outside the Bash sandbox.
  *
- * --platform desktop prepares an Electron profile for the desktop boots instead (prep-desktop.mjs):
+ * --platform desktop prepares an Electron profile for the desktop boots instead (prep-desktop.ts):
  * "desktop-wallet" with --device, "desktop-consent" without; --port and --host do not apply.
  */
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { z } from 'zod';
+
+import type { Held } from '../../../../shared/lock.ts';
+import { tryReadJsonFile } from '../../../../shared/parse.ts';
+import { prepare as tenvPrepare } from '../../../../shared/tenv.ts';
+import { DiscoverySeenSchema, type EmulatorMeta, PrepArgsSchema, ProfileMetaSchema } from '../schemas.ts';
 import {
-    cli,
-    log,
-    sideOf,
-    loadDir,
-    pageSpec,
-    createServer,
-    originOf,
-    repoFor,
-    chromiumOf,
-    launchArgs,
-    ensureDevice,
-    contextOptions,
-    changeNetworksPayload,
     CACHE_DIRS,
-    RIG,
+    type PwContext,
+    type PwPage,
+    changeNetworksPayload,
+    chromiumOf,
+    cli,
+    contextOptions,
+    createServer,
+    ensureDevice,
+    launchArgs,
+    loadDir,
     locks,
-} from './lib.mjs';
+    log,
+    originOf,
+    pageSpec,
+    repoFor,
+    sideOf,
+} from './lib.ts';
 
 const USAGE =
-    'node prep.mjs --out <dir> [--platform web|desktop] [--device [--keep-emulator] | --from <profile>] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
+    'node prep.ts --out <dir> [--platform web|desktop] [--device [--keep-emulator] | --from <profile>] [--label old] [--name wallet|consent] [--port 8000] [--host localhost] [--repo <checkout>]';
 const a = cli(
     {
         out: { required: true },
@@ -66,14 +73,14 @@ const a = cli(
         host: { default: 'localhost' },
         repo: {},
     },
+    PrepArgsSchema,
     USAGE,
 );
 if (a.keepEmulator && !a.device) throw new Error('--keep-emulator goes with --device');
 if (a.from && (a.device || !a.name))
     throw new Error('--from <profile> goes with --name <new profile> and without --device');
-if (!['web', 'desktop'].includes(a.platform)) throw new Error('--platform is web or desktop');
 if (a.platform === 'desktop') {
-    const { prepDesktop } = await import('./prep-desktop.mjs');
+    const { prepDesktop } = await import('./prep-desktop.ts');
     await prepDesktop(a);
     process.exit(0);
 }
@@ -88,8 +95,12 @@ const ORIGIN = originOf(a.port, a.host);
 const srv = createServer({ root: side.buildDir, brDir: side.brDir, mode: 'no-store' });
 await srv.listen(a.port);
 const { chromium, version, userAgent } = await chromiumOf(repoFor(a.repo));
+
 /** `store`: prep reads and drives the redux store. `bridge`: the page can reach the Bridge. */
-const launch = async ({ store = false, bridge = false } = {}) => {
+const launch = async ({ store = false, bridge = false }: { store?: boolean; bridge?: boolean } = {}): Promise<{
+    context: PwContext;
+    page: PwPage;
+}> => {
     const context = await chromium.launchPersistentContext(TEMPLATE, {
         headless: true,
         args: launchArgs({ bridge }),
@@ -97,14 +108,15 @@ const launch = async ({ store = false, bridge = false } = {}) => {
     });
     // boots never set this flag
     if (store) await context.addInitScript('window.Playwright = true;');
-    const page = context.pages()[0] || (await context.newPage());
+    const page = context.pages()[0] ?? (await context.newPage());
+
     return { context, page };
 };
-const state = (page, fn) => page.evaluate(fn);
-const waitState = async (page, fn, label, timeout = 120000) => {
+
+const waitState = async (page: PwPage, expr: string, label: string, timeout = 120000): Promise<unknown> => {
     const t0 = Date.now();
     for (;;) {
-        const v = await page.evaluate(fn).catch(() => null);
+        const v = await page.evaluate(expr).catch(() => null);
         if (v) return v;
         if (Date.now() - t0 > timeout) {
             await page.screenshot({ path: path.join(SHOTS, `${NAME}-fail-${label}.png`) });
@@ -114,8 +126,85 @@ const waitState = async (page, fn, label, timeout = 120000) => {
     }
 };
 
-let emulatorLock = null;
-let emulator = null;
+const LIFECYCLE_READY_EXPR = `(() => {
+    const s = window.store && window.store.getState();
+    return Boolean(s && (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready');
+})()`;
+
+const MIGRATED_READY_EXPR = `(() => {
+    const s = window.store && window.store.getState();
+    return Boolean(
+        s &&
+            (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready' &&
+            s.wallet.accounts.length > 0,
+    );
+})()`;
+
+const MIGRATED_SUMMARY_EXPR = `(() => {
+    const s = window.store.getState();
+    return {
+        accounts: s.wallet.accounts.length,
+        enabledNetworks: s.wallet.settings.enabledNetworks,
+        devices: s.device.devices.length,
+    };
+})()`;
+
+const DISABLE_CHECKS_EXPR = `(() => {
+    for (const t of ['toggleDeviceAuthenticityCheck', 'toggleFirmwareRevisionCheck', 'toggleFirmwareHashCheck']) {
+        window.store.dispatch({ type: 'suiteSettings/' + t, payload: false });
+    }
+})()`;
+
+const DEVICE_ACCOUNTS_EXPR = `(() => {
+    const s = window.store.getState();
+    const d = s.device.selectedDevice;
+    return Boolean(d && d.connected && d.state && s.wallet.accounts.length > 0);
+})()`;
+
+const DISCOVERY_EXPR = `(() => {
+    const s = window.store.getState();
+    const ds = Object.values(s.wallet.discovery);
+    return {
+        key: JSON.stringify([
+            s.wallet.accounts.map(x => x.key),
+            ds.map(d => [d.status, d.loaded, d.total]),
+        ]),
+        done: ds.length > 0 && ds.every(d => d.total > 0 && d.loaded >= d.total),
+        accounts: s.wallet.accounts.length,
+        progress: ds.map(d => d.loaded + '/' + d.total).join(' '),
+    };
+})()`;
+
+const REMEMBER_DEVICE_EXPR = `(() => {
+    const d = window.store.getState().device.selectedDevice;
+    window.store.dispatch({
+        type: '@suite/device/setRememberDevice',
+        payload: { device: d, remember: true },
+    });
+})()`;
+
+const IDB_SAVED_EXPR = `new Promise(resolve => {
+    const req = indexedDB.open('trezor-suite');
+    req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(['devices', 'accounts'], 'readonly');
+        const o = {};
+        tx.objectStore('devices').count().onsuccess = e => {
+            o.devices = e.target.result;
+        };
+        tx.objectStore('accounts').count().onsuccess = e => {
+            o.accounts = e.target.result;
+        };
+        tx.oncomplete = () => {
+            db.close();
+            resolve(o.devices > 0 && o.accounts > 0 ? o : null);
+        };
+    };
+    req.onerror = () => resolve(null);
+})`;
+
+let emulatorLock: Held | null = null;
+let emulator: EmulatorMeta | null = null;
 try {
     if (a.device) {
         emulatorLock = await locks.acquire(
@@ -126,9 +215,8 @@ try {
             },
         );
         if (!a.keepEmulator) {
-            const tenv = await import(path.join(RIG, 'tenv.mjs'));
             log('emulator: wipe + setup + bridge');
-            log(JSON.stringify(await tenv.prepare({})));
+            log(JSON.stringify(await tenvPrepare({})));
         }
         emulator = await ensureDevice();
         log(`emulator${a.keepEmulator ? ' (kept as it is)' : ''}: ${JSON.stringify(emulator)}`);
@@ -143,39 +231,12 @@ try {
         if (!fs.existsSync(path.join(source, 'Default')))
             throw new Error(`--from ${a.from}: no prepared profile at ${source}`);
         execFileSync('cp', ['-cR', source, TEMPLATE]);
-        try {
-            emulator = JSON.parse(fs.readFileSync(`${source}.json`, 'utf8')).emulator ?? null;
-        } catch {
-            // the source recorded none
-        }
+        emulator = tryReadJsonFile(ProfileMetaSchema, `${source}.json`)?.emulator ?? null;
         const { context, page } = await launch({ store: true });
         await page.goto(`${ORIGIN}/`);
-        await waitState(
-            page,
-            () => {
-                const s = window.store && window.store.getState();
-                return (
-                    !!s &&
-                    (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready' &&
-                    s.wallet.accounts.length > 0
-                );
-            },
-            'migrated-and-ready',
-        );
+        await waitState(page, MIGRATED_READY_EXPR, 'migrated-and-ready');
         await page.waitForTimeout(8000);
-        log(
-            `migrated from "${a.from}"`,
-            JSON.stringify(
-                await state(page, () => {
-                    const s = window.store.getState();
-                    return {
-                        accounts: s.wallet.accounts.length,
-                        enabledNetworks: s.wallet.settings.enabledNetworks,
-                        devices: s.device.devices.length,
-                    };
-                }),
-            ),
-        );
+        log(`migrated from "${a.from}"`, JSON.stringify(await page.evaluate(MIGRATED_SUMMARY_EXPR)));
         await page.screenshot({ path: path.join(SHOTS, `${NAME}-prepared.png`) });
         await context.close();
     }
@@ -192,23 +253,13 @@ try {
         }
         await consent.click();
         // the status moved from suite.lifecycle to the suiteLifecycle slice on 2026-11-30 (9608eddddc8)
-        await waitState(
-            page,
-            () => {
-                const s = window.store && window.store.getState();
-                return !!s && (s.suiteLifecycle?.lifecycle ?? s.suite?.lifecycle)?.status === 'ready';
-            },
-            'lifecycle-ready',
-        );
-        await page.evaluate(() => {
-            for (const t of ['toggleDeviceAuthenticityCheck', 'toggleFirmwareRevisionCheck', 'toggleFirmwareHashCheck'])
-                window.store.dispatch({ type: `suiteSettings/${t}`, payload: false });
-        });
-        log('analytics', JSON.stringify(await state(page, () => window.store.getState().analytics)));
+        await waitState(page, LIFECYCLE_READY_EXPR, 'lifecycle-ready');
+        await page.evaluate(DISABLE_CHECKS_EXPR);
+        log('analytics', JSON.stringify(await page.evaluate('window.store.getState().analytics')));
         if (a.device) {
+            const payload = changeNetworksPayload(path.join(side.buildDir, 'js'), ['btc', 'eth']);
             await page.evaluate(
-                payload => window.store.dispatch({ type: '@wallet-settings/change-networks', payload }),
-                changeNetworksPayload(path.join(side.buildDir, 'js'), ['btc', 'eth']),
+                `window.store.dispatch({ type: '@wallet-settings/change-networks', payload: ${JSON.stringify(payload)} })`,
             );
             // --keep-emulator: the Bridge may still hold the session of an earlier prep ("This Trezor is being used by another app")
             const takeOver = page.getByRole('button', { name: 'Use Trezor here' });
@@ -235,15 +286,7 @@ try {
             } catch {
                 log('no manual device check prompt');
             }
-            await waitState(
-                page,
-                () => {
-                    const s = window.store.getState();
-                    const d = s.device.selectedDevice;
-                    return d && d.connected && d.state && s.wallet.accounts.length > 0;
-                },
-                'device-and-accounts',
-            );
+            await waitState(page, DEVICE_ACCOUNTS_EXPR, 'device-and-accounts');
             // discovery done: every discovery loaded all it planned, and the account list unchanged for 8 s.
             // Quiet alone is not enough: one bundle of Bitcoin accounts with a long history takes
             // longer than 8 s, and a profile saved then remembers the Ethereum accounts only.
@@ -252,19 +295,7 @@ try {
             let stableSince = Date.now();
             const t0 = Date.now();
             while (Date.now() - t0 < 300000) {
-                const seen = await state(page, () => {
-                    const s = window.store.getState();
-                    const ds = Object.values(s.wallet.discovery);
-                    return {
-                        key: JSON.stringify([
-                            s.wallet.accounts.map(x => x.key),
-                            ds.map(d => [d.status, d.loaded, d.total]),
-                        ]),
-                        done: ds.length > 0 && ds.every(d => d.total > 0 && d.loaded >= d.total),
-                        accounts: s.wallet.accounts.length,
-                        progress: ds.map(d => `${d.loaded}/${d.total}`).join(' '),
-                    };
-                });
+                const seen = DiscoverySeenSchema.parse(await page.evaluate(DISCOVERY_EXPR));
                 if (seen.key !== last) {
                     last = seen.key;
                     stableSince = Date.now();
@@ -282,38 +313,8 @@ try {
                 log(
                     'WARNING: discovery did not report completion within 300 s; the profile remembers what was found so far',
                 );
-            await page.evaluate(() => {
-                const d = window.store.getState().device.selectedDevice;
-                window.store.dispatch({
-                    type: '@suite/device/setRememberDevice',
-                    payload: { device: d, remember: true },
-                });
-            });
-            const saved = await waitState(
-                page,
-                () =>
-                    new Promise(resolve => {
-                        const req = indexedDB.open('trezor-suite');
-                        req.onsuccess = () => {
-                            const db = req.result;
-                            const tx = db.transaction(['devices', 'accounts'], 'readonly');
-                            const o = {};
-                            tx.objectStore('devices').count().onsuccess = e => {
-                                o.devices = e.target.result;
-                            };
-                            tx.objectStore('accounts').count().onsuccess = e => {
-                                o.accounts = e.target.result;
-                            };
-                            tx.oncomplete = () => {
-                                db.close();
-                                resolve(o.devices > 0 && o.accounts > 0 ? o : null);
-                            };
-                        };
-                        req.onerror = () => resolve(null);
-                    }),
-                'idb-saved',
-                30000,
-            );
+            await page.evaluate(REMEMBER_DEVICE_EXPR);
+            const saved = await waitState(page, IDB_SAVED_EXPR, 'idb-saved', 30000);
             log('remembered in IndexedDB', JSON.stringify(saved));
         }
         await page.waitForTimeout(3000);
@@ -332,7 +333,7 @@ try {
                   .join(',')
             : '[data-testid="@connect-device-prompt"]';
     await v.page.locator(sel).first().waitFor({ timeout: 90000 });
-    const verifyMs = Math.round(await v.page.evaluate(() => performance.now()));
+    const verifyMs = Math.round(z.number().parse(await v.page.evaluate('performance.now()')));
     log(`verify boot (no Bridge): ${sel.slice(0, 80)} within ${verifyMs} ms of the navigation`);
     // a remembered wallet shows in ~1.5 s on localhost; 4 s or more is something holding the loading screen
     if (verifyMs > 4000)
@@ -347,8 +348,8 @@ try {
         JSON.stringify(
             {
                 name: NAME,
-                device: a.device || !!a.from,
-                from: a.from || null,
+                device: a.device || Boolean(a.from),
+                from: a.from ?? null,
                 emulator,
                 verifyMs,
                 origin: ORIGIN,

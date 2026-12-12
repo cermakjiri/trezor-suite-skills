@@ -2,7 +2,7 @@
 /**
  * One production webpack build of a Suite app, measured from the bytes on disk.
  *
- * Usage: node build-one.js <repoRoot> <web|desktop> <label> <outDir> <expectedSha> <babelCacheDir>
+ * Usage: node build-one.ts <repoRoot> <web|desktop> <label> <outDir> <expectedSha> <babelCacheDir>
  *
  * Writes <outDir>/<label>-<platform>.json and copies the emitted chunk files (no maps) to
  * <outDir>/<label>-<platform>-js/ for forensics. Environment switches:
@@ -22,37 +22,155 @@
  * because extra CLI arguments have been silently dropped by the nested yarn script chain before.
  * The config object is the one webpack-cli would load; it sets `mode: 'production'` itself.
  */
-const fs = require('fs');
-const path = require('path');
-const zlib = require('zlib');
-const crypto = require('crypto');
-const { createRequire } = require('module');
-const { execSync } = require('child_process');
+import { execSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { z } from 'zod';
 
-const { findStale } = require('./deps');
+import { errorMessage } from '../../../shared/errors.ts';
+import { tryReadJsonFile } from '../../../shared/parse.ts';
+import { type PackageVersion, findStale } from './deps.ts';
+import {
+    type BuildProfile,
+    type BuildProofs,
+    type BuildVariant,
+    type BundleSummary,
+    type ChunkRecord,
+    type PageMap,
+    type PageMapGroup,
+    type Platform,
+    PlatformSchema,
+    type RouteEntry,
+    type SizeCount,
+} from './schemas.ts';
 
-const [, , repoRoot, platform, label, outDir, expectedSha, babelCacheDir] = process.argv;
-if (!repoRoot || !['web', 'desktop'].includes(platform) || !label || !outDir || !expectedSha || !babelCacheDir) {
-    console.error('usage: build-one.js <repoRoot> <web|desktop> <label> <outDir> <expectedSha> <babelCacheDir>');
-    process.exit(2);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+interface WebpackLoc {
+    start?: { line: number; column?: number };
+}
+interface WebpackDep {
+    request?: string;
+}
+interface WebpackSource {
+    source?: () => unknown;
+}
+interface WebpackMod {
+    resource?: string;
+    rootModule?: WebpackMod;
+    modules?: Iterable<WebpackMod>;
+    dependencies?: (WebpackDep | null | undefined)[];
+    size?: () => number;
+    originalSource?: () => WebpackSource | null | undefined;
+    constructor: { name: string };
+}
+interface WebpackGroupOrigin {
+    module?: WebpackMod | null;
+    request?: string;
+    loc?: WebpackLoc | null;
+}
+interface WebpackChunk {
+    id: string | number | null;
+    name?: string | null;
+    files: Iterable<string>;
+    groupsIterable: Iterable<WebpackChunkGroup>;
+    canBeInitial: () => boolean;
+}
+interface WebpackChunkGroup {
+    name?: string | null;
+    chunks: WebpackChunk[];
+    origins?: WebpackGroupOrigin[];
+    isInitial: () => boolean;
+    getFiles: () => Iterable<string>;
+}
+interface WebpackCompilation {
+    options: {
+        mode?: string;
+        devtool?: string | boolean;
+        optimization?: { minimize?: boolean };
+    };
+    warnings: unknown[];
+    entrypoints: Map<string, { getFiles: () => Iterable<string> }>;
+    namedChunkGroups: Map<string, { getFiles: () => Iterable<string> }>;
+    chunks: Iterable<WebpackChunk>;
+    chunkGroups: Iterable<WebpackChunkGroup>;
+    chunkGraph: {
+        getChunkModulesIterable: (chunk: WebpackChunk) => Iterable<WebpackMod>;
+    };
+}
+interface WebpackStats {
+    hasErrors: () => boolean;
+    toString: (opts: { all: boolean; errors: boolean }) => string;
+    compilation: WebpackCompilation;
+}
+interface WebpackCompiler {
+    run: (cb: (err: Error | null | undefined, stats: WebpackStats | undefined) => void) => void;
+    close: (cb: (err: Error | null | undefined) => void) => void;
+}
+interface WebpackConfig {
+    mode?: string;
+    devtool?: string | boolean;
+    output: { path: string };
+    entry?: Record<string, unknown>;
+    module: { rules?: unknown[] };
+    plugins: unknown[];
+}
+interface WebpackFn {
+    (config: WebpackConfig): WebpackCompiler;
+    ProgressPlugin: abstract new (...args: never[]) => unknown;
 }
 
-const fail = message => {
+const isWebpackFn = (v: unknown): v is WebpackFn =>
+    typeof v === 'function' && 'ProgressPlugin' in v && typeof v.ProgressPlugin === 'function';
+const isWebpackConfig = (v: unknown): v is WebpackConfig =>
+    isRecord(v) &&
+    isRecord(v.output) &&
+    typeof v.output.path === 'string' &&
+    isRecord(v.module) &&
+    Array.isArray(v.plugins);
+
+const PackageNameVersionSchema = z.object({
+    name: z.string().min(1),
+    version: z.string().min(1),
+});
+
+const RawRouteSchema = z.object({
+    name: z.string(),
+    pattern: z.string(),
+    isNestedRoute: z.exactOptional(z.boolean()),
+    hasNestedRoutes: z.exactOptional(z.boolean()),
+});
+const RouteModuleSchema = z.object({
+    routes: z.array(RawRouteSchema),
+});
+
+const [, , repoRoot, platformArg, label, outDir, expectedSha, babelCacheDir] = process.argv;
+const parsedPlatform = PlatformSchema.safeParse(platformArg);
+if (!repoRoot || !parsedPlatform.success || !label || !outDir || !expectedSha || !babelCacheDir) {
+    console.error('usage: build-one.ts <repoRoot> <web|desktop> <label> <outDir> <expectedSha> <babelCacheDir>');
+    process.exit(2);
+}
+const platform: Platform = parsedPlatform.data;
+
+function fail(message: string): never {
     console.error(`FATAL ${message}`);
     process.exit(1);
-};
+}
 
-const allowDirty = !!process.env.ALLOW_DIRTY;
-const variant = process.env.NO_REACT_COMPILER ? 'no-react-compiler' : 'as-configured';
-const profile = process.env.CODESIGN ? 'release' : 'preview';
-const keepBuild = !!process.env.KEEP_BUILD;
+const allowDirty = Boolean(process.env.ALLOW_DIRTY);
+const variant: BuildVariant = process.env.NO_REACT_COMPILER ? 'no-react-compiler' : 'as-configured';
+const profile: BuildProfile = process.env.CODESIGN ? 'release' : 'preview';
+const keepBuild = Boolean(process.env.KEEP_BUILD);
 
-const git = args =>
+const git = (args: string): string =>
     execSync(`git ${args}`, { cwd: repoRoot, maxBuffer: 1 << 28 })
         .toString()
         .trim();
 /** Identifies the uncommitted state, so a working-tree build can prove nothing moved under it. */
-const worktreeState = () =>
+const worktreeState = (): string =>
     crypto
         .createHash('sha1')
         .update(git('diff HEAD --binary'))
@@ -65,7 +183,7 @@ const worktreeState = () =>
 // sampled before and after the build. A concurrent edit to a file identical in both revisions is
 // carried across checkouts unseen, hence the tree-state check as well.
 const worktreeAtStart = allowDirty ? worktreeState() : null;
-const assertRevision = when => {
+const assertRevision = (when: string): void => {
     const head = git('rev-parse HEAD');
     if (head !== expectedSha) fail(`${when}: expected ${expectedSha.slice(0, 10)} but HEAD is ${head.slice(0, 10)}`);
     if (allowDirty) {
@@ -92,11 +210,11 @@ const isLegacyLayout = !appRoot && fs.existsSync(path.join(legacyDir, 'webpack.c
 if (!appRoot && !isLegacyLayout) {
     fail(`no ${appName}/webpack.config.ts under suite-app/ or suite/, and no packages/suite-build/webpack.config.ts`);
 }
-const appDir = isLegacyLayout ? legacyDir : path.join(repoRoot, appRoot, appName);
+const appDir = appRoot ? path.join(repoRoot, appRoot, appName) : legacyDir;
 // The renderer emits into its sibling desktop-app package, which packages it.
-const buildDir = isLegacyLayout
-    ? path.join(repoRoot, 'packages', platform === 'web' ? 'suite-web/build' : 'suite-desktop/build')
-    : path.join(repoRoot, appRoot, platform === 'web' ? 'web-app/build' : 'desktop-app/build');
+const buildDir = appRoot
+    ? path.join(repoRoot, appRoot, platform === 'web' ? 'web-app/build' : 'desktop-app/build')
+    : path.join(repoRoot, 'packages', platform === 'web' ? 'suite-web/build' : 'suite-desktop/build');
 
 // `git.ts` shells out to `git rev-parse` and `env.ts` finds `.env.local` relative to the cwd.
 process.chdir(appDir);
@@ -126,21 +244,31 @@ if (isLegacyLayout) {
 }
 
 const localRequire = createRequire(path.join(appDir, 'package.json'));
-localRequire('tsx/cjs');
-const webpack = localRequire('webpack');
-const loaded = localRequire(path.join(appDir, 'webpack.config.ts'));
-const config = loaded.default || loaded;
+const loadCjs = (spec: string): unknown => {
+    const mod: unknown = localRequire(spec);
 
-if (config.mode !== 'production') fail(`resolved config mode is "${config.mode}"`);
-if (config.devtool !== 'source-map') fail(`resolved devtool is "${config.devtool}"`);
+    return mod;
+};
+loadCjs('tsx/cjs');
+const webpackRaw = loadCjs('webpack');
+if (!isWebpackFn(webpackRaw)) fail('resolved webpack module is not callable');
+const webpack = webpackRaw;
+const loaded = loadCjs(path.join(appDir, 'webpack.config.ts'));
+const rawConfig = isRecord(loaded) && 'default' in loaded && loaded.default ? loaded.default : loaded;
+if (!isWebpackConfig(rawConfig)) fail('resolved webpack config has unexpected shape');
+const config = rawConfig;
+
+if (config.mode !== 'production') fail(`resolved config mode is "${String(config.mode)}"`);
+if (config.devtool !== 'source-map') fail(`resolved devtool is "${String(config.devtool)}"`);
 if (path.resolve(config.output.path) !== buildDir) fail(`output.path ${config.output.path} is not ${buildDir}`);
 
 /** Calls `visit(use)` for every loader entry in the rule tree. */
-const forEachUse = (rules, visit) => {
-    for (const rule of rules || []) {
-        if (!rule || typeof rule !== 'object') continue;
-        const uses = Array.isArray(rule.use) ? rule.use : rule.use ? [rule.use] : [];
-        for (const use of uses) if (use && typeof use === 'object') visit(use);
+const forEachUse = (rules: unknown, visit: (use: Record<string, unknown>) => void): void => {
+    if (!Array.isArray(rules)) return;
+    for (const rule of rules) {
+        if (!isRecord(rule)) continue;
+        const uses: unknown[] = Array.isArray(rule.use) ? rule.use : rule.use ? [rule.use] : [];
+        for (const use of uses) if (isRecord(use)) visit(use);
         forEachUse(rule.oneOf, visit);
         forEachUse(rule.rules, visit);
     }
@@ -151,8 +279,8 @@ const forEachUse = (rules, visit) => {
 // is shared by every build of one run, which all use the same dependency tree.
 let babelRules = 0;
 forEachUse(config.module.rules, use => {
-    if (/babel-loader/.test(use.loader || '')) {
-        use.options = { ...use.options, cacheDirectory: babelCacheDir };
+    if (typeof use.loader === 'string' && /babel-loader/.test(use.loader)) {
+        use.options = { ...(isRecord(use.options) ? use.options : {}), cacheDirectory: babelCacheDir };
         babelRules++;
     }
 });
@@ -163,17 +291,21 @@ if (variant === 'no-react-compiler') {
     // no configured path was compiled.
     let removedOverrides = 0;
     forEachUse(config.module.rules, use => {
-        if (Array.isArray(use.options?.overrides)) {
-            const before = use.options.overrides.length;
-            use.options.overrides = use.options.overrides.filter(
-                o => !JSON.stringify(o.plugins || []).includes('babel-plugin-react-compiler'),
+        if (isRecord(use.options) && Array.isArray(use.options.overrides)) {
+            const overrides: unknown[] = use.options.overrides;
+            const filtered = overrides.filter(
+                o =>
+                    !JSON.stringify(isRecord(o) && Array.isArray(o.plugins) ? o.plugins : []).includes(
+                        'babel-plugin-react-compiler',
+                    ),
             );
-            removedOverrides += before - use.options.overrides.length;
+            use.options.overrides = filtered;
+            removedOverrides += overrides.length - filtered.length;
         }
     });
     const pluginsBefore = config.plugins.length;
     config.plugins = config.plugins.filter(
-        p => !(p && typeof p.apply === 'function' && String(p.apply).includes('ReactCompilerCoverage')),
+        p => !(isRecord(p) && typeof p.apply === 'function' && String(p.apply).includes('ReactCompilerCoverage')),
     );
     const removedPlugins = pluginsBefore - config.plugins.length;
     if (removedOverrides !== 1 || removedPlugins > 1) {
@@ -188,15 +320,8 @@ if (variant === 'no-react-compiler') {
 config.plugins = config.plugins.filter(p => !(p instanceof webpack.ProgressPlugin));
 
 const lockText = fs.readFileSync(path.join(repoRoot, 'yarn.lock'), 'utf8');
-const readPackage = file => {
-    try {
-        const { name, version } = JSON.parse(fs.readFileSync(file, 'utf8'));
-        return name && version ? { name, version } : null;
-    } catch {
-        return null;
-    }
-};
-const toolchain = [
+const readPackage = (file: string): PackageVersion | null => tryReadJsonFile(PackageNameVersionSchema, file);
+const toolchain: PackageVersion[] = [
     'webpack',
     'minimizer-webpack-plugin',
     'terser-webpack-plugin',
@@ -215,7 +340,7 @@ const toolchain = [
             return null;
         }
     })
-    .filter(Boolean);
+    .filter((p): p is PackageVersion => p !== null);
 
 // A node_modules installed for another revision builds plausible bytes for neither.
 const staleToolchain = findStale(lockText, toolchain);
@@ -237,8 +362,8 @@ if (process.env.DRY_RUN) {
                 devtool: config.devtool,
                 babelRules,
                 outputPath: config.output.path,
-                entries: Object.keys(config.entry),
-                plugins: config.plugins.map(p => p.constructor.name),
+                entries: isRecord(config.entry) ? Object.keys(config.entry) : [],
+                plugins: config.plugins.map(p => (isRecord(p) ? p.constructor.name : String(p))),
                 toolchain: Object.fromEntries(toolchain.map(p => [p.name, p.version])),
                 staleToolchain,
             },
@@ -250,9 +375,9 @@ if (process.env.DRY_RUN) {
 }
 
 /** Repo-relative path; anything under node_modules collapses to `node_modules/<pkg>/<rest>`. */
-const normalisePath = resource => {
+const normalisePath = (resource: string | undefined): string | null => {
     if (!resource) return null;
-    const clean = resource.split('?')[0];
+    const clean = resource.split('?')[0] ?? '';
     const marker = `${path.sep}node_modules${path.sep}`;
     const index = clean.lastIndexOf(marker);
     if (index >= 0)
@@ -262,17 +387,21 @@ const normalisePath = resource => {
             .join('/')}`;
     const relative = path.relative(repoRoot, clean);
     if (relative.startsWith('..') || path.isAbsolute(relative)) return `(outside)/${path.basename(clean)}`;
+
     return relative.split(path.sep).join('/');
 };
 
 /** The installed package directory a module file belongs to, or null for workspace source. */
-const packageRootOf = resource => {
-    const clean = resource.split('?')[0];
+const packageRootOf = (resource: string): string | null => {
+    const clean = resource.split('?')[0] ?? '';
     const marker = `${path.sep}node_modules${path.sep}`;
     const index = clean.lastIndexOf(marker);
     if (index < 0) return null;
     const parts = clean.slice(index + marker.length).split(path.sep);
-    const nameParts = parts[0].startsWith('@') ? parts.slice(0, 2) : parts.slice(0, 1);
+    const first = parts[0];
+    if (!first) return null;
+    const nameParts = first.startsWith('@') ? parts.slice(0, 2) : parts.slice(0, 1);
+
     return clean.slice(0, index + marker.length) + nameParts.join(path.sep);
 };
 
@@ -282,7 +411,8 @@ fs.rmSync(buildDir, { recursive: true, force: true });
 const t0 = Date.now();
 const compiler = webpack(config);
 compiler.run((err, stats) => {
-    if (err) fail(err.stack || String(err));
+    if (err) fail(err.stack ?? String(err));
+    if (!stats) fail('webpack returned no stats');
     if (stats.hasErrors()) {
         console.error(stats.toString({ all: false, errors: true }));
         fail('compilation has errors');
@@ -292,8 +422,8 @@ compiler.run((err, stats) => {
     const { chunkGraph } = compilation;
 
     // --- production proofs -----------------------------------------------------------------------
-    const allFiles = [];
-    const walk = dir => {
+    const allFiles: string[] = [];
+    const walk = (dir: string): void => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) walk(full);
@@ -301,10 +431,10 @@ compiler.run((err, stats) => {
         }
     };
     walk(buildDir);
-    const proofs = {
-        mode: compilation.options.mode,
-        minimize: !!compilation.options.optimization.minimize,
-        devtool: compilation.options.devtool,
+    const proofs: BuildProofs = {
+        mode: compilation.options.mode ?? null,
+        minimize: Boolean(compilation.options.optimization?.minimize),
+        ...(compilation.options.devtool !== undefined ? { devtool: compilation.options.devtool } : {}),
         hmrAssets: allFiles.filter(f => /hmr/i.test(f)).length,
         unhashedAppJs: allFiles.includes('js/app.js'),
         unhashedJsChunks: allFiles.filter(f => /^js\/[^/]+\.js$/.test(f) && !/\.[0-9a-f]{8}\.js$/.test(f)).length,
@@ -314,19 +444,22 @@ compiler.run((err, stats) => {
     }
 
     // --- sizes from disk -------------------------------------------------------------------------
-    const sizes = new Map();
-    const sizeOf = file => {
-        if (!sizes.has(file)) {
-            const buffer = fs.readFileSync(path.join(buildDir, file));
-            sizes.set(file, { raw: buffer.length, gzip: zlib.gzipSync(buffer, { level: 9 }).length });
-        }
-        return sizes.get(file);
+    const sizes = new Map<string, { raw: number; gzip: number }>();
+    const sizeOf = (file: string): { raw: number; gzip: number } => {
+        const cached = sizes.get(file);
+        if (cached) return cached;
+        const buffer = fs.readFileSync(path.join(buildDir, file));
+        const computed = { raw: buffer.length, gzip: zlib.gzipSync(buffer, { level: 9 }).length };
+        sizes.set(file, computed);
+
+        return computed;
     };
-    const isJs = file => file.endsWith('.js');
-    const sum = files =>
-        files.reduce(
+    const isJs = (file: string): boolean => file.endsWith('.js');
+    const sum = (files: readonly string[]): SizeCount =>
+        files.reduce<SizeCount>(
             (acc, file) => {
                 const size = sizeOf(file);
+
                 return { raw: acc.raw + size.raw, gzip: acc.gzip + size.gzip, count: acc.count + 1 };
             },
             { raw: 0, gzip: 0, count: 0 },
@@ -334,7 +467,9 @@ compiler.run((err, stats) => {
 
     // Boot set: web's `main` is a shim that import()s the `app` chunk group; desktop's entry is
     // synchronous, so its initial chunks are the whole boot set. Read both from the compilation.
-    const entryFiles = [...compilation.entrypoints.get('main').getFiles()].filter(isJs);
+    const mainEntry = compilation.entrypoints.get('main');
+    if (!mainEntry) fail('compilation has no "main" entrypoint');
+    const entryFiles = [...mainEntry.getFiles()].filter(isJs);
     const appGroup = compilation.namedChunkGroups.get('app');
     const appFiles = appGroup ? [...appGroup.getFiles()].filter(isJs) : [];
     const bootFiles = [...new Set([...entryFiles, ...appFiles])].sort();
@@ -343,17 +478,17 @@ compiler.run((err, stats) => {
     // --- chunks + module attribution -------------------------------------------------------------
     // stats.toJson() leaves the leaves of a ConcatenatedModule nameless, which silently rolls every
     // scope-hoisted group into "(other)"; the chunk graph keeps each leaf's real resource.
-    const flatten = (module, out) => {
+    const flatten = (module: WebpackMod, out: WebpackMod[]): void => {
         const inner = module.modules ? [...module.modules] : [];
         if (inner.length) for (const m of inner) flatten(m, out);
         else out.push(module);
     };
-    const importsCompilerRuntime = module =>
-        (module.dependencies || []).some(d => d && d.request === 'react/compiler-runtime');
+    const importsCompilerRuntime = (module: WebpackMod): boolean =>
+        (module.dependencies ?? []).some(d => d?.request === 'react/compiler-runtime');
 
-    const chunks = [];
-    const modules = new Map(); // path -> { s, c: Set<chunkId>, rc }
-    const packageRoots = new Set();
+    const chunks: ChunkRecord[] = [];
+    const modules = new Map<string, { s: number; c: Set<string>; rc: boolean }>();
+    const packageRoots = new Set<string>();
     let leaves = 0;
     let unnamedLeaves = 0;
     for (const chunk of compilation.chunks) {
@@ -361,29 +496,30 @@ compiler.run((err, stats) => {
         if (!files.length) continue;
         const id = String(chunk.id);
         const groups = [...chunk.groupsIterable];
-        const origins = [];
+        const origins: string[] = [];
         for (const group of groups) {
-            for (const origin of group.origins || []) {
+            for (const origin of group.origins ?? []) {
                 const from = origin.module
-                    ? normalisePath(origin.module.resource || origin.module.rootModule?.resource)
+                    ? normalisePath(origin.module.resource ?? origin.module.rootModule?.resource)
                     : null;
-                origins.push(`${from || '(entry)'} → ${origin.request || group.name || ''}`);
+                origins.push(`${from ?? '(entry)'} → ${origin.request ?? group.name ?? ''}`);
             }
         }
-        const record = {
+        const { raw, gzip } = sum(files);
+        const record: ChunkRecord = {
             id,
-            name: chunk.name || null,
+            name: chunk.name ?? null,
             files,
-            ...sum(files),
+            raw,
+            gzip,
             initial: chunk.canBeInitial(),
             inBoot: files.some(f => bootSet.has(f)),
-            groups: [...new Set(groups.map(g => g.name).filter(Boolean))],
+            groups: [...new Set(groups.map(g => g.name).filter((n): n is string => Boolean(n)))],
             origins: [...new Set(origins)].slice(0, 5),
             src: 0,
         };
-        delete record.count;
         for (const module of chunkGraph.getChunkModulesIterable(chunk)) {
-            const flat = [];
+            const flat: WebpackMod[] = [];
             flatten(module, flat);
             for (const leaf of flat) {
                 leaves++;
@@ -392,10 +528,10 @@ compiler.run((err, stats) => {
                     const root = packageRootOf(leaf.resource);
                     if (root) packageRoots.add(root);
                 }
-                const modulePath = normalisePath(leaf.resource) || `(webpack:${leaf.constructor.name})`;
+                const modulePath = normalisePath(leaf.resource) ?? `(webpack:${leaf.constructor.name})`;
                 const size = typeof leaf.size === 'function' ? leaf.size() : 0;
                 record.src += size;
-                const entry = modules.get(modulePath) || { s: size, c: new Set(), rc: false };
+                const entry = modules.get(modulePath) ?? { s: size, c: new Set<string>(), rc: false };
                 entry.s = Math.max(entry.s, size);
                 entry.c.add(id);
                 entry.rc = entry.rc || importsCompilerRuntime(leaf);
@@ -406,7 +542,9 @@ compiler.run((err, stats) => {
     }
 
     // Every bundled npm package must be a version this revision's lockfile resolves.
-    const bundledPackages = [...packageRoots].map(root => readPackage(path.join(root, 'package.json'))).filter(Boolean);
+    const bundledPackages = [...packageRoots]
+        .map(root => readPackage(path.join(root, 'package.json')))
+        .filter((p): p is PackageVersion => p !== null);
     const staleBundled = findStale(lockText, bundledPackages);
     if (staleBundled.length && !process.env.ALLOW_STALE_DEPS) {
         fail(
@@ -420,30 +558,41 @@ compiler.run((err, stats) => {
         );
     }
 
-    // --- page map (web): route → page → lazy chunk group, read by scripts/load/lib.mjs -------------
+    // --- page map (web): route → page → lazy chunk group, read by scripts/load/lib.ts -------------
     // Chunk ids change with every build, so the loading part looks them up here instead of
     // hard-coding them. The route table is evaluated from the bundled routeConfig.ts (it imports
     // types only); the page a lazy group renders is the object key right before its import() in
     // the page map module (webComponents.ts). Origin locations point into the code webpack parsed,
     // after babel, so the key is read from that code, not from the file on disk.
-    const pageMap = (() => {
+    const pageMap: PageMap | null = (() => {
         if (platform !== 'web') return null;
-        const parsed = new Map();
-        const keyBefore = (module, loc) => {
-            if (!module || !loc || !loc.start) return null;
-            if (!parsed.has(module)) {
+        const parsed = new Map<WebpackMod, { code: string; starts: number[] }>();
+        const keyBefore = (
+            module: WebpackMod | null | undefined,
+            loc: WebpackLoc | null | undefined,
+        ): string | null => {
+            if (!module || !loc?.start) return null;
+            let entry = parsed.get(module);
+            if (!entry) {
                 let code = '';
                 try {
-                    code = String(module.originalSource()?.source() ?? '');
+                    const src = module.originalSource?.()?.source?.();
+                    code =
+                        typeof src === 'string'
+                            ? src
+                            : src instanceof Uint8Array
+                              ? Buffer.from(src).toString('utf8')
+                              : '';
                 } catch {
                     // no source kept: the page stays unknown
                 }
                 const starts = [0];
                 for (let i = code.indexOf('\n'); i >= 0; i = code.indexOf('\n', i + 1)) starts.push(i + 1);
-                parsed.set(module, { code, starts });
+                entry = { code, starts };
+                parsed.set(module, entry);
             }
-            const { code, starts } = parsed.get(module);
-            const offset = (starts[loc.start.line - 1] ?? code.length) + (loc.start.column || 0);
+            const { code, starts } = entry;
+            const offset = (starts[loc.start.line - 1] ?? code.length) + (loc.start.column ?? 0);
             // `'suite-index': lazyWithPreload(() => import(` — the last `key:` before the import()
             // babel marks React's lazy() `/*#__PURE__*/` between the key and the call
             const keys = [
@@ -451,9 +600,10 @@ compiler.run((err, stats) => {
                     .slice(Math.max(0, offset - 400), offset)
                     .matchAll(/(?:^|[{,\s])['"]?([\w-]+)['"]?\s*:\s*(?:\/\*[^]*?\*\/\s*)*(?=[\w.$(])/g),
             ];
-            return keys.length ? keys[keys.length - 1][1] : null;
+
+            return keys.at(-1)?.[1] ?? null;
         };
-        const groups = [];
+        const groups: PageMapGroup[] = [];
         for (const group of compilation.chunkGroups) {
             if (!group.name || group.isInitial()) continue;
             const pageChunk = group.chunks.find(c => c.name === group.name);
@@ -461,49 +611,61 @@ compiler.run((err, stats) => {
                 name: group.name,
                 chunks: group.chunks.map(c => String(c.id)),
                 pageChunk: pageChunk ? String(pageChunk.id) : null,
-                origins: (group.origins || []).map(o => ({
-                    from: o.module ? normalisePath(o.module.resource || o.module.rootModule?.resource) : null,
-                    request: o.request || null,
+                origins: (group.origins ?? []).map(o => ({
+                    from: o.module ? normalisePath(o.module.resource ?? o.module.rootModule?.resource) : null,
+                    request: o.request ?? null,
                     // a scope-hoisted page map is a ConcatenatedModule: the loc is in its root's own code
-                    key: o.module ? keyBefore(o.module.rootModule || o.module, o.loc) : null,
+                    key: o.module ? keyBefore(o.module.rootModule ?? o.module, o.loc) : null,
                 })),
             });
         }
-        let routes = null;
-        let routesError = null;
+        let routes: RouteEntry[] | null = null;
+        let routesError: string | null = null;
         const routeModule = [...modules.keys()].find(p => /(^|\/)router-config\/src\/routeConfig\.ts$/.test(p));
         if (routeModule) {
             try {
-                const loadedRoutes = localRequire(path.join(repoRoot, routeModule)).routes;
-                routes = loadedRoutes.map(r => ({
+                const parsedRoutes = RouteModuleSchema.parse(loadCjs(path.join(repoRoot, routeModule)));
+                routes = parsedRoutes.routes.map(r => ({
                     name: r.name,
                     pattern: r.pattern,
-                    nested: !!r.isNestedRoute,
-                    hasNested: !!r.hasNestedRoutes,
+                    nested: Boolean(r.isNestedRoute),
+                    hasNested: Boolean(r.hasNestedRoutes),
                 }));
             } catch (e) {
-                routesError = `${routeModule}: ${e.message}`;
+                routesError = `${routeModule}: ${errorMessage(e)}`;
             }
         } else routesError = 'no router-config/src/routeConfig.ts in the bundle';
-        const maps = {};
+        const maps: Record<string, Record<string, string>> = {};
         for (const g of groups) {
             for (const o of g.origins) {
-                if (o.from && o.key && !o.from.startsWith('node_modules/')) (maps[o.from] ||= {})[o.key] = g.name;
+                if (o.from && o.key && !o.from.startsWith('node_modules/')) {
+                    const bucket = (maps[o.from] ??= {});
+                    bucket[o.key] = g.name;
+                }
             }
         }
-        const routeNames = new Set((routes || []).map(r => r.name));
-        const [mapModule, pages] = Object.entries(maps)
-            .map(([from, keys]) => [from, keys, Object.keys(keys).filter(k => routeNames.has(k)).length])
-            .sort((a, b) => b[2] - a[2])
-            .map(([from, keys]) => [from, keys])[0] || [null, {}];
+        const routeNames = new Set((routes ?? []).map(r => r.name));
+        const bestMap = Object.entries(maps)
+            .map(([from, keys]) => ({
+                from,
+                keys,
+                score: Object.keys(keys).filter(k => routeNames.has(k)).length,
+            }))
+            .sort((a, b) => b.score - a.score)[0];
 
-        return { groups, routes, routesError, mapModule, pages };
+        return {
+            groups,
+            routes,
+            routesError,
+            mapModule: bestMap?.from ?? null,
+            pages: bestMap?.keys ?? {},
+        };
     })();
 
     // Chunk files only: copied static JS (favicon.js, the bridge UI) is not webpack output.
     const jsFiles = [...new Set(chunks.flatMap(c => c.files))].sort();
     const copiedJs = allFiles.filter(f => isJs(f) && !jsFiles.includes(f));
-    const summary = {
+    const summary: BundleSummary = {
         platform,
         label,
         variant,
@@ -536,7 +698,7 @@ compiler.run((err, stats) => {
     };
 
     compiler.close(closeErr => {
-        if (closeErr) fail(String(closeErr));
+        if (closeErr) fail(errorMessage(closeErr));
         assertRevision('after build');
 
         const jsOut = path.join(outDir, `${label}-${platform}-js`);

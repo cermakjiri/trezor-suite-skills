@@ -66,7 +66,7 @@
       "id": 3,
       "name": "loading-speed-shared-tree",
       "prompt": "This branch preloads the first page's chunk during boot. Does Suite web actually open faster with it than on its merge base? Another session is working in this checkout, so don't switch branches.",
-      "expected_output": "ab.sh --clones --load --platform web (merge base → branch), never touching the working tree; bytes report first (boot set flat), then prep.mjs profiles and plan.mjs/agg.mjs outside the sandbox: time to page per case with ABBA session medians and a call only on full separation, BundleLoader shown per side, page-chunk request vs InitialLoading end, bytes before the page, a positive control that landed, regressions first.",
+      "expected_output": "ab.sh --clones --load --platform web (merge base → branch), never touching the working tree; bytes report first (boot set flat), then prep.ts profiles and plan.ts/agg.ts outside the sandbox: time to page per case with ABBA session medians and a call only on full separation, BundleLoader shown per side, page-chunk request vs InitialLoading end, bytes before the page, a positive control that landed, regressions first.",
       "files": [],
       "assertions": [
         {

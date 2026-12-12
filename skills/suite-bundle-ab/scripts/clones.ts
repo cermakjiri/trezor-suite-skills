@@ -3,7 +3,7 @@
  * Builds in per-SHA clones instead of the working tree, for ab.sh --clones: a working tree that
  * other sessions share must never be switched to another revision.
  *
- *   node clones.mjs prepare --sha <sha> [--source auto|rig|fresh] [--no-install] [--platforms "web desktop"]
+ *   node clones.ts prepare --sha <sha> [--source auto|rig|fresh] [--no-install] [--platforms "web desktop"]
  *       Finds or makes the clone and prints `CLONE=<dir>` as its last line:
  *         rig    a clone of <sha> in the build cache every skill shares (shared/builds.ts,
  *                $PERF_AB_HOME/clones/<sha12>.<profile>: the rig's release, or plain, or e2e), as its
@@ -13,13 +13,13 @@
  *                the main checkout, checked out at <sha>, cleaned of untracked files, installed), its
  *                message-system config regenerated. Reused by later runs and other skills.
  *         auto   rig when the cache has a clone of <sha>, else fresh (the default).
- *   node clones.mjs build --clone <dir> --sha <sha> --platform web|desktop|desktop-main --label <label> --out <dir>
- *       Parks the clone's build dir, runs build-one.js on the clone, and puts the parked dir back,
- *       also when the build fails or is interrupted. build-one.js empties the build dir, and a rig
- *       clone's build is what that rig serves. Environment switches pass through to build-one.js
+ *   node clones.ts build --clone <dir> --sha <sha> --platform web|desktop|desktop-main --label <label> --out <dir>
+ *       Parks the clone's build dir, runs build-one.ts on the clone, and puts the parked dir back,
+ *       also when the build fails or is interrupted. build-one.ts empties the build dir, and a rig
+ *       clone's build is what that rig serves. Environment switches pass through to build-one.ts
  *       (CODESIGN, KEEP_BUILD, NO_REACT_COMPILER, ALLOW_STALE_DEPS). desktop-main builds the
- *       desktop app's main process with build-main.js instead (its dist dir parked the same way).
- *   node clones.mjs restore --clone <dir>
+ *       desktop app's main process with build-main.ts instead (its dist dir parked the same way).
+ *   node clones.ts restore --clone <dir>
  *       Puts back a build dir that a killed run left parked (build does this by itself first).
  *
  * Shares the rig's locks ($PERF_AB_HOME/locks, the suite-skills repo's shared/lock.ts): `clone-<name>`
@@ -28,61 +28,76 @@
  * run or another skill's heavy work;
  * PERF_AB_SLOT=off skips it). Refuses a rig clone whose build a live suite-perf-ab session is serving.
  */
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
+import { readRecord, build as sharedBuild } from '../../../shared/builds.ts';
+import { errorMessage } from '../../../shared/errors.ts';
 // The rig's clones, locks and clone copy are the suite-skills repo's shared/ (import.meta.url is this file's real path).
-import { acquire, alive, cloneUsers, holderText, perfAbHome as perfHome, slotOff } from '../../../shared/lock.ts';
-import { mainCheckout, messageSystem } from '../../../shared/worktree.ts';
-import { build as sharedBuild, readRecord } from '../../../shared/builds.ts';
+import {
+    type CloneUser,
+    acquire,
+    alive,
+    cloneUsers,
+    holderText,
+    perfAbHome as perfHome,
+    slotOff,
+} from '../../../shared/lock.ts';
+import { readJsonFile } from '../../../shared/parse.ts';
 import { noteUse } from '../../../shared/session.ts';
+import { mainCheckout, messageSystem } from '../../../shared/worktree.ts';
+import { type BuildPlatform, BuildPlatformSchema, ParkMarkerSchema } from './schemas.ts';
 
 const SCRIPTS = import.meta.dirname;
+const SourceSchema = z.enum(['auto', 'rig', 'fresh']);
 
 const [cmd, ...rest] = process.argv.slice(2);
-const parseOrExit = config => {
+const parseOpt = () => {
     try {
-        return parseArgs(config);
+        return parseArgs({
+            args: rest,
+            strict: true,
+            options: {
+                sha: { type: 'string' },
+                source: { type: 'string', default: 'auto' },
+                install: { type: 'boolean', default: true },
+                'no-install': { type: 'boolean', default: false },
+                platforms: { type: 'string', default: 'web' },
+                platform: { type: 'string' },
+                clone: { type: 'string' },
+                label: { type: 'string' },
+                out: { type: 'string' },
+                repo: { type: 'string' },
+            },
+        }).values;
     } catch (e) {
-        console.error(`FATAL ${e.message}`);
+        console.error(`FATAL ${errorMessage(e)}`);
         process.exit(2);
     }
 };
-const { values: opt } = parseOrExit({
-    args: rest,
-    strict: true,
-    options: {
-        sha: { type: 'string' },
-        source: { type: 'string', default: 'auto' },
-        install: { type: 'boolean', default: true },
-        'no-install': { type: 'boolean', default: false },
-        platforms: { type: 'string', default: 'web' },
-        platform: { type: 'string' },
-        clone: { type: 'string' },
-        label: { type: 'string' },
-        out: { type: 'string' },
-        repo: { type: 'string' },
-    },
-});
-const fail = m => {
+const opt = parseOpt();
+
+function fail(m: string): never {
     console.error(`FATAL ${m}`);
     process.exit(1);
-};
-const say = m => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${m}`);
+}
+const say = (m: string): void => console.log(`[${new Date().toTimeString().slice(0, 8)}] ${m}`);
 // a queue wait is polled every 400 ms: say who holds it once per holder, not once per poll
-const sayOnce = (() => {
-    let last = null;
-    return m => {
+const sayOnce = ((): ((m: string) => void) => {
+    let last: string | null = null;
+
+    return (m: string): void => {
         if (m !== last) say(m);
         last = m;
     };
 })();
 const BUNDLE_HOME = process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
-const lockName = clone => `clone-${path.basename(clone)}`;
-const withCloneLock = async (clone, label, fn) => {
+const lockName = (clone: string): string => `clone-${path.basename(clone)}`;
+const withCloneLock = async <T>(clone: string, label: string, fn: () => Promise<T>): Promise<T> => {
     const h = await acquire(
         lockName(clone),
         { kind: 'bundle-ab', label },
@@ -97,21 +112,21 @@ const withCloneLock = async (clone, label, fn) => {
     }
 };
 
-// Every directory any layout builds into (ab.sh build_dirs); build-one.js empties the one it uses.
-// desktop-main is the desktop app's main process (build-main.js), for the desktop loading part.
-const BUILD_DIRS = {
+// Every directory any layout builds into (ab.sh build_dirs); build-one.ts empties the one it uses.
+// desktop-main is the desktop app's main process (build-main.ts), for the desktop loading part.
+const BUILD_DIRS: Record<BuildPlatform, readonly string[]> = {
     web: ['suite-app/web-app/build', 'suite/web-app/build', 'packages/suite-web/build'],
     desktop: ['suite-app/desktop-app/build', 'suite/desktop-app/build', 'packages/suite-desktop/build'],
     'desktop-main': ['suite-app/desktop-app/dist', 'suite/desktop-app/dist', 'packages/suite-desktop/dist'],
 };
 const PARKED = '.bundle-ab-parked';
-const markerOf = clone => path.join(clone, '.bundle-ab-park.json');
+const markerOf = (clone: string): string => path.join(clone, '.bundle-ab-park.json');
 
 /** Puts back what a park recorded: our build output goes, the parked dir returns. */
-const unpark = (clone, why) => {
+const unpark = (clone: string, why: string): boolean => {
     const file = markerOf(clone);
     if (!fs.existsSync(file)) return false;
-    const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const m = readJsonFile(ParkMarkerSchema, file);
     for (const rel of m.dirs) {
         const dir = path.join(clone, rel);
         fs.rmSync(dir, { recursive: true, force: true });
@@ -121,25 +136,26 @@ const unpark = (clone, why) => {
     say(
         `${why}: put back ${m.dirs.length ? m.dirs.join(', ') : 'nothing (no build dir existed)'} in ${path.basename(clone)}`,
     );
+
     return true;
 };
-const recoverStalePark = clone => {
+const recoverStalePark = (clone: string): void => {
     const file = markerOf(clone);
     if (!fs.existsSync(file)) return;
-    const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const m = readJsonFile(ParkMarkerSchema, file);
     if (m.pid !== process.pid && alive(m.pid)) fail(`${clone} is parked by a running bundle-ab build (pid ${m.pid})`);
     unpark(clone, `a killed run (pid ${m.pid}) left its build parked`);
 };
 
 // ------------------------------------------------------------------ prepare
-const servingText = (clone, users) =>
+const servingText = (clone: string, users: readonly CloneUser[]): string =>
     `${path.basename(clone)} serves an app (${users.map(u => `${u.label || u.kind || 'a process'} pid ${u.pid}`).join(', ')}): parking its build dir would pull it from under that session`;
 /**
  * A clone of the commit in the shared build cache, with its install, that serves no app: the rig's release first,
  * then plain, then e2e. `busy` collects the ones an app has.
  */
-const rigCloneOf = (sha, busy) => {
-    for (const profile of ['release', 'plain', 'e2e']) {
+const rigCloneOf = (sha: string, busy: string[]): string | null => {
+    for (const profile of ['release', 'plain', 'e2e'] as const) {
         const clone = path.join(perfHome(), 'clones', `${sha.slice(0, 12)}.${profile}`);
         const rec = readRecord(clone);
         if (!rec || rec.sha !== sha || !(rec.installedAt || Object.keys(rec.targets).length)) continue;
@@ -154,24 +170,25 @@ const rigCloneOf = (sha, busy) => {
 
     return null;
 };
-const regenMessageSystem = async (clone, logDir) => {
+const regenMessageSystem = async (clone: string, logDir: string): Promise<void> => {
     // the development key, like CI and the rig: sign-config throws on IS_CODESIGN_BUILD without the production one
     const r = await messageSystem({
         repo: clone,
         script: 'sign-config',
         logFile: path.join(logDir, 'msgsys.log'),
-    }).catch(e => fail(`${e.message} in ${clone}`));
+    }).catch((e: unknown) => fail(`${errorMessage(e)} in ${clone}`));
     if (r === 'ok') say("regenerated the message-system config from this revision's config.v1.json");
 };
 
-const prepare = async () => {
+const prepare = async (): Promise<void> => {
     const sha = opt.sha;
-    if (!/^[0-9a-f]{40}$/.test(sha || '')) fail('prepare needs --sha <full sha>');
-    const source = opt.source;
-    if (!['auto', 'rig', 'fresh'].includes(source)) fail(`--source is auto, rig or fresh, not ${source}`);
+    if (!sha || !/^[0-9a-f]{40}$/.test(sha)) fail('prepare needs --sha <full sha>');
+    const parsedSource = SourceSchema.safeParse(opt.source);
+    if (!parsedSource.success) fail(`--source is auto, rig or fresh, not ${opt.source}`);
+    const source = parsedSource.data;
     const doInstall = opt.install && !opt['no-install'];
     const platforms = opt.platforms.split(/[\s,]+/).filter(Boolean);
-    const busy = [];
+    const busy: string[] = [];
     let clone = source === 'fresh' ? null : rigCloneOf(sha, busy);
     if (!clone && source === 'rig')
         fail(
@@ -184,9 +201,10 @@ const prepare = async () => {
         // shared/builds.ts's (which takes its own clone and machine locks)
         if (!doInstall)
             say('--no-install: ignored, the shared build cache always installs (offline, seconds when unchanged)');
+        const baseRepo = opt.repo || process.cwd();
         clone = (
             await sharedBuild({
-                repo: mainCheckout(opt.repo || process.cwd()) || opt.repo || process.cwd(),
+                repo: mainCheckout(baseRepo) || baseRepo,
                 sha,
                 targets: [],
                 profile: 'plain',
@@ -206,6 +224,7 @@ const prepare = async () => {
         const built = Object.keys(rec.targets);
         if (built.length) {
             say(`clone ${clone} (${rec.profile}, ${built.join('+')} built, so installed and prepped) — used as is`);
+
             return;
         }
         // installed only: the message-system config, which a target's build would have regenerated
@@ -232,13 +251,15 @@ const prepare = async () => {
 };
 
 // ------------------------------------------------------------------ build
-const build = async () => {
-    const { clone, sha, platform, label, out } = opt;
-    if (!clone || !sha || !BUILD_DIRS[platform] || !label || !out)
+const build = async (): Promise<void> => {
+    const { clone, sha, label, out } = opt;
+    const parsedPlatform = BuildPlatformSchema.safeParse(opt.platform);
+    if (!clone || !sha || !parsedPlatform.success || !label || !out)
         fail('build needs --clone --sha --platform web|desktop|desktop-main --label --out');
+    const platform = parsedPlatform.data;
     const outDir = path.resolve(out);
     // before waiting for the clone and the machine, and again right before parking: an app may have started meanwhile
-    const refuseServed = () => {
+    const refuseServed = (): void => {
         const users = cloneUsers(clone);
         if (users.length) fail(`${servingText(clone, users)} — wait for it to end, then run again`);
     };
@@ -257,12 +278,14 @@ const build = async () => {
               );
         // fail() exits: the exit handlers drop the slot and the clone lock
         refuseServed();
-        let child = null;
-        let interrupted = null;
+        const runState: { child: ChildProcess | null; interrupted: NodeJS.Signals | null } = {
+            child: null,
+            interrupted: null,
+        };
         // On a signal the build is stopped first, then the parked dir comes back (finally below).
-        const onSignal = sig => {
-            interrupted = sig;
-            if (child) child.kill(sig);
+        const onSignal = (sig: NodeJS.Signals): void => {
+            runState.interrupted = sig;
+            if (runState.child) runState.child.kill(sig);
         };
         process.on('SIGINT', onSignal);
         process.on('SIGTERM', onSignal);
@@ -281,12 +304,12 @@ const build = async () => {
             );
             for (const rel of dirs) fs.renameSync(path.join(clone, rel), path.join(clone, rel) + PARKED);
             say(`parked ${dirs.length ? dirs.join(', ') : 'nothing (no build dir yet)'} in ${path.basename(clone)}`);
-            if (!interrupted) {
+            if (!runState.interrupted) {
                 const argv =
                     platform === 'desktop-main'
-                        ? [path.join(SCRIPTS, 'build-main.js'), clone, label, outDir, sha]
+                        ? [path.join(SCRIPTS, 'build-main.ts'), clone, label, outDir, sha]
                         : [
-                              path.join(SCRIPTS, 'build-one.js'),
+                              path.join(SCRIPTS, 'build-one.ts'),
                               clone,
                               platform,
                               label,
@@ -294,29 +317,35 @@ const build = async () => {
                               sha,
                               path.join(outDir, 'babel-cache'),
                           ];
-                const code = await new Promise(resolve => {
-                    child = spawn(process.execPath, argv, {
+                const code = await new Promise<number>(resolve => {
+                    const spawned = spawn(process.execPath, argv, {
                         stdio: ['ignore', 'inherit', 'inherit'],
                         env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192' },
                     });
-                    child.on('exit', c => resolve(c ?? 1));
+                    runState.child = spawned;
+                    spawned.on('exit', c => resolve(c ?? 1));
                 });
-                child = null;
+                runState.child = null;
                 if (code !== 0) process.exitCode = code;
             }
         } finally {
-            unpark(clone, interrupted ? `interrupted (${interrupted})` : 'build finished');
+            unpark(clone, runState.interrupted ? `interrupted (${runState.interrupted})` : 'build finished');
             if (slot) slot.release();
             process.off('SIGINT', onSignal);
             process.off('SIGTERM', onSignal);
         }
-        if (interrupted) process.exitCode = 130;
+        if (runState.interrupted) process.exitCode = 130;
     });
 };
 
 if (cmd === 'prepare') await prepare();
 else if (cmd === 'build') await build();
 else if (cmd === 'restore') {
-    if (!opt.clone) fail('restore needs --clone');
-    await withCloneLock(opt.clone, 'bundle-ab restore', async () => recoverStalePark(opt.clone));
-} else fail('usage: clones.mjs prepare|build|restore …');
+    const cloneDir = opt.clone;
+    if (!cloneDir) fail('restore needs --clone');
+    await withCloneLock(cloneDir, 'bundle-ab restore', () => {
+        recoverStalePark(cloneDir);
+
+        return Promise.resolve();
+    });
+} else fail('usage: clones.ts prepare|build|restore …');

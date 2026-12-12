@@ -1,17 +1,32 @@
 /**
  * The desktop half of the loading part: a side is the release-profile desktop app ab.sh --load kept
- * (renderer from build-one.js, main process from build-main.js), assembled into one unpacked app
+ * (renderer from build-one.ts, main process from build-main.ts), assembled into one unpacked app
  * dir; a boot is a plain `electron -r desktop-hook.cjs <app dir>` launch on a copy of a prepared
  * profile, timed from the spawn by the hook (desktop-hook.cjs).
  *
  * No Playwright in a timed launch: Playwright's Electron loader holds the `ready` event until it has
  * connected, which puts its own latency into the launch being measured. Prep uses it (not timed).
  */
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFileSync, spawnSync } from 'node:child_process';
-import { loadDir, sideOf, initScript, RIG, BRIDGE, originOf } from './lib.mjs';
+import { z } from 'zod';
+
+import { errorCode } from '../../../../shared/errors.ts';
+import { readJsonFile, tryReadJsonFile } from '../../../../shared/parse.ts';
+import { profileOf as tenvProfileOf, status as tenvStatus } from '../../../../shared/tenv.ts';
+import {
+    type BundleSummary,
+    BundleSummarySchema,
+    type CommitProof,
+    type DesktopHookResult,
+    DesktopHookResultSchema,
+    type DesktopTransport,
+    type MainSummary,
+    MainSummarySchema,
+} from '../schemas.ts';
+import { BRIDGE, type WebSide, initScript, loadDir, originOf, sideOf } from './lib.ts';
 
 export const BUNDLE_HOME = process.env.BUNDLE_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-bundle-ab');
 export const HOOK = path.join(import.meta.dirname, 'desktop-hook.cjs');
@@ -24,7 +39,7 @@ export const HOOK = path.join(import.meta.dirname, 'desktop-hook.cjs');
  * by whatever the person at the machine is doing: occluded windows would otherwise be throttled,
  * and the boot would time the screen layout. A visible window behaves the same with or without them.
  */
-export const DESKTOP_SWITCHES = [
+export const DESKTOP_SWITCHES: readonly string[] = [
     '--lang=en-US',
     '--host-resolver-rules=MAP *.sentry.io ~NOTFOUND',
     '--disable-backgrounding-occluded-windows',
@@ -34,12 +49,24 @@ export const DESKTOP_SWITCHES = [
 ];
 
 /** The environment of a launched app: nothing of this shell's Node or test setup leaks in. */
-export const appEnv = extra => {
-    const env = { ...process.env, ...extra };
+export const appEnv = (extra?: Record<string, string>): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
     for (const k of ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE', 'PLAYWRIGHT_RUN', 'ELECTRON_ENABLE_LOGGING', 'NODE_ENV'])
         delete env[k];
+
     return env;
 };
+
+export interface DesktopSide {
+    label: string;
+    name: string;
+    sha: string;
+    summary: BundleSummary;
+    main: MainSummary;
+    web: WebSide;
+    appDir: string;
+    electron: string;
+}
 
 /**
  * A desktop side: <label>-release-desktop.json + -desktop-build/ (renderer) and
@@ -49,7 +76,7 @@ export const appEnv = extra => {
  * ../build/index.html from dist/app.js, so no symlinked layout works). `web` is the side's web
  * release build, whose page map names the page testids (the same source renders the same page).
  */
-export const desktopSideOf = (out, label) => {
+export const desktopSideOf = (out: string, label: string): DesktopSide => {
     const base = path.resolve(out);
     const name = label.endsWith('-release') ? label : `${label}-release`;
     const files = {
@@ -68,15 +95,15 @@ export const desktopSideOf = (out, label) => {
             `no kept release desktop app for "${label}" in ${base} (${path.basename(files.renderer)}, ${path.basename(files.build)}/, ${path.basename(files.main)}, ${path.basename(files.mainDir)}/) — run ab.sh --load with --platform desktop or both`,
         );
     }
-    const summary = JSON.parse(fs.readFileSync(files.renderer, 'utf8'));
-    const main = JSON.parse(fs.readFileSync(files.main, 'utf8'));
+    const summary = readJsonFile(BundleSummarySchema, files.renderer);
+    const main = readJsonFile(MainSummarySchema, files.main);
     for (const [what, s] of [
         ['renderer', summary],
         ['main process', main],
-    ]) {
+    ] as const) {
         if (s.profile !== 'release')
             throw new Error(
-                `${name}: the ${what} is a ${s.profile || 'preview'} build; the loading part launches the release profile users get`,
+                `${name}: the ${what} is a ${s.profile ?? 'preview'} build; the loading part launches the release profile users get`,
             );
     }
     if (main.revision !== summary.revision)
@@ -99,16 +126,18 @@ export const desktopSideOf = (out, label) => {
         execFileSync('cp', ['-cR', files.build, path.join(appDir, 'build')]);
         fs.writeFileSync(stampFile, stamp);
     }
+
     return { label, name, sha: summary.revision, summary, main, web, appDir, electron: main.electron };
 };
 
 /** Which files of a side carry a commit: renderer JS (build/js) and the main process (dist/app.js). */
-export const desktopCommitProof = (side, other) => {
+export const desktopCommitProof = (side: DesktopSide, other?: DesktopSide): CommitProof => {
     const js = path.join(side.appDir, 'build', 'js');
     const rendererFiles = fs.readdirSync(js).filter(f => f.endsWith('.js'));
     const appJs = fs.readFileSync(path.join(side.appDir, 'dist', 'app.js'), 'utf8');
-    const count = needle =>
+    const count = (needle: string): number =>
         rendererFiles.filter(f => fs.readFileSync(path.join(js, f), 'utf8').includes(needle)).length;
+
     return {
         own: count(side.sha.slice(0, 10)),
         other: other ? count(other.sha.slice(0, 10)) : 0,
@@ -122,7 +151,7 @@ export const desktopCommitProof = (side, other) => {
  * download cache (~/Library/Caches/electron, where `electron/install.js` and electron-builder put
  * the zip). Clones are installed with --mode=skip-build, so none of them has node_modules/electron/dist.
  */
-export const electronBinary = version => {
+export const electronBinary = (version: string): string => {
     if (process.platform !== 'darwin') throw new Error('the desktop loading part runs on macOS only');
     const arch = process.arch;
     const dir = path.join(BUNDLE_HOME, 'electron', `v${version}-darwin-${arch}`);
@@ -130,9 +159,9 @@ export const electronBinary = version => {
     if (fs.existsSync(exe)) return exe;
     const zipName = `electron-v${version}-darwin-${arch}.zip`;
     const roots = [process.env.electron_config_cache, path.join(os.homedir(), 'Library', 'Caches', 'electron')].filter(
-        r => r && fs.existsSync(r),
+        (r): r is string => typeof r === 'string' && r.length > 0 && fs.existsSync(r),
     );
-    let zip = null;
+    let zip: string | null = null;
     for (const root of roots) {
         for (const d of [root, ...fs.readdirSync(root).map(x => path.join(root, x))]) {
             if (fs.existsSync(path.join(d, zipName))) {
@@ -155,8 +184,30 @@ export const electronBinary = version => {
         throw new Error(`${zip} holds no Electron.app`);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.renameSync(tmp, dir);
+
     return exe;
 };
+
+const BridgeVersionSchema = z.object({ version: z.exactOptional(z.string()) });
+
+const fetchErrCode = (e: unknown): string => {
+    if (typeof e === 'object' && e !== null && 'cause' in e) {
+        const c = errorCode(e.cause);
+        if (c) return c;
+    }
+
+    return errorCode(e) ?? (e instanceof Error ? e.name : String(e));
+};
+
+export type BridgeProbe =
+    | { answering: true; status: number; version: string | null }
+    | { answering: false; error: string };
+
+export interface BridgeStateResult {
+    state: DesktopTransport;
+    probe: BridgeProbe;
+    controllerUp: boolean;
+}
 
 /**
  * What answers where desktop Suite looks for a Bridge before it starts its own (127.0.0.1:21328):
@@ -167,30 +218,37 @@ export const electronBinary = version => {
  *   external  another Bridge answers (an installed Trezor Suite, trezord): refused;
  *   held      the port is taken but nothing answers there (trezor-user-env with its Bridge stopped).
  */
-export const bridgeState = async () => {
-    const probe = await fetch(`http://${BRIDGE}/`, {
+export const bridgeState = async (): Promise<BridgeStateResult> => {
+    const probe: BridgeProbe = await fetch(`http://${BRIDGE}/`, {
         method: 'POST',
         headers: { Origin: originOf() },
         signal: AbortSignal.timeout(3000),
     })
-        .then(async r => ({
-            answering: true,
-            status: r.status,
-            version: (await r.json().catch(() => null))?.version || null,
-        }))
-        .catch(e => ({ answering: false, error: e.cause?.code || e.code || e.name }));
-    const tenv = await import(path.join(RIG, 'tenv.mjs'));
-    const s = await tenv.status().catch(() => ({ ports: {} }));
-    const controllerUp = !!s.ports['controller:9001'];
-    let state;
+        .then(async (r): Promise<BridgeProbe> => {
+            const raw: unknown = await r.json().catch(() => null);
+            const parsed = BridgeVersionSchema.safeParse(raw);
+
+            return {
+                answering: true,
+                status: r.status,
+                version: parsed.success ? (parsed.data.version ?? null) : null,
+            };
+        })
+        .catch((e: unknown): BridgeProbe => ({ answering: false, error: fetchErrCode(e) }));
+    const s = await tenvStatus(tenvProfileOf('perf-ab')).catch((): { ports: Record<string, boolean> } => ({
+        ports: {},
+    }));
+    const controllerUp = Boolean(s.ports['controller:9001']);
+    let state: DesktopTransport;
     if (!probe.answering && probe.error === 'ECONNREFUSED') state = 'own';
     else if (controllerUp) state = probe.answering ? 'emulator' : 'held';
     else state = probe.answering ? 'external' : 'held';
+
     return { state, probe, controllerUp };
 };
 
 /** What an Electron profile loses before a cold launch: caches, crash and Sentry queues. */
-export const DESKTOP_CACHE_DIRS = [
+export const DESKTOP_CACHE_DIRS: readonly string[] = [
     'Cache',
     'Code Cache',
     'GPUCache',
@@ -201,12 +259,12 @@ export const DESKTOP_CACHE_DIRS = [
     'Crashpad',
     'logs',
 ];
-export const clearDesktopCaches = dir => {
+export const clearDesktopCaches = (dir: string): void => {
     for (const d of DESKTOP_CACHE_DIRS) fs.rmSync(path.join(dir, d), { recursive: true, force: true });
 };
 
 /** Processes a launch left behind (the bluetooth helper is a plain child of main): killed, counted. */
-const killLeftovers = appDir => {
+const killLeftovers = (appDir: string): number => {
     const r = spawnSync('pgrep', ['-f', appDir], { encoding: 'utf8' });
     const pids = (r.stdout || '')
         .split('\n')
@@ -219,15 +277,41 @@ const killLeftovers = appDir => {
             // already gone
         }
     }
+
     return pids.length;
 };
+
+export interface LaunchBootOptions {
+    side: DesktopSide;
+    userDataDir: string;
+    testids: readonly string[];
+    inject?: { file: string; ms: number } | null;
+    settleMs?: number;
+    timeoutMs?: number;
+}
+
+export interface LaunchBootResult {
+    r: DesktopHookResult | null;
+    spawnEpoch: number;
+    exitEpoch: number;
+    exit: { code: number | null; signal: NodeJS.Signals | null };
+    leftovers: number;
+    output: string;
+}
 
 /**
  * One launch of a side on `userDataDir`, timed by the hook. Resolves with the hook's record (null if
  * it wrote none), the spawn and exit epochs, the exit code and the leftovers killed. `testids` are
- * the page's (lib.mjs pageSpec); `inject` = { file, ms } serves file:// through the control's handler.
+ * the page's (lib.ts pageSpec); `inject` = { file, ms } serves file:// through the control's handler.
  */
-export const launchBoot = async ({ side, userDataDir, testids, inject = null, settleMs = 1500, timeoutMs = 60000 }) => {
+export const launchBoot = async ({
+    side,
+    userDataDir,
+    testids,
+    inject = null,
+    settleMs = 1500,
+    timeoutMs = 60000,
+}: LaunchBootOptions): Promise<LaunchBootResult> => {
     const exe = electronBinary(side.electron);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bundle-ab-desktop-'));
     const cfgFile = path.join(tmp, 'cfg.json');
@@ -241,12 +325,12 @@ export const launchBoot = async ({ side, userDataDir, testids, inject = null, se
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
-    const keep = d => {
-        output = (output + d).slice(-20000);
+    const keep = (d: Buffer): void => {
+        output = (output + d.toString('utf8')).slice(-20000);
     };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
-    const exit = await new Promise(resolve => {
+    const exit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
         // the hook quits the app itself (and forces it 10 s after will-quit); this is the backstop
         const backstop = setTimeout(() => child.kill('SIGKILL'), timeoutMs + 30000);
         child.on('exit', (code, signal) => {
@@ -256,12 +340,8 @@ export const launchBoot = async ({ side, userDataDir, testids, inject = null, se
     });
     const exitEpoch = performance.timeOrigin + performance.now();
     const leftovers = killLeftovers(side.appDir);
-    let r = null;
-    try {
-        r = JSON.parse(fs.readFileSync(result, 'utf8'));
-    } catch {
-        // no record: the app died before the hook could write
-    }
+    const r = tryReadJsonFile(DesktopHookResultSchema, result);
     fs.rmSync(tmp, { recursive: true, force: true });
+
     return { r, spawnEpoch, exitEpoch, exit, leftovers, output };
 };

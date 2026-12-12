@@ -14,7 +14,7 @@ source "$SHARED/heavy-lock.sh"
 AB="${AB_SH:-$(dirname "$SHARED")/skills/suite-bundle-ab/scripts/ab.sh}"
 KEY="ab:$(pwd):$$"
 
-# With --clones the checkout is never touched and the clones are picked inside: ab.sh and clones.mjs take each clone's
+# With --clones the checkout is never touched and the clones are picked inside: ab.sh and clones.ts take each clone's
 # lock, then the machine, around every install and build themselves. A whole-run machine hold here would make them
 # wait for a clone while holding the machine, which the lock order refuses.
 case " $* " in

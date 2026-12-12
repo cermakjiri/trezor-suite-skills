@@ -98,7 +98,7 @@ under a lock, so sessions starting at once get one container.
   session wanting it waits (`[lock] waiting … for the emulator, held by: …`). Holders: `rc.sh run` with a
   device or a chain (until `rc.sh quit`), `tenv.sh device` (until the drivers' `quit` / `release` or
   `tenv.sh device-off`), suite-perf-ab's sessions, `open.mjs` and `tenv.mjs prepare`, suite-bundle-ab's
-  `prep.mjs --device` and `boot.mjs --device`.
+  `prep.ts --device` and `boot.ts --device`.
 - **A wipe disconnects every app on it.** It gives the device a new id; another session's app shows
   "Acquire error Initialize failed" and the switch-device screen, and a device profile prepared against
   the old id stops matching.
