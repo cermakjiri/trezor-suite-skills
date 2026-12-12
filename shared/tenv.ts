@@ -41,6 +41,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { errorMessage } from './errors.ts';
 import { LEASES, busyWith, inspectLease, ownerText, withLock } from './lock.ts';
 
 export const PORTS = { controller: 9001, dashboard: 9002, mcp: 9003, bridge: 21328, regtestBlockbook: 19121 };
@@ -58,7 +59,7 @@ const REGTEST_IMAGE = 'ghcr.io/trezor/trezor-user-env-regtest';
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
-const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const errorText = errorMessage;
 export class TenvError extends Error {
     readonly exitCode: number;
     constructor(message: string, exitCode = 1) {
@@ -551,7 +552,7 @@ export const connect = async (timeoutMs = 90000, log: Log = say, retryMs = 1500)
             return;
         }
         if (msg.type === 'client') {
-            gotHello(msg as Hello);
+            gotHello(msg);
 
             return;
         }
@@ -782,7 +783,7 @@ export const main = async (argv: string[]): Promise<number> => {
     }
     const { values: v, positionals } = o;
     try {
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'up': {
                 const profile = profileOf(v.profile);
                 const r = await up({

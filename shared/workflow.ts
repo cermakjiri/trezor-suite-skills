@@ -38,6 +38,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj, isStr, isStrs } from './guards.ts';
 import { main as abMain } from './abverify.ts';
 import { type Target, find, parseTargets } from './builds.ts';
@@ -255,7 +256,7 @@ export const STEPS: Step[] = [
 
                 return null;
             } catch (e) {
-                return `write ${c.work}/scenarios/scenarios.json from context.md (the pr-scenarios skill), then ${cli('pr-scenarios', 'pr-scenarios', `check --work ${c.work}`)}: ${(e as Error).message.split('\n')[0]}`;
+                return `write ${c.work}/scenarios/scenarios.json from context.md (the pr-scenarios skill), then ${cli('pr-scenarios', 'pr-scenarios', `check --work ${c.work}`)}: ${errorMessage(e).split('\n')[0]}`;
             }
         },
     },
@@ -299,7 +300,7 @@ export const STEPS: Step[] = [
             try {
                 testFiles(c.s.from, c.s.tests);
             } catch (e) {
-                return `${(e as Error).message}: name the tests again with pr-e2e-workflow tests`;
+                return `${errorMessage(e)}: name the tests again with pr-e2e-workflow tests`;
             }
             // the gate and the verification run the builds of the PR's head with this checkout's suite/e2e only
             const built = readWork(c.work)?.pr?.head;
@@ -641,7 +642,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -649,7 +650,7 @@ export const main = async (argv: string[]): Promise<number> => {
     const [cmd, ...rest] = positionals;
     try {
         const work = checkWork(o.work);
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'start': {
                 const pr = Number(rest[0]);
                 if (!Number.isInteger(pr) || pr <= 0 || !o.from) break;

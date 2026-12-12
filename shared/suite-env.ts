@@ -29,6 +29,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorCode, errorMessage } from './errors.ts';
 import { isObj, isStr } from './guards.ts';
 import {
     type BuildRecord,
@@ -189,7 +190,7 @@ export const parseWork = (text: string, file: string): Work => {
     try {
         v = JSON.parse(text);
     } catch (e) {
-        throw new PrepError(`${file} is not JSON (${(e as Error).message}): move it away`, 1);
+        throw new PrepError(`${file} is not JSON (${errorMessage(e)}): move it away`, 1);
     }
     const bad = (what: string): never => {
         throw new PrepError(`${file} is not a work.json suite-env wrote (${what}): move it away`, 1);
@@ -343,7 +344,7 @@ export const setUpDevice = async (
             return;
         } catch (e) {
             if (attempt >= 2) throw e;
-            log(`device setup failed (${(e as Error).message}): once more`);
+            log(`device setup failed (${errorMessage(e)}): once more`);
             await sleep(3000);
         }
     }
@@ -394,7 +395,7 @@ const bridgeStatus = async (): Promise<number | string> => {
             if (r.status === 200) return 200;
             last = r.status;
         } catch (e) {
-            last = (e as Error).message;
+            last = errorMessage(e);
         }
         await sleep(500);
     }
@@ -531,7 +532,7 @@ const claimLaunch = (out: string): (() => void) => {
                 if (exists(file) && fs.readFileSync(file, 'utf8') === String(process.pid)) fs.rmSync(file);
             };
         } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+            if (errorCode(e) !== 'EEXIST') throw e;
             const pid = Number(fs.readFileSync(file, 'utf8'));
             if (isAlive(pid)) throw new PrepError(`another launch of this WORK and target runs (pid ${pid})`, 1);
             fs.rmSync(file, { force: true });
@@ -722,7 +723,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
             if (bridgePort) await checkBridgePort(out, bridgePort, log);
         } catch (e) {
             log('launch failed: quitting the app it started');
-            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));
+            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${errorMessage(q)}`));
             throw e;
         }
         updateWork(o.work, o.repo, ww => {
@@ -737,7 +738,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
     } catch (e) {
         // a driver that did not come up in time is still this launch's: quit it with everything it holds
         if (handedOver && e instanceof PrepError && /did not come up/.test(e.message))
-            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));
+            await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${errorMessage(q)}`));
         throw e;
     } finally {
         offSignals();
@@ -932,9 +933,10 @@ const USAGE = `usage: suite-env <command> (see the header of shared/suite-env.ts
 
 const oneTarget = (v: string | undefined): Target => {
     const ts = parseTargets(v);
-    if (ts.length !== 1) throw new PrepError('--target is web or desktop here', 2);
+    const [target] = ts;
+    if (!target || ts.length !== 1) throw new PrepError('--target is web or desktop here', 2);
 
-    return ts[0] as Target;
+    return target;
 };
 const minutesOf = (v: string | undefined, dflt: number): number => {
     const n = Number(v ?? dflt);
@@ -968,7 +970,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -977,7 +979,7 @@ export const main = async (argv: string[]): Promise<number> => {
         positionals: [cmd, arg, arg2],
     } = parsed;
     try {
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'variant': {
                 if (!arg || !/^\d+$/.test(arg)) break;
                 const work = checkWork(o.work);

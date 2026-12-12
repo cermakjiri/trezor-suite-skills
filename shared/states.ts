@@ -23,6 +23,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { type Obj, isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import {
@@ -445,7 +446,7 @@ const backendFor = (state: SuiteState, w: Work | null): { symbols: string[]; url
 
 const fundRegtest = async (page: Page, btc: string, log: Log): Promise<void> => {
     // the address is a public regtest one; it goes to the chain's controller and nowhere else
-    const address = await projectState<unknown>(
+    const address = await projectState(
         page,
         `return (state.wallet.accounts ?? []).find(a => a.symbol === 'regtest')?.addresses?.unused?.[0]?.address ?? null;`,
     );
@@ -662,7 +663,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -671,7 +672,7 @@ export const main = async (argv: string[]): Promise<number> => {
         positionals: [cmd, arg],
     } = parsed;
     try {
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'list': {
                 const w = o.work ? readWork(checkWork(o.work)) : null;
                 const states = await loadStates(
@@ -695,14 +696,15 @@ export const main = async (argv: string[]): Promise<number> => {
                 const mode = o.mode;
                 if (mode !== 'seed' && mode !== 'device') throw new PrepError('--mode is seed or device', 2);
                 const targets = parseTargets(o.target);
-                if (targets.length !== 1) throw new PrepError('--target is web or desktop', 2);
+                const [target] = targets;
+                if (!target || targets.length !== 1) throw new PrepError('--target is web or desktop', 2);
                 const minutes = Number(o.minutes ?? 90);
                 if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720)
                     throw new PrepError('--minutes is 1 to 720', 2);
                 const check = await apply({
                     work: checkWork(o.work),
                     name: arg,
-                    target: targets[0] as 'web' | 'desktop',
+                    target,
                     mode,
                     side: o.side ?? 'pr',
                     suite: o.suite,

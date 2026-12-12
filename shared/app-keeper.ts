@@ -14,6 +14,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { type Cdp, type TargetInfo, attach, browserWsUrl, connectCdp, targetsOf } from './cdp.ts';
+import { errorMessage } from './errors.ts';
 
 export interface KeeperOptions {
     port: number;
@@ -55,7 +56,7 @@ export const keep = async (o: KeeperOptions): Promise<void> => {
                 return s;
             },
             (e: unknown) => {
-                log(`could not set up ${t.url || t.targetId}: ${(e as Error).message}`);
+                log(`could not set up ${t.url || t.targetId}: ${errorMessage(e)}`);
 
                 return null;
             },
@@ -109,7 +110,7 @@ if (import.meta.main) {
     try {
         await keep({ port: Number(v.port), init: v.init, block: v.block, navigate: v.navigate });
     } catch (e) {
-        console.error(`FATAL: ${(e as Error).message}`);
+        console.error(`FATAL: ${errorMessage(e)}`);
         process.exitCode = 1;
     } finally {
         // only this keeper's own file: a newer keeper of the same OUT may have replaced it

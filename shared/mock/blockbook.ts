@@ -24,6 +24,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from '../errors.ts';
+
 export const SYMBOLS = ['eth', 'ltc', 'doge', 'ada', 'trx'] as const;
 export type MockSymbol = (typeof SYMBOLS)[number];
 const FIXTURE_FILES: Record<MockSymbol, string> = {
@@ -139,9 +141,7 @@ if (import.meta.main) {
     try {
         served = await serveBlockbookMock(v.checkout, symbol);
     } catch (e) {
-        console.log(
-            `the checkout's BlockbookMock did not load (${(e as Error).message}); serving its fixtures instead`,
-        );
+        console.log(`the checkout's BlockbookMock did not load (${errorMessage(e)}); serving its fixtures instead`);
         served = await serveFixtures(v.checkout, symbol);
     }
     const calls = path.join(v.out, 'backend-calls.jsonl');
@@ -182,7 +182,7 @@ if (import.meta.main) {
                     note('(new block)');
                 },
                 (e: unknown) => {
-                    console.log(`no block pushed: ${(e as Error).message}`);
+                    console.log(`no block pushed: ${errorMessage(e)}`);
                     note('(new block refused)');
                 },
             );

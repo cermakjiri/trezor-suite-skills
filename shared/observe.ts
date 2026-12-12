@@ -28,6 +28,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj, isStr } from './guards.ts';
 import { type Cdp, attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { checkWork, readWork } from './suite-env.ts';
@@ -186,11 +187,7 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
     // the clock the app's action times use: performance.now() from its time origin
     let origin = Number(await evaluate(cdp, session, 'performance.timeOrigin'));
     // a probe that changes nothing: the buffer is the app's, an agent may read it through the MCP meanwhile
-    const probe = (await evaluate(
-        cdp,
-        session,
-        TOOL('suite.actions', { action: 'count', since: Number.MAX_VALUE }),
-    )) as unknown;
+    const probe = await evaluate(cdp, session, TOOL('suite.actions', { action: 'count', since: Number.MAX_VALUE }));
     const hasActions = isObj(probe) && !probe.missing;
     o.write({
         t: now(),
@@ -213,11 +210,7 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
             o.write({ t: now(), kind: 'info', text: 'the page reloaded: actions from its new log' });
         }
         if (hasActions) {
-            const r = (await evaluate(
-                cdp,
-                session,
-                TOOL('suite.actions', { action: 'read', since, limit: 5000 }),
-            )) as unknown;
+            const r = await evaluate(cdp, session, TOOL('suite.actions', { action: 'read', since, limit: 5000 }));
             const value = isObj(r) && isObj(r.value) ? r.value : {};
             const entries = Array.isArray(value.entries) ? value.entries : [];
             if (value.truncated === true)
@@ -413,7 +406,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -430,7 +423,7 @@ export const main = async (argv: string[]): Promise<number> => {
         const w = readWork(work);
         const app = w?.apps[target];
         const append = (line: ObservedLine): void => fs.appendFileSync(p.file, `${JSON.stringify(line)}\n`);
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'start': {
                 if (o['run-observer']) {
                     // the detached observer itself; its pid file goes with it, so a reused pid is never taken for it

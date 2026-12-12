@@ -330,9 +330,9 @@ describe('pr-e2e-workflow', () => {
         const held = new Promise<void>(resolve => {
             release = resolve;
         });
-        const slow = steps.map(x =>
+        const slow = steps.map((x): (typeof steps)[number] =>
             x.id === 'gate' ? { ...x, run: async () => (ran.push('gate'), await held, 0) } : x,
-        ) as typeof steps;
+        );
         const first = workflow.runSteps(work, slow, log);
         await new Promise(resolve => setTimeout(resolve, 300));
         lines.length = 0;

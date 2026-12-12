@@ -39,6 +39,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj } from './guards.ts';
 import { SESSIONS_FILE, noteUse, sessionId } from './session.ts';
 import { type AcquireOptions, type Held, cloneUsers, holderText, perfAbHome, tryAcquire, withLock } from './lock.ts';
@@ -565,7 +566,7 @@ export const prRevisions = async (
                 out.rebased = replayOnto(repo, base, head, baseTip);
             } catch (e) {
                 out.rebased = null;
-                out.rebaseError = (e as Error).message;
+                out.rebaseError = errorMessage(e);
             }
     }
 
@@ -1346,7 +1347,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -1356,7 +1357,7 @@ export const main = async (argv: string[]): Promise<number> => {
     } = parsed;
     const print = (v: unknown, text: string): void => console.log(o.json ? JSON.stringify(v, null, 2) : text);
     try {
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'build': {
                 if (!arg) break;
                 if (o.from !== undefined && o.from !== 'main' && o.from !== 'auto')

@@ -182,7 +182,7 @@ const assertExclusive = (log: string, ids: string[], tolerated = (_a: string, _b
     assert.deepEqual(
         lines
             .filter(l => l.startsWith('enter'))
-            .map(l => l.split(' ')[1])
+            .map(l => l.split(' ')[1] ?? '')
             .sort(),
         [...ids].sort(),
         'every worker got in exactly once',

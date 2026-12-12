@@ -14,6 +14,32 @@
   },
   "overrides": [
     {
+      // Strict type-aware rules for all TypeScript files (shared/, tools/, and skills/ as they migrate to .ts).
+      "files": ["**/*.ts"],
+      "rules": {
+        "typescript/no-explicit-any": "error",
+        "typescript/explicit-module-boundary-types": "error",
+        "typescript/only-throw-error": "error",
+        "typescript/prefer-promise-reject-errors": "error",
+        "typescript/no-misused-promises": "error",
+        "typescript/restrict-template-expressions": "error",
+        "typescript/no-base-to-string": "error",
+        "typescript/consistent-type-imports": "error",
+        "typescript/consistent-type-assertions": "error",
+        "typescript/no-redundant-type-constituents": "error",
+        "typescript/no-array-delete": "error",
+        "typescript/no-deprecated": "error",
+        "typescript/no-unnecessary-boolean-literal-compare": "error",
+        "typescript/return-await": "error",
+        "typescript/prefer-optional-chain": "error",
+        "typescript/no-unnecessary-type-parameters": "error",
+        "typescript/no-non-null-assertion": "error",
+        "typescript/switch-exhaustiveness-check": "error",
+        "typescript/no-unnecessary-type-arguments": "error",
+        "typescript/no-unnecessary-type-assertion": "error"
+      }
+    },
+    {
       // node:test's describe() and test() return promises the runner itself awaits.
       "files": ["shared/test/**/*.ts"],
       "rules": { "typescript/no-floating-promises": "off" }

@@ -43,6 +43,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj, isStr } from './guards.ts';
 import { type BuildRecord, build, buildEnv, find, replayOnto, runLogged } from './builds.ts';
 import { checkoutHere } from './e2e-run.ts';
@@ -337,7 +338,7 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
         try {
             state.replayed = state.merged ? mergeInto(from, head, tip) : replayOnto(from, mergeBase, head, tip);
         } catch (e) {
-            state.problem = `HEAD does not rebase onto ${dest.baseRef} without conflicts: ${(e as Error).message}`;
+            state.problem = `HEAD does not rebase onto ${dest.baseRef} without conflicts: ${errorMessage(e)}`;
         }
         if (!state.replayed) {
             state.problem ??= `HEAD does not merge into ${dest.baseRef} without conflicts`;
@@ -965,7 +966,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -975,7 +976,7 @@ export const main = async (argv: string[]): Promise<number> => {
         const from = o.from ? path.resolve(o.from) : positionals[0] === 'status' ? '' : checkoutHere();
         const pr = o.pr === undefined ? undefined : Number(o.pr);
         if (pr !== undefined && !(Number.isInteger(pr) && pr > 0)) throw new PrepError('--pr is a PR number', 2);
-        switch (positionals[0]) {
+        switch (positionals[0] ?? '') {
             case 'check': {
                 const s = await check({
                     work,

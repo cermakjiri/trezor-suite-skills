@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
+import { errorCode } from '../errors.ts';
 import {
     DAY_MS,
     type CloneFacts,
@@ -448,7 +449,7 @@ describe('--auto --yes on a home', () => {
                 fs.utimesSync(path.join(e.parentPath, e.name), t, t);
             } catch (err) {
                 // a lock file git removed meanwhile
-                if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+                if (errorCode(err) !== 'ENOENT') throw err;
             }
         }
         fs.utimesSync(p, t, t);

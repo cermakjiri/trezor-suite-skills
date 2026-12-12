@@ -34,6 +34,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { perfAbHome } from './lock.ts';
 
 type Log = (line: string) => void;
@@ -679,14 +680,14 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
     const { values: v, positionals } = parsed;
     const repo = path.resolve(v.repo ?? '.');
     try {
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'layout': {
                 if (!v.app) break;
                 const a = appPackage(repo, v.app);

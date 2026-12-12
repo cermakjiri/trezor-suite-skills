@@ -69,6 +69,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorCode, errorMessage } from './errors.ts';
 import { noteUse } from './session.ts';
 
 // ------------------------------------------------------------------ environment
@@ -88,7 +89,6 @@ const tryJson = (file: string): unknown => {
 const rand = (): string => Math.random().toString(36).slice(2, 8);
 const hhmmss = (t: number): string => new Date(t).toTimeString().slice(0, 8);
 const article = (word: string): string => (/^[aeiou]/.test(word) ? 'an' : 'a');
-const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code;
 
 /** Whether a pid still runs: null without a pid; EPERM means it runs but the sandbox may not signal it. */
 export const alive = (pid: number | null | undefined): boolean | null => {
@@ -98,7 +98,7 @@ export const alive = (pid: number | null | undefined): boolean | null => {
 
         return true;
     } catch (e) {
-        return errCode(e) === 'EPERM';
+        return errorCode(e) === 'EPERM';
     }
 };
 /** A process's start time in epoch seconds (ps), or null when ps cannot tell. */
@@ -335,11 +335,11 @@ const gated = async <T>(name: string, fn: () => T): Promise<T> => {
             fs.mkdirSync(gate);
             break;
         } catch (e) {
-            if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+            if (errorCode(e) === 'ENOENT') {
                 fs.mkdirSync(lockDir(name), { recursive: true });
                 continue;
             }
-            if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+            if (errorCode(e) !== 'EEXIST') throw e;
             try {
                 if (Date.now() - fs.statSync(gate).mtimeMs > GATE_STALE_MS)
                     fs.rmSync(gate, { recursive: true, force: true });
@@ -587,7 +587,7 @@ export const inspectLease = (p: string): LeaseState => {
     try {
         st = fs.lstatSync(p);
     } catch (e) {
-        if (errCode(e) === 'ENOENT') return { state: 'free' };
+        if (errorCode(e) === 'ENOENT') return { state: 'free' };
         throw e;
     }
     if (!st.isDirectory()) {
@@ -657,7 +657,7 @@ export const takeLease = (p: string, owner: LeaseOwner): boolean => {
     try {
         fs.mkdirSync(p);
     } catch (e) {
-        if (errCode(e) === 'EEXIST') return false;
+        if (errorCode(e) === 'EEXIST') return false;
         throw e;
     }
     const tmp = path.join(p, `.owner.${process.pid}.${rand()}`);
@@ -676,7 +676,7 @@ export const refreshLease = (p: string, key: string): 'ok' | 'lost' | 'gone' | '
         const now = new Date();
         fs.lutimesSync(p, now, now);
     } catch (e) {
-        if (errCode(e) === 'ENOENT') return 'gone';
+        if (errorCode(e) === 'ENOENT') return 'gone';
         throw e;
     }
 
@@ -704,7 +704,7 @@ export const rebindLease = (p: string, key: string, pid: number): boolean => {
         fs.renameSync(tmp, path.join(p, 'owner'));
     } catch (e) {
         fs.rmSync(tmp, { force: true });
-        if (errCode(e) === 'ENOENT') return false;
+        if (errorCode(e) === 'ENOENT') return false;
         throw e;
     }
 
@@ -722,7 +722,7 @@ export const releaseLease = (p: string, key: string): boolean => {
     try {
         removeAside(p);
     } catch (e) {
-        if (errCode(e) === 'ENOENT') return false;
+        if (errorCode(e) === 'ENOENT') return false;
         throw e;
     }
 
@@ -738,7 +738,7 @@ const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: str
     try {
         fs.mkdirSync(mutex);
     } catch (e) {
-        if (errCode(e) !== 'EEXIST') throw e;
+        if (errorCode(e) !== 'EEXIST') throw e;
         // a breaker killed mid-way leaves its mutex behind
         try {
             if (Date.now() - fs.lstatSync(mutex).mtimeMs > 60000) fs.rmSync(mutex, { recursive: true, force: true });
@@ -762,7 +762,7 @@ const breakStale = (p: string, seen: LeaseState, reason: string, log: (line: str
             broken = true;
         }
     } catch (e) {
-        if (errCode(e) !== 'ENOENT') throw e;
+        if (errorCode(e) !== 'ENOENT') throw e;
     } finally {
         fs.rmSync(mutex, { recursive: true, force: true });
     }
@@ -1138,7 +1138,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }

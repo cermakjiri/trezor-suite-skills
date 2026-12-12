@@ -286,9 +286,8 @@ describe('the report', () => {
     test('the command fails for a failure on the PR or a PR run that did not start, not for base’s', () => {
         assert.equal(ab.failsOnPr(results), false);
         assert.equal(ab.failsOnPr({ ...results, setup: [{ target: 'web', run: 'ab-pr-web', error: 'x' }] }), true);
-        assert.equal(
-            ab.failsOnPr({ ...results, verdicts: [{ ...results.verdicts[0]!, outcome: 'caused-by-pr' }] }),
-            true,
-        );
+        const [first] = results.verdicts;
+        assert.ok(first);
+        assert.equal(ab.failsOnPr({ ...results, verdicts: [{ ...first, outcome: 'caused-by-pr' }] }), true);
     });
 });

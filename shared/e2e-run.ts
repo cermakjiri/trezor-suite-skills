@@ -26,6 +26,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, type Target, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import { LEASES, rebindLease, refreshLease, withLock } from './lock.ts';
@@ -711,7 +712,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -723,15 +724,16 @@ export const main = async (argv: string[]): Promise<number> => {
         if (!Number.isInteger(repeat) || repeat < 1 || repeat > 50) throw new PrepError('--repeat is 1 to 50', 2);
         const models = (o.model ?? 'T3W1').split(',').filter(Boolean);
         const from = o.from ? path.resolve(o.from) : checkoutHere();
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'run': {
                 if (!o.side || !files.length) break;
                 const targets = parseTargets(o.target);
-                if (targets.length !== 1) throw new PrepError('--target is web or desktop', 2);
+                const [target] = targets;
+                if (!target || targets.length !== 1) throw new PrepError('--target is web or desktop', 2);
                 const s = await run({
                     work,
                     side: o.side,
-                    target: targets[0] as Target,
+                    target,
                     models,
                     repeat,
                     grep: o.grep,
@@ -746,7 +748,9 @@ export const main = async (argv: string[]): Promise<number> => {
             case 'gate': {
                 if (!o.side || !files.length) break;
                 const targets = parseTargets(o.target ?? 'web,desktop');
-                const checks = await staticChecks({ work, side: o.side, target: targets[0] as Target, from, files });
+                const [firstTarget] = targets;
+                if (!firstTarget) throw new PrepError('--target is web or desktop', 2);
+                const checks = await staticChecks({ work, side: o.side, target: firstTarget, from, files });
                 let failed = checks.lint !== 0 || checks.typecheck !== 0;
                 let ran = 0;
                 for (const target of targets) {

@@ -71,6 +71,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { type BuildRecord, cloneCost, gib, hardlinksStore, readRecord, repoOf, variantRef } from './builds.ts';
+import { errorMessage } from './errors.ts';
 import { isObj } from './guards.ts';
 import {
     LEASES,
@@ -1513,7 +1514,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message} (see the header of shared/cleanup.ts)`);
+        console.error(`${errorMessage(e)} (see the header of shared/cleanup.ts)`);
 
         return 2;
     }

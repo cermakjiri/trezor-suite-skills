@@ -36,6 +36,7 @@ import { parseArgs } from 'node:util';
 
 import { isObj, isStr } from './guards.ts';
 import { type Target, parseTargets } from './builds.ts';
+import { errorMessage } from './errors.ts';
 import {
     type RunSummary,
     type TestResult,
@@ -472,7 +473,13 @@ const noteOf = (v: Verdict): string => {
                 v.pr.step ? ` (at: ${v.pr.step})` : '',
                 v.flake ? ` (matches ${v.flake.id}, failed again)` : '',
             ].join('');
-        default:
+        case 'ok':
+        case 'no-effect':
+        case 'flaky':
+        case 'already-failing':
+        case 'fixed-by-pr':
+        case 'no-base':
+        case 'skipped':
             return '';
     }
 };
@@ -524,7 +531,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -540,7 +547,7 @@ export const main = async (argv: string[]): Promise<number> => {
 
             return failsOnPr(r) ? 1 : 0;
         };
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'run': {
                 if (!files.length) break;
                 const repeat = Number(o.repeat ?? 1);

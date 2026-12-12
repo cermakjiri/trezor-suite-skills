@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { errorMessage } from './errors.ts';
 import { connect as tenvConnect } from './tenv.ts';
 import { PrepError } from './worktree.ts';
 
@@ -48,7 +49,7 @@ const playwrightOf = (checkout: string): Chromium => {
     try {
         pw = createRequire(path.join(checkout, 'package.json'))('playwright');
     } catch (e) {
-        throw new PrepError(`no Playwright in ${checkout}/node_modules (${(e as Error).message})`, 2);
+        throw new PrepError(`no Playwright in ${checkout}/node_modules (${errorMessage(e)})`, 2);
     }
     if (typeof pw !== 'object' || pw === null || !('chromium' in pw))
         throw new PrepError(`${checkout}'s playwright has no chromium`, 2);
@@ -152,7 +153,7 @@ export const pressYes = (): Promise<unknown> => tenvRequest('emulator-press-yes'
 /** What the emulator's screen shows, as one string. */
 export const screenText = async (): Promise<string> => {
     const r = await tenvRequest('emulator-get-screen-content');
-    const body = typeof r === 'object' && r !== null && 'body' in r ? (r as { body: unknown }).body : r;
+    const body = typeof r === 'object' && r !== null && 'body' in r ? r.body : r;
 
     if (typeof body === 'string') return body;
 

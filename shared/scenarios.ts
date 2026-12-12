@@ -26,6 +26,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { errorMessage } from './errors.ts';
 import { isObj, isStr, isStrs } from './guards.ts';
 import { prRevisions } from './builds.ts';
 import { main as observeMain, readLines, summarize, type ObservedLine, type Summary } from './observe.ts';
@@ -117,7 +118,7 @@ export const parseScenarios = (text: string, file: string): ScenariosFile => {
     try {
         v = JSON.parse(text);
     } catch (e) {
-        throw new PrepError(`${file} is not JSON: ${(e as Error).message}`, 1);
+        throw new PrepError(`${file} is not JSON: ${errorMessage(e)}`, 1);
     }
     if (!isObj(v) || v.v !== 1 || !Number.isInteger(v.pr) || !Array.isArray(v.scenarios))
         throw new PrepError(`${file}: not { v: 1, pr, scenarios: [...] }; the shape:\n${SCENARIO_SHAPE}`, 1);
@@ -414,7 +415,7 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
                 `- \`${s.name}\` ${s.networks.some(n => networks.has(n)) || (networks.has('evm') && s.networks.some(n => ['eth', 'pol'].includes(n))) ? '(matches) ' : ''}· ${s.networks.join(',')} · ${s.backend.kind} · ${s.description}`,
             );
     } catch (e) {
-        out.push(`(states not readable: ${(e as Error).message})`);
+        out.push(`(states not readable: ${errorMessage(e)})`);
     }
     out.push(
         '',
@@ -697,7 +698,7 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
@@ -717,7 +718,7 @@ export const main = async (argv: string[]): Promise<number> => {
 
             return o.side;
         };
-        switch (cmd) {
+        switch (cmd ?? '') {
             case 'context':
                 if (!arg || !/^\d+$/.test(arg)) break;
                 await context({ work, pr: Number(arg), suite: o.suite });
