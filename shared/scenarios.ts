@@ -531,12 +531,13 @@ export const record = async (o: {
         path.join(o.work, 'observe', `${o.target}.jsonl`),
         (v): v is ObservedLine => isObj(v) && typeof v.t === 'number',
     );
-    const calls = w?.backend?.calls
-        ? readLines(
-              w.backend.calls,
-              (v): v is { t: number; method: string } => isObj(v) && typeof v.t === 'number' && isStr(v.method),
-          )
-        : [];
+    const calls =
+        w?.backend?.kind === 'mock' && w.backend.calls
+            ? readLines(
+                  w.backend.calls,
+                  (v): v is { t: number; method: string } => isObj(v) && typeof v.t === 'number' && isStr(v.method),
+              )
+            : [];
     const s = summarize(lines, calls, 'start', 'end');
     const file = observedFile(o.work, o.id, o.side, o.target);
     fs.mkdirSync(path.dirname(file), { recursive: true });

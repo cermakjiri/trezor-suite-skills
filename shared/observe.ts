@@ -499,7 +499,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 return 0;
             }
             case 'summary': {
-                const calls = w?.backend?.calls ? readLines(w.backend.calls, isCall) : [];
+                const calls = w?.backend?.kind === 'mock' && w.backend.calls ? readLines(w.backend.calls, isCall) : [];
                 const s = summarize(readLines(p.file, isLine), calls, o.from, o.to);
                 if (o.json) console.log(JSON.stringify(s, null, 2));
                 else {

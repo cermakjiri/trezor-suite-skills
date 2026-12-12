@@ -28,15 +28,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
-import { errorCode, errorMessage } from './errors.ts';
-import { isObj, isStr } from './guards.ts';
 import {
     type BuildRecord,
     PROFILES,
-    type PrRevisions,
+    PrRevisionsSchema,
     type Profile,
+    ProfileSchema,
     type Target,
+    TargetSchema,
     build,
     find,
     hasBridgePortSwitch,
@@ -47,6 +48,9 @@ import {
     resolveRev,
 } from './builds.ts';
 import { attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
+import { errorCode, errorMessage } from './errors.ts';
+import { formatZodError, tryReadJsonFile } from './parse.ts';
+import { WorkflowStateSchema } from './workflow-state.ts';
 import {
     LEASES,
     type Ticket,
@@ -108,82 +112,85 @@ export const isAlive = (pid: number): boolean => {
 };
 
 // ------------------------------------------------------------------ WORK
-export interface AppState {
-    side: string;
-    sha: string;
-    clone: string;
-    out: string;
-    driverPid: number;
-    startedAt: string;
-    minutes: number;
-    url: string | null;
-    /** the seed by name ("custom phrase" for a phrase): work.json never holds a phrase */
-    device: { model: string; seed: string; passphrase: boolean } | null;
-    /** kept off the bridge (a seeded app): no device of another session shows up in it */
-    isolated?: boolean;
-    /** a desktop app kept off it by its own bridge on this port (the build's --bridge-port switch), not the emulator */
-    bridgePort?: number;
-    tools: ToolsCheck | null;
-}
-export interface BackendState {
-    kind: 'mock' | 'regtest' | 'real';
-    /** none for real: the app's own default backends */
-    url?: string;
-    symbol?: string;
-    pid?: number;
-    calls?: string;
-    source?: string;
-    checkout?: string;
-    /** when the mock stops by itself (its --minutes) */
-    endsAt?: string;
-}
-export interface Work {
-    v: 1;
-    repo: string;
-    pr?: PrRevisions;
-    sides: Record<string, { sha: string; profile: Profile }>;
-    apps: Partial<Record<Target, AppState>>;
-    backend?: BackendState;
-    /** the last state suite-states applied, with its check (counts only) */
-    state?: {
-        name: string;
-        mode: 'seed' | 'device';
-        target: Target;
-        appliedAt: string;
-        ok: boolean;
-        check: { accounts: Record<string, number>; devices: number; selectedDevice: boolean; route: string | null };
-    };
-    /** pr-e2e-workflow's options and checkpoints: shared/workflow.ts owns and checks it */
-    workflow?: unknown;
-    /** perf-task-workflow's per-issue state and evidence SHAs: shared/perf-workflow.ts owns and checks it */
-    perf?: unknown;
-    /** the checkout suite-states reads the states from, once a command of this WORK was given one (--suite) */
-    suite?: string;
-}
+export const ToolsCheckSchema = z.object({
+    toolsVersion: z.number().nullable(),
+    commit: z.string().nullable(),
+    codesign: z.boolean().nullable(),
+    tools: z.array(z.string()),
+    route: z.string().nullable(),
+});
+export type ToolsCheck = z.infer<typeof ToolsCheckSchema>;
 
-const optional = (v: unknown, is: (x: unknown) => boolean): boolean => v === undefined || is(v);
-const isSide = (v: unknown): boolean => isObj(v) && isStr(v.sha) && (v.profile === 'e2e' || v.profile === 'plain');
-const isApp = (v: unknown): v is AppState =>
-    isObj(v) &&
-    isStr(v.side) &&
-    isStr(v.sha) &&
-    isStr(v.clone) &&
-    isStr(v.out) &&
-    typeof v.driverPid === 'number' &&
-    isStr(v.startedAt) &&
-    typeof v.minutes === 'number' &&
-    (v.url === null || isStr(v.url)) &&
-    (v.device === null || (isObj(v.device) && isStr(v.device.model) && isStr(v.device.seed))) &&
-    (v.tools === null || (isObj(v.tools) && Array.isArray(v.tools.tools)));
-export const isBackend = (v: unknown): v is BackendState =>
-    isObj(v) &&
-    (v.kind === 'mock' || v.kind === 'regtest' || v.kind === 'real') &&
-    optional(v.url, isStr) &&
-    optional(v.pid, x => Number.isInteger(x)) &&
-    optional(v.calls, isStr) &&
-    optional(v.source, isStr) &&
-    optional(v.checkout, isStr) &&
-    optional(v.endsAt, isStr);
+export const AppStateSchema = z.object({
+    side: z.string(),
+    sha: z.string(),
+    clone: z.string(),
+    out: z.string(),
+    driverPid: z.number(),
+    startedAt: z.string(),
+    minutes: z.number(),
+    url: z.string().nullable(),
+    /** the seed by name ("custom phrase" for a phrase): work.json never holds a phrase */
+    device: z.object({ model: z.string(), seed: z.string(), passphrase: z.boolean() }).nullable(),
+    /** kept off the bridge (a seeded app): no device of another session shows up in it */
+    isolated: z.exactOptional(z.boolean()),
+    /** a desktop app kept off it by its own bridge on this port (the build's --bridge-port switch), not the emulator */
+    bridgePort: z.exactOptional(z.number()),
+    tools: ToolsCheckSchema.nullable(),
+});
+export type AppState = z.infer<typeof AppStateSchema>;
+
+export const MockBackendSchema = z.object({
+    kind: z.literal('mock'),
+    url: z.string(),
+    symbol: z.exactOptional(z.string()),
+    pid: z.int(),
+    calls: z.exactOptional(z.string()),
+    source: z.exactOptional(z.string()),
+    checkout: z.exactOptional(z.string()),
+    /** when the mock stops by itself (its --minutes) */
+    endsAt: z.exactOptional(z.string()),
+});
+export const BackendStateSchema = z.discriminatedUnion('kind', [
+    MockBackendSchema,
+    z.object({ kind: z.literal('regtest'), url: z.exactOptional(z.string()) }),
+    z.object({ kind: z.literal('real') }),
+]);
+export type BackendState = z.infer<typeof BackendStateSchema>;
+
+export const WorkSchema = z.object({
+    v: z.literal(1),
+    repo: z.string(),
+    pr: z.exactOptional(PrRevisionsSchema),
+    sides: z.record(z.string(), z.object({ sha: z.string(), profile: ProfileSchema })),
+    apps: z.partialRecord(TargetSchema, AppStateSchema),
+    backend: z.exactOptional(BackendStateSchema),
+    /** the last state suite-states applied, with its check (counts only) */
+    state: z.exactOptional(
+        z.object({
+            name: z.string(),
+            mode: z.enum(['seed', 'device']),
+            target: TargetSchema,
+            appliedAt: z.string(),
+            ok: z.boolean(),
+            check: z.object({
+                accounts: z.record(z.string(), z.number()),
+                devices: z.number(),
+                selectedDevice: z.boolean(),
+                route: z.string().nullable(),
+            }),
+        }),
+    ),
+    /** pr-e2e-workflow's options and checkpoints */
+    workflow: z.exactOptional(WorkflowStateSchema),
+    /** perf-task-workflow's per-issue state and evidence SHAs: shared/perf-workflow.ts owns and checks it */
+    perf: z.exactOptional(z.unknown()),
+    /** the checkout suite-states reads the states from, once a command of this WORK was given one (--suite) */
+    suite: z.exactOptional(z.string()),
+});
+export type Work = z.infer<typeof WorkSchema>;
+
+export const isBackend = (v: unknown): v is BackendState => BackendStateSchema.safeParse(v).success;
 /** work.json as this suite-env writes it; anything else stops the command instead of being overwritten. */
 export const parseWork = (text: string, file: string): Work => {
     let v: unknown;
@@ -192,19 +199,11 @@ export const parseWork = (text: string, file: string): Work => {
     } catch (e) {
         throw new PrepError(`${file} is not JSON (${errorMessage(e)}): move it away`, 1);
     }
-    const bad = (what: string): never => {
-        throw new PrepError(`${file} is not a work.json suite-env wrote (${what}): move it away`, 1);
-    };
-    if (!isObj(v) || v.v !== 1 || !isStr(v.repo)) return bad('version or repo');
-    if (!isObj(v.sides) || !Object.values(v.sides).every(isSide)) return bad('sides');
-    if (!isObj(v.apps) || !Object.entries(v.apps).every(([t, a]) => (t === 'web' || t === 'desktop') && isApp(a)))
-        return bad('apps');
-    if (v.backend !== undefined && !isBackend(v.backend)) return bad('backend');
-    if (v.state !== undefined && !(isObj(v.state) && isStr(v.state.name) && isObj(v.state.check))) return bad('state');
-    if (v.pr !== undefined && !(isObj(v.pr) && isStr(v.pr.head) && isStr(v.pr.base))) return bad('pr');
-    if (!optional(v.suite, isStr)) return bad('suite');
+    const r = WorkSchema.safeParse(v);
+    if (!r.success)
+        throw new PrepError(`${file} is not a work.json suite-env wrote (${formatZodError(r.error)}): move it away`, 1);
 
-    return v as unknown as Work;
+    return r.data;
 };
 
 /** The drivers take only scratch dirs as OUT; WORK holds the OUTs, so the same rule, for the real path too. */
@@ -425,13 +424,6 @@ export const pickWebPort = async (): Promise<number> => {
     throw new PrepError('no free port in 8000-8099 for the web app', 3);
 };
 
-export interface ToolsCheck {
-    toolsVersion: number | null;
-    commit: string | null;
-    codesign: boolean | null;
-    tools: string[];
-    route: string | null;
-}
 /** Asks the page for the suite tool group (devtoolstooldiscovery) and runs suite.build; null when the gate is off. */
 export const TOOLS_PROBE = `(async () => {
     for (let i = 0; i < 120; i++) {
@@ -452,9 +444,6 @@ export const TOOLS_PROBE = `(async () => {
     return null;
 })()`;
 
-const isToolsCheck = (v: unknown): v is ToolsCheck =>
-    typeof v === 'object' && v !== null && Array.isArray((v as ToolsCheck).tools);
-
 /** Finds the Suite page and probes its automation tools. */
 export const checkTools = async (webUrl: string | null, log: Log = say, timeoutMs = 120000): Promise<ToolsCheck> => {
     const ws = await browserWsUrl(CDP_PORT);
@@ -466,14 +455,14 @@ export const checkTools = async (webUrl: string | null, log: Log = say, timeoutM
             const page = (await targetsOf(cdp)).find(t => isSuitePage(t, webUrl));
             if (page) {
                 const sessionId = await attach(cdp, page.targetId);
-                const r = await evaluate(cdp, sessionId, TOOLS_PROBE, 70000);
-                if (!isToolsCheck(r))
+                const r = ToolsCheckSchema.safeParse(await evaluate(cdp, sessionId, TOOLS_PROBE, 70000));
+                if (!r.success)
                     throw new PrepError(
                         'the page answered without the suite tool group: the automation tools gate is off',
                         1,
                     );
 
-                return r;
+                return r.data;
             }
             if (Date.now() > deadline)
                 throw new PrepError(`no Suite page on CDP :${CDP_PORT} after ${timeoutMs / 1000} s`, 1);
@@ -804,7 +793,7 @@ export const startMock = async (o: {
             2,
         );
     const w = readWork(o.work);
-    if (w?.backend?.pid && isAlive(w.backend.pid))
+    if (w?.backend?.kind === 'mock' && isAlive(w.backend.pid))
         throw new PrepError(`a backend already runs for this WORK (pid ${w.backend.pid}): backend stop first`, 1);
     const out = path.join(o.work, 'backend');
     fs.rmSync(path.join(out, 'backend.json'), { force: true });
@@ -838,14 +827,8 @@ export const startMock = async (o: {
         const code = await Promise.race([exited, sleep(500).then(() => null)]);
         if (code !== null || i > 240) throw new PrepError(`the mock did not start, see ${logFile}`, 1);
     }
-    let b: unknown = null;
-    try {
-        b = JSON.parse(fs.readFileSync(info, 'utf8'));
-    } catch {
-        // checked below
-    }
-    if (!isBackend(b) || b.kind !== 'mock' || !b.url || !b.pid)
-        throw new PrepError(`the mock wrote an unexpected ${info}, see ${logFile}`, 1);
+    const b = tryReadJsonFile(MockBackendSchema, info);
+    if (!b) throw new PrepError(`the mock wrote an unexpected ${info}, see ${logFile}`, 1);
     const state: BackendState = {
         ...b,
         checkout: o.checkout,
@@ -911,9 +894,11 @@ export const stopBackend = (work: string, log: Log = say): void => {
 
         return;
     }
-    if (b.kind === 'mock' && b.pid && isAlive(b.pid)) process.kill(b.pid, 'SIGTERM');
-    const clone = b.kind === 'mock' && b.pid && typeof b.checkout === 'string' ? cloneOf(b.checkout) : null;
-    if (clone && b.pid) unmarkCloneUser(clone, b.pid);
+    if (b.kind === 'mock') {
+        if (isAlive(b.pid)) process.kill(b.pid, 'SIGTERM');
+        const clone = b.checkout ? cloneOf(b.checkout) : null;
+        if (clone) unmarkCloneUser(clone, b.pid);
+    }
     updateWork(work, w.repo, ww => {
         delete ww.backend;
     });
@@ -1178,7 +1163,10 @@ export const main = async (argv: string[]): Promise<number> => {
                         say(
                             `app ${t}: ${a.side} since ${a.startedAt}, cap ${a.minutes} min, tools v${String(a.tools?.toolsVersion)}${a.device ? `, device ${a.device.model}` : ''}${isAlive(a.driverPid) ? '' : ' (gone: it quit by itself or crashed)'}`,
                         );
-                    if (w.backend) say(`backend: ${w.backend.kind}${w.backend.url ? ` ${w.backend.url}` : ''}`);
+                    if (w.backend)
+                        say(
+                            `backend: ${w.backend.kind}${w.backend.kind !== 'real' && w.backend.url ? ` ${w.backend.url}` : ''}`,
+                        );
                 }
                 for (const [name, holder] of Object.entries(locks))
                     say(`${name}: ${typeof holder === 'string' ? holder : JSON.stringify(holder)}`);

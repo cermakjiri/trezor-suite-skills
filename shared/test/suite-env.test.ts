@@ -264,6 +264,20 @@ describe('WORK', () => {
             () => env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{"web":{"side":"pr"}}}', 'w.json'),
             /apps/,
         );
+        // release profile is valid; partial pr / state / mock backend missing required fields are rejected
+        assert.equal(
+            env.parseWork('{"v":1,"repo":"/r","sides":{"pr":{"sha":"abc","profile":"release"}},"apps":{}}', 'w.json')
+                .sides.pr?.profile,
+            'release',
+        );
+        assert.throws(
+            () => env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{},"pr":{"head":"a","base":"b"}}', 'w.json'),
+            /pr\./,
+        );
+        assert.throws(
+            () => env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{},"backend":{"kind":"mock"}}', 'w.json'),
+            /backend\./,
+        );
         assert.equal(env.parseWork('{"v":1,"repo":"/r","sides":{},"apps":{}}', 'w.json').repo, '/r');
     });
 });

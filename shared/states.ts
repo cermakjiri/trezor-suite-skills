@@ -439,7 +439,7 @@ export const mismatches = (check: StateCheck, expected: ExpectedAccounts): strin
 
 /** Which of the state's networks get the backend this WORK started, and its URL. */
 const backendFor = (state: SuiteState, w: Work | null): { symbols: string[]; url: string } | null => {
-    if (state.backend.kind !== 'mock' || !w?.backend?.url) return null;
+    if (state.backend.kind !== 'mock' || w?.backend?.kind !== 'mock') return null;
 
     return { symbols: [state.backend.symbol], url: w.backend.url };
 };

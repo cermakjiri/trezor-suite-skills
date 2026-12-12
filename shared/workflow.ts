@@ -38,67 +38,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { errorMessage } from './errors.ts';
-import { isObj, isStr, isStrs } from './guards.ts';
 import { main as abMain } from './abverify.ts';
 import { type Target, find, parseTargets } from './builds.ts';
 import { isAgentName, main as deliverMain } from './deliver.ts';
-import { MODELS, main as e2eMain, testFiles } from './e2e-run.ts';
-import { type Scenario, check as checkScenarios, main as scenariosMain, readScenarios } from './scenarios.ts';
+import { main as e2eMain, testFiles } from './e2e-run.ts';
+import { errorMessage } from './errors.ts';
 import { withLock } from './lock.ts';
+import { type Model, ModelSchema } from './parse.ts';
+import { type Scenario, check as checkScenarios, main as scenariosMain, readScenarios } from './scenarios.ts';
 import { main as envMain, checkWork, isAlive, readWork, updateWork } from './suite-env.ts';
+import { type StepId, type WorkflowState, WorkflowStateSchema } from './workflow-state.ts';
 import { PrepError, git, mainCheckout } from './worktree.ts';
+
+export { type StepId, type WorkflowState, WorkflowStateSchema };
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const quiet: Log = () => undefined;
 
 // ------------------------------------------------------------------ state (work.json's `workflow`)
-export interface WorkflowState {
-    v: 1;
-    pr: number;
-    from: string;
-    suite?: string;
-    targets: Target[];
-    models: string[];
-    repeat: number;
-    /** the user asked for these GitHub writes */
-    push: boolean;
-    comment: boolean;
-    agent?: string;
-    tests: string[];
-    steps: Record<string, { at: string; fingerprint: string }>;
-    running?: { step: string; pid: number; at: string };
-}
-const isState = (v: unknown): v is WorkflowState =>
-    isObj(v) &&
-    v.v === 1 &&
-    Number.isInteger(v.pr) &&
-    isStr(v.from) &&
-    (v.suite === undefined || isStr(v.suite)) &&
-    isStrs(v.targets) &&
-    v.targets.every(t => t === 'web' || t === 'desktop') &&
-    isStrs(v.models) &&
-    Number.isInteger(v.repeat) &&
-    typeof v.push === 'boolean' &&
-    typeof v.comment === 'boolean' &&
-    (v.agent === undefined || isStr(v.agent)) &&
-    isStrs(v.tests) &&
-    isObj(v.steps) &&
-    Object.values(v.steps).every(c => isObj(c) && isStr(c.at) && isStr(c.fingerprint)) &&
-    (v.running === undefined ||
-        (isObj(v.running) && isStr(v.running.step) && Number.isInteger(v.running.pid) && isStr(v.running.at)));
 const stateOf = (work: string): WorkflowState => {
     const w = readWork(work);
     if (w?.workflow === undefined) throw new PrepError(`no workflow in ${work}: pr-e2e-workflow start first`, 2);
-    if (!isState(w.workflow)) throw new PrepError(`${work}/work.json has a workflow this file did not write`, 1);
 
     return w.workflow;
 };
 const saveState = (work: string, fn: (s: WorkflowState) => void): void => {
     const s = stateOf(work);
     updateWork(work, mainCheckout(s.from) ?? s.from, w => {
-        if (!isState(w.workflow)) throw new PrepError(`${work}/work.json lost its workflow`, 1);
+        if (w.workflow === undefined) throw new PrepError(`${work}/work.json lost its workflow`, 1);
         fn(w.workflow);
     });
 };
@@ -110,18 +78,6 @@ export interface Ctx {
     /** the PR's head on GitHub now, or null offline (then the head the WORK has) */
     head: () => string | null;
 }
-type StepId =
-    | 'env'
-    | 'context'
-    | 'scenarios'
-    | 'confirm'
-    | 'tests'
-    | 'gate'
-    | 'verify'
-    | 'check'
-    | 'push'
-    | 'comment'
-    | 'ci';
 export interface Step {
     id: StepId;
     by: 'run' | 'agent';
@@ -424,8 +380,8 @@ export const STEPS: Step[] = [
 
 // ------------------------------------------------------------------ where it stands
 export interface Status {
-    done: { id: string; skipped?: string }[];
-    next: { id: string; by: 'run' | 'agent'; task: string | null; command: string | null; fingerprint: string } | null;
+    done: { id: StepId; skipped?: string }[];
+    next: { id: StepId; by: 'run' | 'agent'; task: string | null; command: string | null; fingerprint: string } | null;
 }
 /** The steps done in order, and the first that is not: a step is done when its checkpoint matches what it runs on. */
 export const evaluate = async (steps: Step[], c: Ctx): Promise<Status> => {
@@ -592,14 +548,17 @@ const start = (o: {
     agent?: string;
 }): void => {
     const from = git(['rev-parse', '--show-toplevel'], o.from);
-    for (const m of o.models)
-        if (!(MODELS as readonly string[]).includes(m)) throw new PrepError(`unknown model ${m}`, 2);
+    const models: Model[] = [];
+    for (const m of o.models) {
+        const parsed = ModelSchema.safeParse(m);
+        if (!parsed.success) throw new PrepError(`unknown model ${m}`, 2);
+        models.push(parsed.data);
+    }
     if (!Number.isInteger(o.repeat) || o.repeat < 1 || o.repeat > 20) throw new PrepError('--repeat is 1 to 20', 2);
     if (o.comment && !(o.agent && isAgentName(o.agent)))
         throw new PrepError('--comment needs --agent "<Model> <Version>", the name the comment starts with', 2);
     const w = readWork(o.work);
     const before = w?.workflow;
-    if (before !== undefined && !isState(before)) throw new PrepError(`${o.work}/work.json has a foreign workflow`, 1);
     if (before && before.pr !== o.pr)
         throw new PrepError(`${o.work} is PR ${before.pr}'s workflow: use another WORK`, 2);
     updateWork(o.work, mainCheckout(from) ?? from, wk => {
@@ -610,7 +569,7 @@ const start = (o: {
             from,
             ...(o.suite ? { suite: path.resolve(o.suite) } : {}),
             targets: o.targets,
-            models: o.models,
+            models,
             repeat: o.repeat,
             push: o.push,
             comment: o.comment,
@@ -618,7 +577,7 @@ const start = (o: {
             tests: before?.tests ?? [],
             steps: before?.steps ?? {},
             ...(before?.running ? { running: before.running } : {}),
-        } satisfies WorkflowState;
+        };
     });
 };
 

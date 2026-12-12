@@ -42,12 +42,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
-import { errorMessage } from './errors.ts';
-import { isObj, isStr } from './guards.ts';
 import { type BuildRecord, build, buildEnv, find, replayOnto, runLogged } from './builds.ts';
 import { checkoutHere } from './e2e-run.ts';
+import { errorMessage } from './errors.ts';
 import { withLock } from './lock.ts';
+import { PackageJsonSchema, parseJson, readJsonFile, tryReadJsonFile } from './parse.ts';
 import { noteUse } from './session.ts';
 import { checkWork } from './suite-env.ts';
 import {
@@ -69,60 +70,101 @@ const say: Log = line => console.log(line);
 const short = (sha: string | null): string => (sha ? sha.slice(0, 10) : 'none');
 
 // ------------------------------------------------------------------ state
-export interface StepResult {
-    label: string;
-    code: number;
-    log: string;
-    seconds: number;
-}
-export interface CheckState {
-    at: string;
-    from: string;
-    branch: string;
-    baseRef: string;
-    head: string;
+export const CiStateSchema = z.enum(['pass', 'fail', 'pending']);
+export type CiState = z.infer<typeof CiStateSchema>;
+
+export const CiRunSchema = z.object({
+    name: z.string(),
+    bucket: z.string(),
+    link: z.string(),
+});
+export type CiRun = z.infer<typeof CiRunSchema>;
+
+export const StepResultSchema = z.object({
+    label: z.string(),
+    code: z.int(),
+    log: z.string(),
+    seconds: z.number(),
+});
+export type StepResult = z.infer<typeof StepResultSchema>;
+
+export const CheckStateSchema = z.object({
+    at: z.string(),
+    from: z.string(),
+    branch: z.string(),
+    baseRef: z.string(),
+    head: z.string(),
     /** the branch on origin when the check ran, or null for a new branch */
-    remote: string | null;
-    tip: string;
-    behind: number;
+    remote: z.string().nullable(),
+    tip: z.string(),
+    behind: z.int(),
     /** HEAD on the tip when it was behind: replayed onto it, or merged into it (`merged`) when it has merges */
-    replayed: string | null;
-    merged?: boolean;
+    replayed: z.string().nullable(),
+    merged: z.exactOptional(z.boolean()),
     /** changed files under no package (the lockfile, root configs): no check covers them */
-    uncovered?: string[];
+    uncovered: z.exactOptional(z.array(z.string())),
     /** the commit the checks ran on, and its tree */
-    checked: string;
-    checkedTree: string;
-    clone: string | null;
-    packages: string[];
-    steps: StepResult[];
-    ok: boolean;
-    problem?: string;
-}
-export interface CommentState {
-    at: string;
-    id: number;
-    url: string;
-    action: 'created' | 'updated';
-}
-export interface DeliverState {
-    v: 1;
-    check?: CheckState;
-    push?: { at: string; branch: string; sha: string; before: string | null; forced: boolean; rebased: boolean };
-    comment?: CommentState;
-    comments?: Record<string, CommentState>;
-    bodyPatch?: { at: string; pr: number; heading: string };
-    ci?: { at: string; head: string; state: CiState; failed: string[] };
-}
+    checked: z.string(),
+    checkedTree: z.string(),
+    clone: z.string().nullable(),
+    packages: z.array(z.string()),
+    steps: z.array(StepResultSchema),
+    ok: z.boolean(),
+    problem: z.exactOptional(z.string()),
+});
+export type CheckState = z.infer<typeof CheckStateSchema>;
+
+export const CommentStateSchema = z.object({
+    at: z.string(),
+    id: z.number(),
+    url: z.string(),
+    action: z.enum(['created', 'updated']),
+});
+export type CommentState = z.infer<typeof CommentStateSchema>;
+
+export const DeliverStateSchema = z.object({
+    v: z.literal(1),
+    check: z.exactOptional(CheckStateSchema),
+    push: z.exactOptional(
+        z.object({
+            at: z.string(),
+            branch: z.string(),
+            sha: z.string(),
+            before: z.string().nullable(),
+            forced: z.boolean(),
+            rebased: z.boolean(),
+        }),
+    ),
+    comment: z.exactOptional(CommentStateSchema),
+    comments: z.exactOptional(z.record(z.string(), CommentStateSchema)),
+    bodyPatch: z.exactOptional(z.object({ at: z.string(), pr: z.number(), heading: z.string() })),
+    ci: z.exactOptional(
+        z.object({
+            at: z.string(),
+            head: z.string(),
+            state: CiStateSchema,
+            failed: z.array(z.string()),
+        }),
+    ),
+});
+export type DeliverState = z.infer<typeof DeliverStateSchema>;
+
+const GhPrDestSchema = z.object({
+    headRefName: z.string(),
+    baseRefName: z.string(),
+    isCrossRepository: z.boolean(),
+    state: z.string(),
+});
+const GhCommentItemSchema = z.object({ id: z.number(), url: z.string() });
+const GhCommentAnswerSchema = z.object({ id: z.number(), html_url: z.string() });
 
 const deliverDir = (work: string): string => path.join(work, 'deliver');
 const stateFile = (work: string): string => path.join(deliverDir(work), 'state.json');
 export const readState = (work: string): DeliverState => {
-    if (!fs.existsSync(stateFile(work))) return { v: 1 };
-    const v: unknown = JSON.parse(fs.readFileSync(stateFile(work), 'utf8'));
-    if (!isObj(v) || v.v !== 1) throw new PrepError(`${stateFile(work)} is not pr-deliver's: move it away`, 1);
+    const file = stateFile(work);
+    if (!fs.existsSync(file)) return { v: 1 };
 
-    return v as unknown as DeliverState;
+    return readJsonFile(DeliverStateSchema, file);
 };
 const writeState = (work: string, fn: (s: DeliverState) => void): DeliverState => {
     const s = readState(work);
@@ -152,13 +194,13 @@ const PROTECTED = /^(develop|main|master|release\/.*)$/;
 export const destinationOf = (from: string, o: { pr?: number; branch?: string; base?: string }): Destination => {
     let d: Destination;
     if (o.pr !== undefined) {
-        const v: unknown = JSON.parse(
+        const v = parseJson(
+            GhPrDestSchema,
             gh(from, ['pr', 'view', String(o.pr), '--json', 'headRefName,baseRefName,isCrossRepository,state']),
+            `gh pr view ${o.pr}`,
         );
-        if (!isObj(v) || !isStr(v.headRefName) || !isStr(v.baseRefName))
-            throw new PrepError(`gh pr view ${o.pr} answered without its branches`, 1);
-        if (v.isCrossRepository !== false) throw new PrepError(`PR ${o.pr} comes from a fork: not pushed from here`, 2);
-        if (v.state !== 'OPEN') throw new PrepError(`PR ${o.pr} is ${String(v.state).toLowerCase()}`, 2);
+        if (v.isCrossRepository) throw new PrepError(`PR ${o.pr} comes from a fork: not pushed from here`, 2);
+        if (v.state !== 'OPEN') throw new PrepError(`PR ${o.pr} is ${v.state.toLowerCase()}`, 2);
         d = { branch: v.headRefName, baseRef: v.baseRefName, pr: o.pr };
     } else if (o.branch) d = { branch: o.branch, baseRef: o.base ?? 'develop', pr: null };
     else throw new PrepError('--pr N or --branch NAME', 2);
@@ -418,12 +460,8 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
             if (state.uncovered.length)
                 log(`not covered by any check (under no package): ${state.uncovered.join(', ')}`);
             for (const [pkgDir, files] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-                if (!fs.existsSync(path.join(clone, pkgDir, 'package.json'))) continue;
-                const pkg = JSON.parse(fs.readFileSync(path.join(clone, pkgDir, 'package.json'), 'utf8')) as {
-                    name?: unknown;
-                    scripts?: Record<string, unknown>;
-                };
-                if (!isStr(pkg.name)) continue;
+                const pkg = tryReadJsonFile(PackageJsonSchema, path.join(clone, pkgDir, 'package.json'));
+                if (!pkg?.name) continue;
                 state.packages.push(pkg.name);
                 if (hasScript(clone, pkgDir, 'type-check'))
                     await step(`${pkg.name} type-check`, [yarn, 'workspace', pkg.name, 'type-check'], {
@@ -431,7 +469,7 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
                     });
                 const code = files.filter(f => present.has(f) && CODE.test(f));
                 const testScript = pkg.scripts?.['test:unit'];
-                if (!code.length || !isStr(testScript)) continue;
+                if (!code.length || !testScript) continue;
                 // only the tests that import what changed; a partial run must not trip the package's coverage thresholds
                 const related = /\bjest\b/.test(testScript)
                     ? [
@@ -656,7 +694,7 @@ export const comment = (o: {
     ])
         .split('\n')
         .filter(Boolean)
-        .map(l => JSON.parse(l) as { id: number; url: string });
+        .map(l => parseJson(GhCommentItemSchema, l, `gh comments PR ${o.pr}`));
     const existing = mine.at(-1);
     if (o.dryRun) {
         log(
@@ -668,7 +706,8 @@ export const comment = (o: {
     const input = path.join(deliverDir(o.work), `comment-${key}.json`);
     fs.mkdirSync(deliverDir(o.work), { recursive: true });
     fs.writeFileSync(input, JSON.stringify({ body }));
-    const answer: unknown = JSON.parse(
+    const answer = parseJson(
+        GhCommentAnswerSchema,
         existing
             ? gh(o.from, [
                   'api',
@@ -679,15 +718,14 @@ export const comment = (o: {
                   input,
               ])
             : gh(o.from, ['api', '-X', 'POST', `repos/{owner}/{repo}/issues/${o.pr}/comments`, '--input', input]),
+        'GitHub comment response',
     );
-    if (!isObj(answer) || typeof answer.id !== 'number' || !isStr(answer.html_url))
-        throw new PrepError('GitHub answered the comment without its id or url', 1);
     const action = existing ? 'updated' : 'created';
     writeState(o.work, s => {
         recordComment(s, key, {
             at: new Date().toISOString(),
-            id: answer.id as number,
-            url: answer.html_url as string,
+            id: answer.id,
+            url: answer.html_url,
             action,
         });
     });
@@ -826,12 +864,6 @@ export const patchBody = (o: {
 };
 
 // ------------------------------------------------------------------ CI
-export type CiState = 'pass' | 'fail' | 'pending';
-export interface CiRun {
-    name: string;
-    bucket: string;
-    link: string;
-}
 /** Failed or cancelled fails, then anything pending (or nothing reported yet) is pending, else it passed. */
 export const ciSummary = (runs: CiRun[]): { state: CiState; counts: Record<string, number>; failed: CiRun[] } => {
     const counts: Record<string, number> = {};
@@ -854,10 +886,9 @@ const ciRuns = (from: string, pr: number): CiRun[] => {
         if (!/no checks reported/i.test(r.stderr))
             throw new PrepError(`gh pr checks ${pr} failed (exit ${r.status}): ${r.stderr.trim()}`, 1);
     }
+    const parsed = z.array(CiRunSchema).safeParse(v);
 
-    return (Array.isArray(v) ? v : []).filter(
-        (x): x is CiRun => isObj(x) && isStr(x.name) && isStr(x.bucket) && isStr(x.link),
-    );
+    return parsed.success ? parsed.data : [];
 };
 
 export const ci = async (o: {

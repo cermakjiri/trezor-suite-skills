@@ -220,6 +220,12 @@ describe('pr-deliver', () => {
             ['cancel', 'fail'],
         );
     });
+    test('readState rejects malformed deliver state fields instead of trusting v: 1', () => {
+        const badWork = path.join(dir, 'bad-deliver');
+        fs.mkdirSync(path.join(badWork, 'deliver'), { recursive: true });
+        fs.writeFileSync(path.join(badWork, 'deliver', 'state.json'), JSON.stringify({ v: 1, push: { sha: 123 } }));
+        assert.throws(() => deliver.readState(badWork), /push\./);
+    });
 });
 
 describe('pr-e2e-workflow', () => {
@@ -378,7 +384,13 @@ describe('pr-e2e-workflow', () => {
         fs.mkdirSync(prWork, { recursive: true });
         fs.writeFileSync(
             path.join(prWork, 'work.json'),
-            JSON.stringify({ v: 1, repo, sides: {}, apps: {}, pr: { pr: 1, head: built, base: built } }),
+            JSON.stringify({
+                v: 1,
+                repo,
+                sides: {},
+                apps: {},
+                pr: { pr: 1, head: built, baseRef: 'develop', base: built, baseTip: built, behind: 0 },
+            }),
         );
         const ctx = (live: string) =>
             ({ work: prWork, s: { from: repo }, head: () => live }) as unknown as Parameters<

@@ -38,9 +38,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
 import { errorMessage } from './errors.ts';
-import { isObj } from './guards.ts';
+import {
+    type Profile,
+    ProfileSchema,
+    Sha40Schema,
+    TARGETS,
+    type Target,
+    TargetSchema,
+    parseJson,
+    tryReadJsonFile,
+} from './parse.ts';
 import { SESSIONS_FILE, noteUse, sessionId } from './session.ts';
 import { type AcquireOptions, type Held, cloneUsers, holderText, perfAbHome, tryAcquire, withLock } from './lock.ts';
 import {
@@ -80,9 +90,7 @@ const waitLog = (what: string, log: Log): AcquireOptions => {
     };
 };
 
-export type Target = 'web' | 'desktop';
-export const TARGETS: readonly Target[] = ['web', 'desktop'];
-export type Profile = 'e2e' | 'plain' | 'release';
+export { type Profile, ProfileSchema, TARGETS, type Target, TargetSchema };
 export const PROFILES: Record<
     Profile,
     { about: string; env: Record<Target, Record<string, string>>; codesign: boolean }
@@ -99,8 +107,6 @@ export const PROFILES: Record<
         codesign: true,
     },
 };
-const isTarget = (t: string): t is Target => (TARGETS as readonly string[]).includes(t);
-const isProfile = (p: string): p is Profile => p in PROFILES;
 
 /** Knobs a developer shell or .env.local can carry that change what gets built (rig/build.mjs's list). */
 export const SCRUB = [
@@ -141,102 +147,64 @@ export const hardlinksStore = (): string => path.join(yarnGlobalFolder(), 'store
  */
 const nmMode = (): string => process.env.YARN_NM_MODE || 'hardlinks-global';
 
-export interface TargetRecord {
-    at: string;
-    seconds: number;
+export const TargetRecordSchema = z.object({
+    at: z.string(),
+    seconds: z.number(),
     /** the commit the bundle's release strings name: always the build's sha (checked) */
-    commit: string;
-    jsFiles: number;
+    commit: z.string(),
+    jsFiles: z.number(),
     /** AUTOMATION_TOOLS_VERSION at this revision, null before the tools existed */
-    toolsVersion: number | null;
-}
-export interface BuildRecord {
-    v: 1;
-    name: string;
-    sha: string;
-    profile: Profile;
+    toolsVersion: z.number().nullable(),
+});
+export type TargetRecord = z.infer<typeof TargetRecordSchema>;
+
+export const SessionUseSchema = z.object({
+    bytes: z.number(),
+    first: z.string(),
+    last: z.string(),
+});
+export type SessionUse = z.infer<typeof SessionUseSchema>;
+
+export const CloneSourceSchema = z.object({
+    kind: z.enum(['main', 'clone']),
+    /** the main checkout's path, or the source clone's name */
+    from: z.string(),
+    /** yarn.lock lines added plus removed between the source's commit and this one; null when unknown */
+    lockLines: z.number().nullable(),
+});
+export type CloneSource = z.infer<typeof CloneSourceSchema>;
+
+export const BuildRecordSchema = z.object({
+    v: z.literal(1),
+    name: z.string(),
+    sha: Sha40Schema,
+    profile: ProfileSchema,
     /** environment the profile adds, per target */
-    env: Record<Target, Record<string, string>>;
-    repo: string;
-    clone: string;
-    node: string | null;
+    env: z.record(TargetSchema, z.record(z.string(), z.string())),
+    repo: z.string(),
+    clone: z.string(),
+    node: z.string().nullable(),
     /** a commit made here: a PR's head replayed onto a newer base */
-    rebased?: { head: string; onto: string };
+    rebased: z.exactOptional(z.object({ head: z.string(), onto: z.string() })),
     /** when its install finished (records written before this field have it only by having a target built) */
-    installedAt?: string;
+    installedAt: z.exactOptional(z.string()),
     /** what the clone was copied from: the main checkout or another built clone, and how many lines of yarn.lock differ */
-    source?: CloneSource;
+    source: z.exactOptional(CloneSourceSchema),
     /**
      * The real disk each step took, summed over every build in this clone: the drop in the volume's free bytes while
      * the step ran (`du` counts the blocks a copy-on-write clone shares again; other writers on the volume add noise).
      */
-    diskBytes?: Record<string, number>;
+    diskBytes: z.exactOptional(z.record(z.string(), z.number())),
     /** the agent session that made the clone, when it had an id */
-    madeBy?: string;
+    madeBy: z.exactOptional(z.string()),
     /** per agent session that built or used the clone: the real disk its steps took, its first and last use */
-    sessions?: Record<string, SessionUse>;
-    targets: Partial<Record<Target, TargetRecord>>;
-}
-export interface SessionUse {
-    bytes: number;
-    first: string;
-    last: string;
-}
-export interface CloneSource {
-    kind: 'main' | 'clone';
-    /** the main checkout's path, or the source clone's name */
-    from: string;
-    /** yarn.lock lines added plus removed between the source's commit and this one; null when unknown */
-    lockLines: number | null;
-}
+    sessions: z.exactOptional(z.record(z.string(), SessionUseSchema)),
+    targets: z.partialRecord(TargetSchema, TargetRecordSchema),
+});
+export type BuildRecord = z.infer<typeof BuildRecordSchema>;
 
-const readJson = (f: string): unknown => {
-    try {
-        return JSON.parse(fs.readFileSync(f, 'utf8'));
-    } catch {
-        return null;
-    }
-};
-const isTargetRecord = (v: unknown): v is TargetRecord =>
-    isObj(v) &&
-    typeof v.commit === 'string' &&
-    typeof v.at === 'string' &&
-    typeof v.seconds === 'number' &&
-    typeof v.jsFiles === 'number' &&
-    (v.toolsVersion === null || typeof v.toolsVersion === 'number');
-const isSessionUse = (v: unknown): v is SessionUse =>
-    isObj(v) && typeof v.bytes === 'number' && typeof v.first === 'string' && typeof v.last === 'string';
 /** A build record as this file writes it; a damaged or foreign one counts as no build (it is rebuilt). */
-const isRecord = (v: unknown): v is BuildRecord =>
-    isObj(v) &&
-    v.v === 1 &&
-    typeof v.name === 'string' &&
-    typeof v.sha === 'string' &&
-    /^[0-9a-f]{40}$/.test(v.sha) &&
-    typeof v.profile === 'string' &&
-    isProfile(v.profile) &&
-    typeof v.clone === 'string' &&
-    typeof v.repo === 'string' &&
-    (v.node === null || typeof v.node === 'string') &&
-    isObj(v.env) &&
-    TARGETS.every(t => isObj((v.env as Record<string, unknown>)[t])) &&
-    (v.installedAt === undefined || typeof v.installedAt === 'string') &&
-    (v.source === undefined ||
-        (isObj(v.source) &&
-            (v.source.kind === 'main' || v.source.kind === 'clone') &&
-            typeof v.source.from === 'string' &&
-            (v.source.lockLines === null || typeof v.source.lockLines === 'number'))) &&
-    (v.diskBytes === undefined ||
-        (isObj(v.diskBytes) && Object.values(v.diskBytes).every(b => typeof b === 'number'))) &&
-    (v.madeBy === undefined || typeof v.madeBy === 'string') &&
-    (v.sessions === undefined || (isObj(v.sessions) && Object.values(v.sessions).every(isSessionUse))) &&
-    isObj(v.targets) &&
-    Object.entries(v.targets).every(([t, r]) => isTarget(t) && isTargetRecord(r));
-export const readRecord = (clone: string): BuildRecord | null => {
-    const r = readJson(recordFile(clone));
-
-    return isRecord(r) ? r : null;
-};
+export const readRecord = (clone: string): BuildRecord | null => tryReadJsonFile(BuildRecordSchema, recordFile(clone));
 const writeRecord = (r: BuildRecord): void => {
     fs.mkdirSync(path.dirname(recordFile(r.clone)), { recursive: true });
     const tmp = `${recordFile(r.clone)}.${process.pid}.tmp`;
@@ -295,20 +263,26 @@ export const resolveRev = async (repo: string, rev: string, log: Log = say): Pro
     return fetched;
 };
 
-export interface PrRevisions {
-    pr: number;
-    head: string;
-    baseRef: string;
+export const PrRevisionsSchema = z.object({
+    pr: z.int(),
+    head: z.string(),
+    baseRef: z.string(),
     /** the base the PR branched from: the PR's diff and nothing else separates it from head */
-    base: string;
+    base: z.string(),
     /** the target branch's tip now */
-    baseTip: string;
+    baseTip: z.string(),
     /** commits the target branch has that the PR lacks */
-    behind: number;
+    behind: z.int(),
     /** head replayed onto baseTip (only when asked, and when the PR is behind) */
-    rebased?: string | null;
-    rebaseError?: string;
-}
+    rebased: z.exactOptional(z.string().nullable()),
+    rebaseError: z.exactOptional(z.string()),
+});
+export type PrRevisions = z.infer<typeof PrRevisionsSchema>;
+
+const GhPrViewSchema = z.object({
+    headRefOid: Sha40Schema,
+    baseRefName: z.string().min(1),
+});
 
 /**
  * Replays base..head onto `onto` without a working tree (`git replay`), as a fixed identity with head's committer date,
@@ -533,13 +507,12 @@ export const prRevisions = async (
         encoding: 'utf8',
     });
     if (view.status !== 0) throw new PrepError(`gh pr view ${pr} failed: ${view.stderr.trim()}`, 2);
-    const info = JSON.parse(view.stdout) as { headRefOid?: unknown; baseRefName?: unknown };
-    if (
-        typeof info.headRefOid !== 'string' ||
-        !/^[0-9a-f]{40}$/.test(info.headRefOid) ||
-        typeof info.baseRefName !== 'string'
-    )
+    let info: z.infer<typeof GhPrViewSchema>;
+    try {
+        info = parseJson(GhPrViewSchema, view.stdout, `gh pr view ${pr}`);
+    } catch {
         throw new PrepError(`gh pr view ${pr} answered without headRefOid/baseRefName`, 2);
+    }
     const baseRef = info.baseRefName;
     // the head may live in a fork: pull/<n>/head always resolves
     await gitFetch(
@@ -1276,7 +1249,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 /** Removes a clone; refuses while an app serves it or another build holds it. */
 export const remove = async (name: string, log: Log = say): Promise<void> => {
     const [sha, profile] = name.split('.');
-    if (!/^[0-9a-f]{12}$/.test(sha ?? '') || !isProfile(profile ?? '') || name.split('.').length !== 2)
+    if (!/^[0-9a-f]{12}$/.test(sha ?? '') || !ProfileSchema.safeParse(profile).success || name.split('.').length !== 2)
         throw new PrepError(`not a clone name: ${name}`, 2);
     const clone = path.join(clonesRoot(), name);
     if (!exists(clone)) throw new PrepError(`no clone ${name}`, 1);
@@ -1297,16 +1270,21 @@ const USAGE = `usage: node builds.ts <command> (see the header of shared/builds.
   rm <clone name>`;
 
 export const parseTargets = (v: string | undefined): Target[] => {
-    const ts = (v ?? 'web').split(',').filter(Boolean);
-    for (const t of ts) if (!isTarget(t)) throw new PrepError(`--target is web, desktop or both, not ${t}`, 2);
+    const out: Target[] = [];
+    for (const raw of (v ?? 'web').split(',').filter(Boolean)) {
+        const r = TargetSchema.safeParse(raw);
+        if (!r.success) throw new PrepError(`--target is web, desktop or both, not ${raw}`, 2);
+        out.push(r.data);
+    }
 
-    return ts as Target[];
+    return out;
 };
 export const parseProfile = (v: string | undefined): Profile => {
-    const p = v ?? 'e2e';
-    if (!isProfile(p)) throw new PrepError(`--profile is ${Object.keys(PROFILES).join(' or ')}, not ${p}`, 2);
+    const raw = v ?? 'e2e';
+    const r = ProfileSchema.safeParse(raw);
+    if (!r.success) throw new PrepError(`--profile is ${Object.keys(PROFILES).join(' or ')}, not ${raw}`, 2);
 
-    return p;
+    return r.data;
 };
 /**
  * The trezor-suite checkout to build from: --repo, else $SUITE_REPO, else the checkout the command runs in, which must
