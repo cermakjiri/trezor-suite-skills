@@ -2,7 +2,7 @@
 # Screenshots and screen recordings of the Suite page for the app checks, saved to <OUT>/evidence/ — the
 # `shot`, `record` and `record-stop` subcommands of web-e2e.sh and desktop-e2e.sh, which source this file and set OUT
 # (via need_out), EV_SCRIPT (their name), EV_PORT (CDP) and EV_MATCH (a prefix or suffix of the Suite page's URL).
-# The capture runs over a CDP connection of its own (cdp-evidence.mjs), so it works beside the MCP and writes
+# The capture runs over a CDP connection of its own (cdp-evidence.ts), so it works beside the MCP and writes
 # straight to the scratchpad (the MCP's take_screenshot / screencast_start only write inside the workspace root).
 #
 #   shot <OUT> <name>               the Suite page as <OUT>/evidence/<name>.png
@@ -22,7 +22,7 @@ ev_name() {
 ev_shot() {
   ev_name "${1:-}"
   mkdir -p "$OUT/evidence"
-  node "$EV_HERE/cdp-evidence.mjs" shot "$EV_PORT" "$EV_MATCH" "$OUT/evidence/$1.png"
+  "${SHARED_NODE:-node}" "$EV_HERE/cdp-evidence.ts" shot "$EV_PORT" "$EV_MATCH" "$OUT/evidence/$1.png"
 }
 
 ev_record() {
@@ -40,7 +40,7 @@ ev_record() {
   echo "$name" > "$OUT/recording"
   # Detached in its own process group: it outlives this call and records until record-stop.
   set -m
-  nohup node "$EV_HERE/cdp-evidence.mjs" record "$EV_PORT" "$EV_MATCH" "$dir" "$max" > "$dir/recorder.log" 2>&1 &
+  nohup "${SHARED_NODE:-node}" "$EV_HERE/cdp-evidence.ts" record "$EV_PORT" "$EV_MATCH" "$dir" "$max" > "$dir/recorder.log" 2>&1 &
   echo $! > "$OUT/recording.pid"
   disown
   set +m

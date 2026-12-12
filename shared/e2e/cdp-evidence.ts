@@ -1,8 +1,8 @@
 // Screenshots and screen recordings of the Suite page for the app checks, over a CDP connection of their own (beside
 // the chrome-devtools MCP's). Called by evidence.sh (web-e2e.sh / desktop-e2e.sh `shot`, `record`, `record-stop`).
 //
-//   node cdp-evidence.mjs shot <port> <url match> <file.png>
-//   node cdp-evidence.mjs record <port> <url match> <dir> <max seconds>
+//   node cdp-evidence.ts shot <port> <url match> <file.png>
+//   node cdp-evidence.ts record <port> <url match> <dir> <max seconds>
 //
 // <url match> is a prefix or a suffix of the Suite page's URL (web `http://localhost:8000/`, desktop
 // `/build/index.html`). `record` uses the browser's own mp4 recorder when it has one (Page.startScreenRecording:
@@ -12,15 +12,35 @@
 // and always ends by writing <dir>/DONE: `<native|frames|failed> <seconds> [frames]`.
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { z } from 'zod';
 
-const [cmd, port, match, target, maxArg] = process.argv.slice(2);
+import { type Cdp, CdpError, connectCdp } from '../cdp.ts';
+import { errorMessage } from '../errors.ts';
+import { parsePortArg } from '../parse.ts';
+
 // The checks open the window at 1440×900 CSS px; frames are capped there (Retina would double them).
 const MAX_W = 1440;
 const MAX_H = 900;
 // Frames arrive only when the page repaints, up to 60 per second during animations; keep at most this many.
 const FPS = 15;
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const PageTargetSchema = z.object({
+    type: z.string(),
+    url: z.string(),
+    webSocketDebuggerUrl: z.exactOptional(z.string()),
+});
+const ScreenshotResultSchema = z.object({ data: z.string() });
+const StartRecordingResultSchema = z.object({ stream: z.exactOptional(z.string()) });
+const IoReadResultSchema = z.object({
+    eof: z.exactOptional(z.boolean()),
+    data: z.exactOptional(z.string()),
+    base64Encoded: z.exactOptional(z.boolean()),
+});
+const ScreencastFrameEventSchema = z.object({
+    data: z.string(),
+    sessionId: z.number(),
+});
 
 /**
  * Pointer overlay for clips (the user asked to see where each click lands, 2026-11-11): a red dot follows the mouse,
@@ -83,113 +103,73 @@ const POINTER_OVERLAY = `(() => {
     if (document.body) install(); else addEventListener('DOMContentLoaded', install, { once: true });
 })();`;
 
-const injectPointerOverlay = async cdp => {
+const injectPointerOverlay = async (cdp: Cdp): Promise<void> => {
     if (process.env.PERF_EVIDENCE_POINTER === '0') return;
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_OVERLAY }).catch(() => {});
-    await cdp.send('Runtime.evaluate', { expression: POINTER_OVERLAY }).catch(() => {});
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: POINTER_OVERLAY }).catch(() => undefined);
+    await cdp.send('Runtime.evaluate', { expression: POINTER_OVERLAY }).catch(() => undefined);
 };
 
-const findPage = async () => {
-    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+const findPageWsUrl = async (port: number, match: string): Promise<string> => {
+    const raw: unknown = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const list = z.array(PageTargetSchema).parse(raw);
     const page = list.find(t => t.type === 'page' && (t.url.startsWith(match) || t.url.endsWith(match)));
-    if (!page) {
+    if (!page?.webSocketDebuggerUrl) {
         throw new Error(`no page on CDP :${port} whose URL starts or ends with ${match}`);
     }
 
-    return page;
+    return page.webSocketDebuggerUrl;
 };
 
-const connect = async url => {
-    const ws = new WebSocket(url);
-    await new Promise((resolve, reject) => {
-        ws.addEventListener('open', resolve, { once: true });
-        ws.addEventListener('error', () => reject(new Error(`CDP websocket ${url} failed`)), { once: true });
-    });
-    let lastId = 0;
-    const pending = new Map();
-    const handlers = new Map();
-    const state = { closed: false };
-    ws.addEventListener('message', event => {
-        const msg = JSON.parse(event.data);
-        if (msg.id === undefined) {
-            handlers.get(msg.method)?.(msg.params);
+/**
+ * Chrome's recorder sometimes writes colour primaries 0 (reserved) into the mp4 `colr nclx` box, seen on
+ * 2026-11-11 with a 1440x756 clip. Chrome then rejects the whole file (MEDIA_ERR_SRC_NOT_SUPPORTED), on GitHub too.
+ * Primaries 1 (BT.709) match the sRGB transfer and BT.709 matrix the recorder writes beside them.
+ */
+const fixReservedColourPrimaries = (clipPath: string): boolean => {
+    const clip = fs.readFileSync(clipPath);
+    const at = clip.indexOf('colrnclx');
+    if (at < 0 || clip.readUInt16BE(at + 8) !== 0) return false;
+    clip.writeUInt16BE(1, at + 8);
+    fs.writeFileSync(clipPath, clip);
 
-            return;
-        }
-        const call = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.error) {
-            call?.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
-        } else {
-            call?.resolve(msg.result);
-        }
-    });
-    ws.addEventListener('close', () => {
-        state.closed = true;
-        for (const call of pending.values()) call.reject(new Error('CDP connection closed'));
-        pending.clear();
-    });
-
-    return {
-        state,
-        on: (method, handler) => handlers.set(method, handler),
-        send: (method, params = {}) =>
-            new Promise((resolve, reject) => {
-                if (state.closed) {
-                    reject(new Error('CDP connection closed'));
-
-                    return;
-                }
-                lastId += 1;
-                pending.set(lastId, { resolve, reject });
-                ws.send(JSON.stringify({ id: lastId, method, params }));
-            }),
-        close: () => ws.close(),
-    };
+    return true;
 };
 
-const shot = async () => {
-    const cdp = await connect((await findPage()).webSocketDebuggerUrl);
-    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(target, Buffer.from(data, 'base64'));
-    cdp.close();
-    console.log(`saved ${target}`);
+const shot = async (port: number, match: string, target: string): Promise<void> => {
+    const cdp = await connectCdp(await findPageWsUrl(port, match));
+    try {
+        const { data } = ScreenshotResultSchema.parse(await cdp.send('Page.captureScreenshot', { format: 'png' }));
+        fs.writeFileSync(target, Buffer.from(data, 'base64'));
+        console.log(`saved ${target}`);
+    } finally {
+        cdp.close();
+    }
 };
 
-const record = async () => {
-    /**
-     * Chrome's recorder sometimes writes colour primaries 0 (reserved) into the mp4 `colr nclx` box, seen on
-     * 2026-11-11 with a 1440x756 clip. Chrome then rejects the whole file (MEDIA_ERR_SRC_NOT_SUPPORTED), on GitHub too.
-     * Primaries 1 (BT.709) match the sRGB transfer and BT.709 matrix the recorder writes beside them.
-     */
-    const fixReservedColourPrimaries = clipPath => {
-        const clip = fs.readFileSync(clipPath);
-        const at = clip.indexOf('colrnclx');
-        if (at < 0 || clip.readUInt16BE(at + 8) !== 0) return false;
-        clip.writeUInt16BE(1, at + 8);
-        fs.writeFileSync(clipPath, clip);
-
-        return true;
-    };
-    const dir = target;
-    const maxSec = Number(maxArg) || 120;
-    const file = name => path.join(dir, name);
+const record = async (port: number, match: string, dir: string, maxSec: number): Promise<void> => {
+    const file = (name: string): string => path.join(dir, name);
     fs.mkdirSync(dir, { recursive: true });
-    const cdp = await connect((await findPage()).webSocketDebuggerUrl);
+    const cdp = await connectCdp(await findPageWsUrl(port, match));
+    let closed = false;
+    void cdp.closed.then(() => {
+        closed = true;
+    });
     await injectPointerOverlay(cdp);
     const startedAt = Date.now();
-    const seconds = () => ((Date.now() - startedAt) / 1000).toFixed(1);
-    const untilStop = async () => {
+    const seconds = (): string => ((Date.now() - startedAt) / 1000).toFixed(1);
+    const untilStop = async (): Promise<void> => {
         const end = startedAt + maxSec * 1000;
-        while (Date.now() < end && !fs.existsSync(file('STOP')) && !cdp.state.closed) await sleep(200);
+        while (Date.now() < end && !fs.existsSync(file('STOP')) && !closed) await sleep(200);
     };
 
-    let stream;
+    let stream: string | undefined;
     try {
-        ({ stream } = await cdp.send('Page.startScreenRecording', { maxWidth: MAX_W, maxHeight: MAX_H }));
+        ({ stream } = StartRecordingResultSchema.parse(
+            await cdp.send('Page.startScreenRecording', { maxWidth: MAX_W, maxHeight: MAX_H }),
+        ));
     } catch (error) {
         // -32601: the method does not exist in this Chromium; anything else is a real failure.
-        if (error.code !== -32601) throw error;
+        if (!(error instanceof CdpError && error.code === -32601)) throw error;
     }
 
     if (stream) {
@@ -199,17 +179,17 @@ const record = async () => {
             await cdp.send('Page.stopScreenRecording');
             const out = fs.openSync(file('clip.mp4'), 'w');
             for (let eof = false; !eof;) {
-                const chunk = await cdp.send('IO.read', { handle: stream });
-                eof = chunk.eof;
+                const chunk = IoReadResultSchema.parse(await cdp.send('IO.read', { handle: stream }));
+                eof = chunk.eof === true;
                 if (chunk.data) fs.writeSync(out, Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'binary'));
             }
             fs.closeSync(out);
-            await cdp.send('IO.close', { handle: stream }).catch(() => {});
+            await cdp.send('IO.close', { handle: stream }).catch(() => undefined);
             const fixed = fixReservedColourPrimaries(file('clip.mp4')) ? ' colr-primaries-fixed' : '';
             fs.writeFileSync(file('DONE'), `native ${seconds()}${fixed}\n`);
         } catch (error) {
             // The page's connection closed before the stream was read (Chrome quit): the clip is lost.
-            fs.writeFileSync(file('DONE'), `failed ${seconds()} ${error.message}\n`);
+            fs.writeFileSync(file('DONE'), `failed ${seconds()} ${errorMessage(error)}\n`);
         }
         cdp.close();
 
@@ -219,52 +199,59 @@ const record = async () => {
     const list = fs.openSync(file('frames.txt'), 'w');
     let count = 0;
     let lastWritten = 0;
-    let held = null;
-    const write = frame => {
+    type Frame = { data: string; at: number };
+    const slot: { held: Frame | null } = { held: null };
+    const write = (frame: Frame): void => {
         const name = `frame-${String(count).padStart(5, '0')}.jpg`;
         count += 1;
         lastWritten = frame.at;
         fs.writeFileSync(file(name), Buffer.from(frame.data, 'base64'));
         fs.writeSync(list, `${frame.at.toFixed(3)} ${name}\n`);
     };
-    cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
-        cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
-        const frame = { data, at: Date.now() / 1000 };
+    cdp.on('Page.screencastFrame', params => {
+        const parsed = ScreencastFrameEventSchema.safeParse(params);
+        if (!parsed.success) return;
+        const { data, sessionId } = parsed.data;
+        void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => undefined);
+        const frame: Frame = { data, at: Date.now() / 1000 };
         if (count === 0 || frame.at - lastWritten >= 1 / FPS) {
             write(frame);
-            held = null;
+            slot.held = null;
         } else {
             // Too soon after the last one; keep it so the final state of a burst is never dropped.
-            held = frame;
+            slot.held = frame;
         }
     });
     await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 85, maxWidth: MAX_W, maxHeight: MAX_H });
     fs.writeFileSync(file('STARTED'), 'frames\n');
     const flusher = setInterval(() => {
-        if (held && Date.now() / 1000 - lastWritten >= 1 / FPS) {
-            write(held);
-            held = null;
+        if (slot.held && Date.now() / 1000 - lastWritten >= 1 / FPS) {
+            write(slot.held);
+            slot.held = null;
         }
     }, 1000 / FPS);
     await untilStop();
     clearInterval(flusher);
-    await cdp.send('Page.stopScreencast').catch(() => {});
-    if (held) write(held);
+    await cdp.send('Page.stopScreencast').catch(() => undefined);
+    if (slot.held) write(slot.held);
     fs.writeSync(list, `${(Date.now() / 1000).toFixed(3)} END\n`);
     fs.closeSync(list);
     fs.writeFileSync(file('DONE'), `frames ${seconds()} ${count}\n`);
     cdp.close();
 };
 
+const [cmd, portArg, match, target, maxArg] = process.argv.slice(2);
 try {
-    if (cmd === 'shot') await shot();
-    else if (cmd === 'record') await record();
-    else throw new Error('usage: cdp-evidence.mjs shot|record <port> <url match> <file|dir> [max seconds]');
+    if ((cmd !== 'shot' && cmd !== 'record') || !match || !target)
+        throw new Error('usage: cdp-evidence.ts shot|record <port> <url match> <file|dir> [max seconds]');
+    const port = parsePortArg(portArg, '<port>');
+    if (cmd === 'shot') await shot(port, match, target);
+    else await record(port, match, target, Number(maxArg) || 120);
 } catch (error) {
-    console.error(`FATAL: ${error.message}`);
+    console.error(`FATAL: ${errorMessage(error)}`);
     if (cmd === 'record' && target && !fs.existsSync(path.join(target, 'DONE'))) {
         fs.mkdirSync(target, { recursive: true });
-        fs.writeFileSync(path.join(target, 'DONE'), `failed 0 ${error.message}\n`);
+        fs.writeFileSync(path.join(target, 'DONE'), `failed 0 ${errorMessage(error)}\n`);
     }
     process.exit(1);
 }

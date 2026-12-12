@@ -22,7 +22,7 @@ const VersionSchema = z.object({ webSocketDebuggerUrl: z.string() });
 const CdpMessageSchema = z.object({
     id: z.exactOptional(z.number()),
     sessionId: z.exactOptional(z.string()),
-    error: z.exactOptional(z.object({ message: z.unknown() })),
+    error: z.exactOptional(z.object({ message: z.unknown(), code: z.exactOptional(z.number()) })),
     result: z.exactOptional(ParamsSchema),
     method: z.exactOptional(z.string()),
     params: z.exactOptional(ParamsSchema),
@@ -39,7 +39,13 @@ const EvaluateResultSchema = z.object({
     ),
 });
 
-export class CdpError extends Error {}
+export class CdpError extends Error {
+    readonly code?: number;
+    constructor(message: string, code?: number) {
+        super(message);
+        if (code !== undefined) this.code = code;
+    }
+}
 
 export interface Cdp {
     send: (method: string, params?: Params, sessionId?: string) => Promise<Params>;
@@ -114,7 +120,7 @@ export const connectCdp = (wsUrl: string, timeoutMs = 10000): Promise<Cdp> =>
                 const p = pending.get(msg.id);
                 if (!p) return;
                 pending.delete(msg.id);
-                if (msg.error) p.reject(new CdpError(`${p.method}: ${String(msg.error.message)}`));
+                if (msg.error) p.reject(new CdpError(`${p.method}: ${String(msg.error.message)}`, msg.error.code));
                 else p.resolve(msg.result ?? {});
 
                 return;

@@ -1,4 +1,4 @@
-// Encodes the JPEG frames cdp-evidence.mjs streamed (Chromium without Page.startScreenRecording, e.g. Electron 44)
+// Encodes the JPEG frames cdp-evidence.ts streamed (Chromium without Page.startScreenRecording, e.g. Electron 44)
 // into an H.264 mp4 with AVFoundation, each frame shown until the next one arrived: no ffmpeg on this Mac.
 //   frames2mp4 <dir>/frames.txt <out.mp4>
 // frames.txt lines are `<epoch seconds> <file>` in arrival order, ending with `<epoch seconds> END`.
