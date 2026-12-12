@@ -28,8 +28,12 @@
  *   apps/, profiles/  desktop user-data and browser profile folders (`<run>-…`): removed when unused for a day, not
  *               in use (a live process has the folder on its command line, or its run is live) and their run has no
  *               KEEP.
- *   never       yarn-cache, yarn-global, timings.json, machine.json, bin/, locks/, and runs/ apart from hidden
- *               checkouts.
+ *   yarn-global/store  yarn's hardlinks store, which every clone's node_modules files link to (shared/builds.ts):
+ *               a content file no clone links (link count 1) and whose links did not change for a day goes, under the
+ *               machine lease taken without waiting; packages' indexes stay. A clone removed now frees its store
+ *               files a day later.
+ *   never       yarn-cache, the rest of yarn-global, timings.json, machine.json, bin/, locks/, and runs/ apart from
+ *               hidden checkouts.
  *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
  *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
  *               clones/ are copies no build reuses (above); electron/ and logs/ stay.
@@ -54,17 +58,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { type BuildRecord, cloneCost, gib, readRecord, repoOf, variantRef } from './builds.ts';
+import { type BuildRecord, cloneCost, gib, hardlinksStore, readRecord, repoOf, variantRef } from './builds.ts';
 import { isObj } from './guards.ts';
 import {
     LEASES,
+    LockBusyError,
     type Ticket,
+    acquireLease,
     alive,
     cloneUsers,
     holderText,
     inspectLease,
     perfAbHome,
     queue,
+    releaseLease,
     staleReason,
     tryAcquire,
 } from './lock.ts';
@@ -932,17 +939,84 @@ export const removePath = async (
         held.release();
     }
 };
+// ------------------------------------------------------------------ yarn's hardlinks store
+/**
+ * Files of yarn's hardlinks store (shared/builds.ts `hardlinksStore`) that no clone links any more: content files
+ * (`*.dat`, and `*.tmp` an interrupted write left) with one link, the store's own, and no link added or removed for a
+ * day (`ctime`: an install links a file it writes at once). Removing one never touches a clone, whose own link keeps the
+ * data; the next install that needs it writes it again. A package's index (`*.json`, one link by design) stays: without
+ * it yarn hashes every file of the package again before it links them.
+ */
+export const storeOrphans = (store: string, now: number): { paths: string[]; bytes: number } => {
+    const out = { paths: [] as string[], bytes: 0 };
+    if (!exists(store)) return out;
+    for (const e of fs.readdirSync(store, { withFileTypes: true, recursive: true })) {
+        if (!e.isFile() || !/\.(dat|tmp)$/.test(e.name)) continue;
+        const p = path.join(e.parentPath, e.name);
+        const st = fs.lstatSync(p);
+        if (st.nlink !== 1 || now - st.ctimeMs < DAY_MS) continue;
+        out.paths.push(p);
+        out.bytes += st.size;
+    }
+
+    return out;
+};
+/**
+ * Removes the store's orphans under the machine lease, taken without waiting: an install, which holds it, may be about
+ * to link a file the scan saw unlinked. Another holder means the store waits for the next cleanup.
+ */
+const pruneStore = async (store: string, o: { yes: boolean; now: number; log: Log }): Promise<number> => {
+    let lease: { key: string; reentered: boolean };
+    try {
+        lease = await acquireLease({
+            spec: LEASES.machine,
+            key: `cleanup-store-${process.pid}`,
+            label: 'cleanup: the yarn store',
+            mode: 'process',
+            pid: process.pid,
+            wait: false,
+        });
+    } catch (e) {
+        if (!(e instanceof LockBusyError)) throw e;
+        o.log(`keep ${store}: ${e.message}`);
+
+        return 0;
+    }
+    try {
+        const { paths, bytes } = storeOrphans(store, o.now);
+        if (!paths.length) return 0;
+        if (!o.yes) {
+            o.log(`would remove ${paths.length} files of ${store} no clone links (${gib(bytes)})`);
+
+            return 0;
+        }
+        const before = freeBytes(home());
+        for (const p of paths) fs.rmSync(p, { force: true });
+        const freed = freeBytes(home()) - before;
+        fs.appendFileSync(
+            logFile(),
+            `${new Date().toISOString()}\tstore\t${store}\t${freed}\t${paths.length} files no clone links\n`,
+        );
+        o.log(`removed ${paths.length} files of ${store} no clone links (${gib(freed)} freed)`);
+
+        return paths.length;
+    } finally {
+        if (!lease.reentered) releaseLease(LEASES.machine.path(), lease.key);
+    }
+};
 export interface AutoResult {
     items: Item[];
     removed: Item[];
     freedBytes: number;
+    /** files of yarn's hardlinks store removed (none in a dry run, or while another holds the machine) */
+    storeFiles: number;
 }
 /**
  * The rule: lists every clone, hidden checkout and app/profile folder with what happens to it and why; with yes,
  * removes what it does not keep. Called by builds.ts when a build lacks space, and by each skill's final cleanup step.
  */
 export const autoCleanup = async (
-    o: { yes?: boolean; repo?: string | null; log?: Log; now?: number; remote?: Remote } = {},
+    o: { yes?: boolean; repo?: string | null; log?: Log; now?: number; remote?: Remote; store?: string } = {},
 ): Promise<AutoResult> => {
     const log = o.log ?? say;
     const before = exists(home()) ? freeBytes(home()) : 0;
@@ -955,6 +1029,12 @@ export const autoCleanup = async (
         }
         if (await removePath(it, it.decision.why, log)) removed.push(it);
     }
+    // after the clones: the files only they linked are orphans now
+    const storeFiles = await pruneStore(o.store ?? hardlinksStore(), {
+        yes: !!o.yes,
+        now: o.now ?? Date.now(),
+        log,
+    });
     const kept = items.filter(i => i.decision.keep);
     for (const it of kept.filter(i => ['clone', 'hidden checkout', 'bundle clone'].includes(i.kind)))
         log(`keep ${it.name}${it.cost !== null ? ` (${gib(it.cost)})` : ''}: ${it.decision.why}`);
@@ -968,7 +1048,7 @@ export const autoCleanup = async (
             : `${items.length - kept.length} of ${items.length} would go; --yes removes them`,
     );
 
-    return { items, removed, freedBytes };
+    return { items, removed, freedBytes, storeFiles };
 };
 
 // ------------------------------------------------------------------ the older, explicit modes

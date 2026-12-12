@@ -44,6 +44,7 @@ import {
     PrepError,
     appPackage,
     cloneCheckout,
+    cloneFiles,
     git,
     gitFetch,
     hasScript,
@@ -56,6 +57,7 @@ import {
     spawnStep,
     yarnInstall,
     yarnPathOf,
+    zipsIn,
 } from './worktree.ts';
 
 type Log = (line: string) => void;
@@ -118,6 +120,38 @@ const recordFile = (clone: string): string => path.join(clone, META, 'build.json
 const logsDir = (clone: string): string => path.join(clone, META, 'logs');
 /** Packages a revision locks that the main checkout's cache lacks, fetched once for every clone (rig/build.mjs's). */
 const sharedYarnCache = (): string => path.join(perfAbHome(), 'yarn-cache');
+/** yarn's global folder for the clones' installs: its mirror, and the store their node_modules files link to. */
+export const yarnGlobalFolder = (): string => process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global');
+/** The content-addressed store `nmMode: hardlinks-global` links every clone's node_modules files to. */
+export const hardlinksStore = (): string => path.join(yarnGlobalFolder(), 'store');
+/**
+ * How a clone's install puts node_modules files in place: hardlinks to one store (yarn's `hardlinks-global`), so a
+ * package version is on disk once for every clone. A classic install wrote 6.3 GiB into each clone of the main
+ * checkout in 2.3 min; with hardlinks and its zips cloned (worktree.ts cloneFiles) one took 0.1 GiB in 0.6 min, and the
+ * whole built clone about 1 GiB of its own (2026-12-12; the store, 4.5 GiB, once). Safe while nothing rewrites a node_modules file
+ * in place: installs skip build scripts (`--mode=skip-build`), Electron's install adds files, electron-builder does not
+ * rebuild (`npmRebuild: false`), and caches go to new files; yarn re-checks a store file whose mtime changed. In the
+ * trial, two clones' web and desktop builds, the e2e gate and 16 install scripts left all 191,852 store files intact.
+ * $YARN_NM_MODE=classic turns it off.
+ */
+const nmMode = (): string => process.env.YARN_NM_MODE || 'hardlinks-global';
+/**
+ * yarn's own mirror (`~/.yarn/berry/cache`, every zip any install on this machine fetched) seeds the global folder's: an
+ * install, offline attempt included, runs with $PERF_AB_HOME/yarn-global (one store, and writable from an agent's
+ * sandbox), whose mirror would otherwise lack the zips a clone of the main checkout (no .yarn/cache) installs from, and
+ * go online for ~3,100 packages. Mirror zips are named alike in both; the copies are APFS clones.
+ */
+const seedMirror = (): number => {
+    const own = path.join(os.homedir(), '.yarn', 'berry', 'cache');
+    const mirror = path.join(yarnGlobalFolder(), 'cache');
+    if (path.resolve(own) === path.resolve(mirror) || !exists(own)) return 0;
+    fs.mkdirSync(mirror, { recursive: true });
+    const have = zipsIn(mirror);
+    const missing = [...zipsIn(own)].filter(f => !have.has(f));
+    cloneFiles(own, mirror, missing);
+
+    return missing.length;
+};
 
 export interface TargetRecord {
     at: string;
@@ -739,11 +773,11 @@ export const cloneCost = (r: BuildRecord): number | null =>
 // ------------------------------------------------------------------ where a new clone is copied from
 /**
  * A clone is an APFS copy: it costs nothing until a file changes. Checkout and `yarn install` then write what differs
- * from the source. The main checkout has had no node_modules (2026-12-12), so a clone of it installs all of it: 6.3 GiB
- * of the 8.4 GiB such a clone took. A clone of a built clone took 1.0 GiB with the same yarn.lock and 1.2 GiB with
- * 1,427 lines of it different (yarn rewrites only the packages that changed). So a new clone is copied from the
- * nearest built clone of the same checkout: the same yarn.lock, else the fewest lines of it changed, with the same
- * yarnPath and Node major in both cases; else from the main checkout.
+ * from the source. The main checkout has had no node_modules (2026-12-12): with classic installs a clone of it wrote all
+ * of it, 6.3 GiB of 8.4, and a clone of a built clone 1.0-1.2 GiB. Since node_modules files are hardlinks to one store
+ * (nmMode above), either source costs about the same; a new clone is still copied from the nearest built clone of the
+ * same checkout (the same yarn.lock, else the fewest lines of it changed, with the same yarnPath and Node major), else
+ * from the main checkout, since that install has less to do.
  */
 export interface LockFacts {
     /** git blob of yarn.lock at the commit */
@@ -1083,18 +1117,20 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
             await machine('yarn install', () =>
                 step('yarn install', async () => {
+                    const seeded = seedMirror();
+                    if (seeded) log(`   ${seeded} zips of ~/.yarn/berry/cache cloned into ${yarnGlobalFolder()}/cache`);
                     const inst = await yarnInstall({
                         repo: clone,
                         node: node.bin,
-                        baseEnv: buildEnv({}),
+                        // the offline attempt too: one store for every install
+                        baseEnv: buildEnv({ YARN_NM_MODE: nmMode(), YARN_GLOBAL_FOLDER: yarnGlobalFolder() }),
                         offlineFirst: !o.networkInstall,
                         fallback: 'yn0080',
                         attempts: 3,
                         retry: 'transient',
                         repairManifests: true,
                         online: {
-                            YARN_GLOBAL_FOLDER:
-                                process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global'),
+                            YARN_GLOBAL_FOLDER: yarnGlobalFolder(),
                             YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
                             ...proxyEnv(),
                         },

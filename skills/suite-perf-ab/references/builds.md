@@ -250,8 +250,12 @@ are not compared with anything; builds always take it (`shared/builds.ts`). A se
 then the emulator, the way every skill does (`shared/suite-env.ts` takeResources): it waits for the
 emulator while holding the machine for 5 min at most, then lets the machine go until the emulator is free.
 
-Disk is the other shared limit: every pinned commit × profile is a clone, which takes 1.0–1.3 GiB of real disk when copied from a built clone of the same checkout (the build cache's default; 1.2 GiB even with 1,427 yarn.lock lines different), 6–9.5 GiB from the main checkout
-(it had no node_modules on 2026-12-12: `yarn install` writes all of it, 6.3 GiB). `builds.ts list` and `cleanup.mjs` show
+Disk is the other shared limit: every pinned commit × profile is a clone. Its node_modules files are hardlinks to one
+store (`$PERF_AB_HOME/yarn-global/store`, yarn's `nmMode: hardlinks-global`, about 4.5 GiB once), and its yarn cache zips
+are APFS clones (`cp -c`: Node's own copy writes every byte on macOS). So a clone costs about 1 GiB of its own even from the
+main checkout, which has no node_modules: the web and desktop output (0.5 GiB), Electron (0.25 GiB) and node_modules'
+directories (0.2 GiB); its install takes 0.1 GiB in 0.6 min (2026-12-12; before, 6.3 GiB in 2.3 min, 8.4 GiB a clone).
+`YARN_NM_MODE=classic` turns the hardlinks off. `builds.ts list` and `cleanup.mjs` show
 each clone's recorded cost (`diskBytes` in its build.json: the free-space drop per step; `du` counts the blocks a clone
 shares again). A build checks free space against the most a recent clone of the same kind of source took, +25 %, 10 GiB
 at least, and runs the automatic cleanup first when short; `preflight.mjs` checks free space too.
@@ -259,7 +263,10 @@ at least, and runs the automatic cleanup first when short; `preflight.mjs` check
 **The automatic cleanup** (`cleanup.mjs --auto`, shared/cleanup.ts): runs stay, clones are cache. A clone stays while it
 is in use, was used within a day, is named by a run active within a day or a run with a `KEEP` file, or its branch is
 alive (its commit, or a replay's or variant's head, is an open PR's head or the tip of a branch on origin with no
-closed or merged PR at that tip); a checkout hidden in a run folder follows the same rule. Without `--yes` it lists what
+closed or merged PR at that tip). A checkout hidden in a run folder, and suite-bundle-ab's clones from before the
+shared cache, are copies no build reuses: they go after a day unless they hold work found nowhere else (uncommitted
+changes, or a commit neither origin, a main checkout nor GitHub has). Store files no clone links any more go a day after
+their last link did. Without `--yes` it lists what
 it would remove and why; every removal goes to `$PERF_AB_HOME/cleanup.log`. Runs on one base still share its clone
 while one of them is active.
 

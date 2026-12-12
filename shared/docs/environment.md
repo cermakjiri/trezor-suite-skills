@@ -165,11 +165,15 @@ under a lock, so sessions starting at once get one container.
 `$PERF_AB_HOME/clones/<sha12>.e2e`, `.plain` or `.release` (codesign, suite-perf-ab's timed builds; its untimed
 `preview` builds are `.plain`), built in place with CI's recipe; suite-bundle-ab and record-changes use the same clones. A clone is built by one session at a time (queue `clone-<name>`), each install and
 yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
-A new clone is copied from the nearest built clone of the same checkout (1.0–1.3 GiB of real disk; from the main
-checkout, which has had no node_modules, 6–9.5 GiB), and its build.json records what each step took (`diskBytes`). `shared/cleanup.ts --auto` is the cleanup
+A new clone is copied from the nearest built clone of the same checkout, else the main checkout; its node_modules files
+are hardlinks to one store (`yarn-global/store`, yarn's `hardlinks-global`) and its yarn zips APFS clones, so a built
+clone costs about 1 GiB of its own either way, and its build.json records what each step took (`diskBytes`). A step that
+rewrote a node_modules file in place would change it for every clone: installs skip build scripts for that reason.
+`shared/cleanup.ts --auto` is the cleanup
 every skill runs at its end and `builds.ts build` runs when a build lacks space: runs and a `KEEP` run's apps,
-profiles and clones stay; a clone (or a checkout hidden in a run) goes once it is unused for a day, no run active within
-a day names it and its branch is dead (no open PR's head, no live branch's tip); unknown means keep. Without `--yes` it
+profiles and clones stay; a clone goes once it is unused for a day, no run active within a day names it and its branch
+is dead (no open PR's head, no live branch's tip); unknown means keep. A checkout hidden in a run goes after a day unless
+it holds work found nowhere else, and a store file a day after no clone links it. Without `--yes` it
 only lists; removals are logged in `$PERF_AB_HOME/cleanup.log`. In suite-bundle-ab's home the same rule removes a run's
 scratch (`load/apps`, `load/profiles`, `load/brcache`, `babel-cache`) after a day and its pre-shared-cache `clones/`;
 its runs, `electron/` and `logs/` stay.

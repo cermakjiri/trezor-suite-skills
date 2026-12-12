@@ -16,8 +16,10 @@ import {
     decideClone,
     decideFolder,
     runOfFolder,
+    storeOrphans,
     uniqueWork,
 } from '../cleanup.ts';
+import { LEASES, releaseLease, takeLease } from '../lock.ts';
 
 const NOW = Date.parse('2026-12-12T12:00:00Z');
 const H = 'a'.repeat(40);
@@ -374,6 +376,7 @@ describe('--auto --yes on a home', () => {
             now: NOW,
             remote: remote({}),
             log: l => lines.push(l),
+            store: path.join(home, 'yarn-global', 'store'),
         });
         const gone = r.removed.map(i => i.name).sort();
         assert.deepEqual(gone, [
@@ -412,5 +415,71 @@ describe('--auto --yes on a home', () => {
             log.find(l => l.includes('111111111111.e2e')) ?? '',
             /^\S+\tclone\t\S+\t-?\d+\tlast used 3\.0 d ago/,
         );
+    });
+});
+
+describe("yarn's hardlinks store", () => {
+    let home = '';
+    const env = { ...process.env };
+    const later = Date.now() + 2 * DAY_MS;
+    /** A store with a file a clone still links and one nobody links. */
+    const store = (name: string): { dir: string; linked: string; orphan: string; clone: string } => {
+        const dir = path.join(home, name, 'store', 'v1', 'ab');
+        fs.mkdirSync(dir, { recursive: true });
+        const linked = path.join(dir, 'linked.dat');
+        const orphan = path.join(dir, 'orphan.dat');
+        fs.writeFileSync(linked, 'kept');
+        fs.writeFileSync(orphan, 'gone');
+        // a package's index: one link by design
+        fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+        const clone = path.join(home, name, 'clone');
+        fs.mkdirSync(clone);
+        fs.linkSync(linked, path.join(clone, 'file.js'));
+
+        return { dir: path.join(home, name, 'store'), linked, orphan, clone };
+    };
+    before(() => {
+        home = fs.mkdtempSync(path.join(os.tmpdir(), 'store-test-'));
+        Object.assign(process.env, {
+            PERF_AB_HOME: home,
+            BUNDLE_AB_HOME: path.join(home, 'bundle'),
+            PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
+            TENV_EMULATOR_LOCK: path.join(home, 'emulator.lock'),
+        });
+    });
+    after(() => {
+        process.env = env;
+        fs.rmSync(home, { recursive: true, force: true });
+    });
+    test('an orphan is a file with one link whose links did not change for a day', () => {
+        const s = store('orphans');
+        assert.deepEqual(storeOrphans(s.dir, later).paths, [s.orphan]);
+        assert.deepEqual(storeOrphans(s.dir, Date.now()).paths, []);
+        assert.deepEqual(storeOrphans(path.join(home, 'none'), later), { paths: [], bytes: 0 });
+    });
+    test('--auto removes the orphans, but not while another holds the machine', async () => {
+        const s = store('auto');
+        const run = async (): Promise<string[]> => {
+            const lines: string[] = [];
+            const r = await autoCleanup({
+                yes: true,
+                repo: null,
+                now: later,
+                remote: remote({}),
+                store: s.dir,
+                log: l => lines.push(l),
+            });
+            assert.equal(r.storeFiles, lines.some(l => l.startsWith('removed 1 files')) ? 1 : 0);
+
+            return lines;
+        };
+        assert.ok(takeLease(LEASES.machine.path(), { key: 'other', label: 'a build', mode: 'lease' }));
+        assert.ok((await run()).some(l => /^keep .*store: the heavy-work lock is held by: other/.test(l)));
+        assert.ok(fs.existsSync(s.orphan));
+        releaseLease(LEASES.machine.path(), 'other');
+        assert.ok((await run()).some(l => l.startsWith('removed 1 files')));
+        assert.ok(!fs.existsSync(s.orphan) && fs.existsSync(s.linked));
+        assert.ok(fs.existsSync(path.join(path.dirname(s.orphan), 'package.json')));
+        assert.equal(fs.readFileSync(path.join(s.clone, 'file.js'), 'utf8'), 'kept');
     });
 });
