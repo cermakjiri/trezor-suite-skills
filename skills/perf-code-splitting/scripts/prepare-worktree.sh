@@ -48,7 +48,8 @@ cd "$WT"
 LOG="${TMPDIR:-/tmp}/prepare-worktree-${ISSUE}.log"
 # Offline first, then through the proxy, which aborts random downloads: fetched zips persist, so each of the six
 # attempts gets further. yarn sometimes only reformats a manifest; the ones whose JSON is unchanged are put back.
-# A later plain `yarn` here writes node_modules again (~5 GiB): rerun this install line instead.
+# A later plain `yarn` here writes node_modules again (~5 GiB) unless a parent .yarnrc.yml links them
+# (shared/docs/environment.md): rerun this install line instead.
 shared_node worktree install --repo "$WT" --link --offline-first --fallback any --attempts 6 --retry any --proxy always \
   --registry https://registry.npmjs.org --repair-manifests --log "$LOG" ||
   exit 3

@@ -222,7 +222,8 @@ through a link.
 
 - Worktrees the skills prepare: `node shared/worktree.ts install --repo WT --link` (perf-code-splitting's
   prepare-worktree.sh) links them, seeds the worktree's zips from `$PERF_AB_HOME/yarn-cache` as APFS clones and keeps
-  the ones it added there. A later plain `yarn` in that worktree writes classic node_modules again.
+  the ones it added there. A later plain `yarn` in that worktree writes classic node_modules again, unless the
+  `.yarnrc.yml` below links them.
 - Any other worktree (the Copilot app's, a hand-made one): a `.yarnrc.yml` in a folder above it. yarn reads every
   `.yarnrc.yml` from the project up to `/` and the project's own wins where both set a key; trezor-suite's sets
   none of these three (yarn 4.18, checked with `yarn config get` and an install). `enableGlobalCache`, which
@@ -230,14 +231,17 @@ through a link.
   worktrees at other revisions keep their zips, but `yarn cache clean` in such a worktree empties it for all of them.
 
   ```yaml
-  # e.g. ~/dev/satoshilabs/copilot-worktrees/trezor-suite/.yarnrc.yml; absolute paths: yarn reads ~ as a folder name
+  # ~/dev/satoshilabs/.yarnrc.yml on Jiří's Mac (every checkout and worktree below it); absolute paths: yarn reads ~
+  # as a folder name
   nmMode: hardlinks-global
   globalFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-global-worktrees
   cacheFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-cache
   ```
 
 The environment variables `YARN_NM_MODE`, `YARN_GLOBAL_FOLDER` and `YARN_CACHE_FOLDER` do the same for one command,
-and win over every `.yarnrc.yml`. trezor-suite needs no change for any of this.
+and win over every `.yarnrc.yml`; never export them from a shell profile, nor write `~/.yarnrc.yml`: both reach the
+build cache's clones (builds.ts takes `$YARN_GLOBAL_FOLDER` as its store). trezor-suite needs no change for any of
+this.
 
 ## The locks
 

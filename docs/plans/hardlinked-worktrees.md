@@ -86,23 +86,32 @@ What writes node_modules files, of what the trial ran:
 - `shared/cleanup.ts`: `hardlinksStores()`, both stores pruned; `autoCleanup({ stores })`.
 - `shared/docs/environment.md`: "Worktrees' node_modules".
 
-## Proposed outside suite-skills (not applied)
+## Applied outside suite-skills: `~/dev/satoshilabs/.yarnrc.yml` (Jiří's choice, 2026-12-12)
 
-Copilot app and hand-made worktrees: a `.yarnrc.yml` in the folder above them. yarn 4.18 reads every `.yarnrc.yml`
-from the project up to `/`, the nearest wins per key, and trezor-suite's sets none of these three (checked with
-`yarn config get` and full installs in `nmtrial/rc/`). `~` is not expanded.
+Every worktree, not only the skills': a `.yarnrc.yml` in the folder above them all. yarn 4.18 reads every
+`.yarnrc.yml` from the project up to `/`, the nearest wins per key, and trezor-suite's sets none of these three
+(checked with `yarn config get` and full installs in `nmtrial/rc/`). `~` is not expanded. Proposed for the two
+worktree folders; Jiří chose the folder above, which also covers both main checkouts.
 
 ```yaml
-# ~/dev/satoshilabs/copilot-worktrees/trezor-suite/.yarnrc.yml
-# ~/dev/satoshilabs/trezor-suite-worktrees/.yarnrc.yml
+# ~/dev/satoshilabs/.yarnrc.yml
 nmMode: hardlinks-global
 globalFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-global-worktrees
 cacheFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-cache
 ```
 
-- The next `yarn` in t1 and t2 then replaces their classic files (about 73 s each) and frees ~4.8 GiB each; their
-  own `.yarn/cache` (1.3 GiB each) is unused from then on and can go.
-- Not `~/dev/satoshilabs/.yarnrc.yml`: it would also cover the main checkouts.
+- Checked after it was written: `yarn config get` gives these three values in `~/dev/satoshilabs/trezor-suite`,
+  `~/dev/satoshilabs/trezor/trezor-suite`, a Copilot worktree and a hand-made one; a build cache clone stays classic
+  with its own cache (it lives in `$PERF_AB_HOME`, and builds.ts sets its store itself). A plain `yarn` in a fresh
+  worktree linked 191,579 files to the empty store in 96 s and wrote no zips of its own (sha1 of the store clean).
+  The worktrees' mirror was seeded from `~/.yarn/berry/cache` (APFS clones), so that first install stayed offline.
+- Other yarn projects there: `next-app-template/template` (yarn 4, already `nmMode: hardlinks-global`) now uses
+  this store too; `in-app-browsing`, `trezor-trade-api` and `trezor-trade-dashboard` are yarn 1, which ignores
+  `.yarnrc.yml`.
+- Not a shell `export YARN_*` nor `~/.yarnrc.yml`: both reach the build cache's clones too (builds.ts takes
+  `$YARN_GLOBAL_FOLDER` as its store).
+- The next `yarn` in t1, t2 and `~/dev/satoshilabs/trezor/trezor-suite` replaces their classic files (about 73 s
+  each) and frees ~4.8 GiB each; their own `.yarn/cache` (1.3 GiB each) is unused from then on and can go.
 - Optionally, so every new Copilot session can lint and test at once, a setup script in the app's repository
   settings for trezor-suite, made in the app's UI (a committed `.github/github-app.yml` would be a trezor-suite
   change). The app runs a `session.create` script when it creates a session, with `COPILOT_WORKSPACE_PATH` set. Not
@@ -117,4 +126,4 @@ cacheFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-cache
   ```
 
 **trezor-suite needs no change** for any of it: nodeLinker `node-modules`, nmMode and globalFolder unset, scripts
-allowlisted by `dependenciesMeta`, and yarn takes the rest from a parent `.yarnrc.yml` or `YARN_*` variables.
+allowlisted by `dependenciesMeta`, and yarn takes the rest from the parent `.yarnrc.yml` or `YARN_*` variables.
