@@ -2,7 +2,8 @@
  * Desktop boot timing: each side's Electron started as a fresh process on a warm profile, launches of the sides
  * interleaved, and when each boot milestone happened. run.mjs cannot time boot: it starts after `isReady`, and
  * desktop-gate.cjs holds Electron's `ready` until Playwright attaches. Here nothing is in the way: no Playwright, no
- * gate, the app spawned directly with CDP on a free port (never 9222) and a probe added before the first document.
+ * gate, the app spawned directly with CDP on a free port (never 9222), its window attached paused and let go once the
+ * probe is added, so the probe runs at document start (~55 ms before navigation, every side alike).
  *
  *   node boot.mjs --run=<id> [--sides=A,B] [--launches=16] [--warmup=1] [--pass=main] [--settle-ms=2500]
  *                 [--gap-ms=1500] [--log-level=info|debug] [--keep-profiles]
@@ -28,7 +29,7 @@
  * initialDeviceCount > 0, is flagged: another bridge answered (tenv's on 21328: set run.json bridgePort).
  *
  * --aggregate (also written to out/boot-<pass>-summary.txt and .json): per milestone and side the median, IQR and
- * min–max of the valid launches, and against the first side the Δ of medians with a 95 % bootstrap interval, the
+ * min–max of the valid launches of the side's current build (run.json; a pass run again appends), and against the first side the Δ of medians with a 95 % bootstrap interval, the
  * permutation p and whether every launch separates (rig/lib.mjs). Durations from renderer navigation start drop most
  * of the noise of the main process's startup. Desktop only; a web cold load is a follow-up.
  */
@@ -55,7 +56,7 @@ import {
     loadavg,
     bridgePortMismatch,
 } from './lib.mjs';
-import { LEASES, acquire, holderText, inspectLease, useClone } from '../../../shared/lock.ts';
+import { LEASES, acquire, holderText, inspectLease, leaseHeldBy, useClone } from '../../../shared/lock.ts';
 import { attach, browserWsUrl, connectCdp, targetsOf } from '../../../shared/cdp.ts';
 import { electronBinary } from '../../../shared/builds.ts';
 
@@ -212,6 +213,8 @@ const sideApp = key => {
     return { ...s, key, electron };
 };
 
+/** The Electron of the launch in progress: an interrupted pass quits it (and its helpers) before it exits. */
+let active = null;
 const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
     const port = await freePort();
     const userData = userDataOf(side.key);
@@ -248,6 +251,7 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
     rec.t0 = t0;
     const child = spawn(side.electron, argv, { cwd: side.desktop, env, stdio: ['ignore', 'pipe', 'pipe'] });
     rec.pid = child.pid;
+    active = child;
     let exited = null;
     const exitP = new Promise(r =>
         child.once('exit', (code, sig) => {
@@ -266,6 +270,19 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
     child.stdout.on('data', onData('out'));
     child.stderr.on('data', onData('err'));
     let cdp = null;
+    // a renderer that hangs never answers CDP: every call is raced against a timeout, and past this the app is killed
+    // (its socket closes, so any call still pending rejects)
+    const watchdog = setTimeout(() => {
+        rec.watchdog = true;
+        child.kill('SIGKILL');
+    }, 120000);
+    const send = (method, params = {}, sid, ms = 10000) =>
+        Promise.race([
+            cdp.send(method, params, sid),
+            sleep(ms).then(() => {
+                throw new Error(`CDP ${method} gave no answer in ${ms / 1000} s`);
+            }),
+        ]);
     try {
         let ws = null;
         // the browser endpoint answers before the window exists
@@ -275,28 +292,45 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
         }
         if (!ws) throw new Error('no CDP endpoint');
         cdp = await connectCdp(ws);
+        // every new target is attached paused: the probe is added before the window's first document runs, then the
+        // renderer goes on. A page that existed before this is attached unpaused: its probe is late (flagged)
         const pageP = Promise.withResolvers();
-        cdp.on('Target.targetCreated', p => {
+        cdp.on('Target.attachedToTarget', async p => {
             const ti = p.targetInfo;
-            if (ti && ti.type === 'page') {
-                rec.targetCreated ??= Date.now() - t0;
-                pageP.resolve(ti);
+            const sid = p.sessionId;
+            if (!ti || ti.type !== 'page') {
+                await send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {});
+
+                return;
             }
-        });
-        await cdp.send('Target.setDiscoverTargets', { discover: true });
-        const existing = (await targetsOf(cdp)).find(t => t.type === 'page');
-        if (existing) {
-            rec.targetLate = true;
             rec.targetCreated ??= Date.now() - t0;
-            pageP.resolve(existing);
+            if (!p.waitingForDebugger) rec.targetLate = true;
+            // sent back to back: a paused renderer answers neither until it runs, and takes them in order, so the
+            // script is in place before the first document (as Puppeteer does)
+            await Promise.all([
+                send('Page.addScriptToEvaluateOnNewDocument', { source: PROBE }, sid).catch(e => {
+                    rec.probeError = String(e?.message ?? e);
+                }),
+                send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {}),
+            ]);
+            pageP.resolve(sid);
+        });
+        await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+        let sid = await Promise.race([pageP.promise, sleep(1000).then(() => null)]);
+        if (!sid) {
+            // a window that was there before the auto-attach and was not attached by it: attached late
+            const existing = (await targetsOf(cdp)).find(x => x.type === 'page');
+            if (existing) {
+                rec.targetLate = true;
+                rec.targetCreated ??= Date.now() - t0;
+                sid = await attach(cdp, existing.targetId);
+            } else sid = await Promise.race([pageP.promise, sleep(30000).then(() => null)]);
         }
-        const ti = await Promise.race([pageP.promise, sleep(30000).then(() => null)]);
-        if (!ti) throw new Error('no page target in 30 s');
-        const sid = await attach(cdp, ti.targetId);
-        await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PROBE }, sid);
-        await cdp.send('Runtime.evaluate', { expression: PROBE }, sid);
+        if (!sid) throw new Error('no page target in 30 s');
+        // installs it now if the document came first (the probe says so: readyState is no longer 'loading')
+        await send('Runtime.evaluate', { expression: PROBE }, sid);
         const read = async () => {
-            const r = await cdp.send(
+            const r = await send(
                 'Runtime.evaluate',
                 {
                     expression:
@@ -318,14 +352,15 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
             if (B === 'missing') {
                 // the probe missed the document: injected late, its early milestones lost
                 rec.probeLate = true;
-                await cdp.send('Runtime.evaluate', { expression: PROBE }, sid).catch(() => {});
+                await send('Runtime.evaluate', { expression: PROBE }, sid).catch(() => {});
                 continue;
             }
             if (!B || typeof B !== 'object') continue;
+            if (B.readyState !== 'loading') rec.probeLate = true;
             if (warm && !B.t.ready) {
-                const c = await cdp
-                    .send('Runtime.evaluate', { expression: CONSENT, returnByValue: true }, sid)
-                    .catch(() => null);
+                const c = await send('Runtime.evaluate', { expression: CONSENT, returnByValue: true }, sid).catch(
+                    () => null,
+                );
                 if (c?.result?.value === 'clicked') rec.consentClicked = (rec.consentClicked || 0) + 1;
             }
             if (B.consent && !warm) break;
@@ -337,10 +372,7 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
         await sleep(Number(args.settleMs ?? 2500));
         const B2 = await read().catch(() => null);
         rec.boot = B2 && typeof B2 === 'object' ? B2 : B && typeof B === 'object' ? B : null;
-        await cdp
-            .send('Runtime.evaluate', { expression: 'window.__boot && window.__boot.stop()' }, sid)
-            .catch(() => {});
-        rec.children = descendants(child.pid).map(d => ({ pid: d.pid, comm: path.basename(d.comm) }));
+        await send('Runtime.evaluate', { expression: 'window.__boot && window.__boot.stop()' }, sid).catch(() => {});
     } catch (e) {
         rec.error = String(e?.message ?? e);
     } finally {
@@ -350,18 +382,22 @@ const launchOnce = async (side, { warm, index, holdsMachine, marked }) => {
             // gone with the app
         }
     }
+    // on every path: the helpers it started, which must not outlive it
+    rec.children = descendants(child.pid).map(d => ({ pid: d.pid, comm: path.basename(d.comm) }));
     // a graceful quit: Electron turns SIGTERM into app.quit() (before-quit: Suite stops its modules)
     const tq = Date.now();
     if (!exited) child.kill('SIGTERM');
     await Promise.race([exitP, sleep(20000)]);
-    rec.quitMs = exited ? exited.at - tq : null;
+    rec.quitMs = exited && !rec.watchdog ? exited.at - tq : null;
     if (!exited) {
         rec.quitForced = true;
         child.kill('SIGKILL');
         await Promise.race([exitP, sleep(5000)]);
     }
+    clearTimeout(watchdog);
+    active = null;
     await sleep(300);
-    const left = (rec.children || []).filter(c => HELPERS.test(c.comm) && alivePid(c.pid));
+    const left = rec.children.filter(c => HELPERS.test(c.comm) && alivePid(c.pid));
     rec.orphans = left.map(c => c.comm);
     for (const c of left) {
         try {
@@ -423,6 +459,7 @@ const milestones = rec => {
 const checkLaunch = (rec, m, { expect = EXPECT, synthetic = SYNTHETIC } = {}) => {
     const invalid = [];
     if (rec.error) invalid.push(`error: ${rec.error}`);
+    if (rec.watchdog) invalid.push('hung: killed after 120 s');
     if (m.ready == null) invalid.push('no lifecycle ready');
     if (m.ready != null && m.app !== 'dashboard') invalid.push(`route ${m.app ?? '?'}, not the dashboard`);
     for (const k of expect) if (m[`transport:${k}`] == null) invalid.push(`no ${k}`);
@@ -460,7 +497,16 @@ const orders = n => {
 
 // ------------------------------------------------------------------ the aggregate
 const fmt = v => (v == null ? '–' : String(Math.round(v)));
-const aggregate = (records, sides) => {
+const aggregate = (records, sides, current = {}) => {
+    // one build per side: the one run.json names now, else the newest recorded. A pass run again after a re-pin or a
+    // rebuild appends launches of another build, which must not pool with these
+    const buildOf = Object.fromEntries(
+        sides.map(s => [s, current[s] || records.filter(r => r.side === s).toSorted((a, b) => b.t0 - a.t0)[0]?.sha]),
+    );
+    const otherBuilds = Object.fromEntries(
+        sides.map(s => [s, records.filter(r => r.side === s && !r.warm && r.sha !== buildOf[s]).length]),
+    );
+    records = records.filter(r => sides.includes(r.side) && r.sha === buildOf[r.side]);
     const valid = records.filter(r => !r.warm && !r.invalid?.length);
     const by = Object.fromEntries(sides.map(s => [s, valid.filter(r => r.side === s)]));
     const keys = [
@@ -503,7 +549,8 @@ const aggregate = (records, sides) => {
                     delta: ok ? median(b) - median(a) : null,
                     ci: ok ? bootstrapCI(a, b) : null,
                     p: ok ? permutationP(a, b) : null,
-                    separated: ok ? separated(a, b) : null,
+                    // lib.mjs names the second side B: here it is this one
+                    separated: ok ? (separated(a, b) || '').replace(/^B /, `${s} `) || null : null,
                 };
             }),
         });
@@ -519,6 +566,8 @@ const aggregate = (records, sides) => {
             return [
                 s,
                 {
+                    build: buildOf[s] || null,
+                    otherBuilds: otherBuilds[s],
                     launches: all.length,
                     valid: by[s].length,
                     invalid: reasons,
@@ -561,7 +610,7 @@ const aggregateText = (A, pass, labels = {}) => {
     for (const s of A.sides) {
         const c = A.checks[s];
         out.push(
-            `  ${s}: ${c.valid}/${c.launches} valid${
+            `  ${s}: ${String(c.build).slice(0, 10)} ${c.valid}/${c.launches} valid${c.otherBuilds ? ` (${c.otherBuilds} launches of another build left out)` : ''}${
                 Object.keys(c.invalid).length
                     ? ` · invalid: ${Object.entries(c.invalid)
                           .map(([w, n]) => `${w} ×${n}`)
@@ -593,7 +642,11 @@ if (args.aggregate) {
     const recs = readRecords();
     if (!recs.length) throw new Error(`no launches in ${FILE}`);
     const sides = list(args.sides).length ? list(args.sides) : [...new Set(recs.map(r => r.side))];
-    const A = aggregate(recs, sides);
+    const A = aggregate(
+        recs,
+        sides,
+        Object.fromEntries(sides.map(s => [s, run.sides[s] && (run.sides[s].buildSha || run.sides[s].sha)])),
+    );
     const text = aggregateText(A, PASS, Object.fromEntries(sides.map(s => [s, run.sides[s]?.label])));
     fs.writeFileSync(path.join(OUT, `boot-${PASS}-summary.txt`), `${text}\n`);
     fs.writeFileSync(path.join(OUT, `boot-${PASS}-summary.json`), `${JSON.stringify(A, null, 1)}\n`);
@@ -603,6 +656,10 @@ if (args.aggregate) {
 
 if ((run.target || 'web') !== 'desktop' && !String(run.target || '').includes('desktop'))
     throw new Error(`boot.mjs times desktop boots: run.json target is ${run.target} (a web cold load is a follow-up)`);
+if (!SYNTHETIC)
+    throw new Error(
+        `boot.mjs times synthetic boots (no device): run.json device is ${run.device}. A device boot needs the emulator lease and a prepared emulator per pass — a follow-up`,
+    );
 const sides = SIDES.map(sideApp);
 const offPort = bridgePortMismatch(run, SIDES);
 if (offPort.length)
@@ -632,13 +689,45 @@ const held = await acquire(
 );
 const holdsMachine = () => {
     const s = inspectLease(LEASES.machine.path());
-
-    return s.state === 'held' && s.owner?.pid === process.pid;
+    // its own lease, or a parent's it runs inside (PERF_HEAVY_KEY passed down)
+    return (
+        s.state === 'held' &&
+        (s.owner?.pid === process.pid ||
+            (!!process.env.PERF_HEAVY_KEY && leaseHeldBy(LEASES.machine.path(), process.env.PERF_HEAVY_KEY)))
+    );
 };
 const unmark = sides.map(s => useClone(s.clone, { kind: 'boot', run: RUN_ID, label: `boot ${PASS}` }));
 const markedOf = s => () => !s.clone || exists(path.join(s.clone, '.perf-ab-users', `${process.pid}.json`));
 log(`machine lock held (waited ${held.waitedMs} ms)`);
 const out = fs.createWriteStream(FILE, { flags: 'a' });
+// stopped from outside (Ctrl-C, a kill, a parent's SIGTERM): the app in flight and its helpers must not outlive the
+// pass, or they keep its bridge port and Bluetooth helper on the shared machine
+for (const [sig, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+])
+    process.once(sig, () => {
+        log(`boot interrupted by ${sig}${active ? ': quitting the app in flight' : ''}`);
+        const app = active;
+        const kids = app ? descendants(app.pid).filter(k => HELPERS.test(path.basename(k.comm))) : [];
+        try {
+            app?.kill('SIGTERM');
+        } catch {
+            // gone
+        }
+        setTimeout(() => {
+            for (const p of [app?.pid, ...kids.map(k => k.pid)].filter(Boolean))
+                try {
+                    process.kill(p, 'SIGKILL');
+                } catch {
+                    // gone
+                }
+            out.end();
+            unmark.forEach(f => f());
+            held.release();
+            process.exit(code);
+        }, 3000);
+    });
 const ORDERS = orders(sides.length);
 const once = async (side, opts) => {
     const rec = await launchOnce(side, { ...opts, holdsMachine, marked: markedOf(side) });
@@ -663,7 +752,7 @@ try {
     held.release();
     log('machine lock released');
 }
-const A = aggregate(readRecords(), SIDES);
+const A = aggregate(readRecords(), SIDES, Object.fromEntries(sides.map(s => [s.key, s.buildSha || s.sha])));
 const text = aggregateText(A, PASS, Object.fromEntries(SIDES.map(s => [s, run.sides[s].label])));
 fs.writeFileSync(path.join(OUT, `boot-${PASS}-summary.txt`), `${text}\n`);
 fs.writeFileSync(path.join(OUT, `boot-${PASS}-summary.json`), `${JSON.stringify(A, null, 1)}\n`);

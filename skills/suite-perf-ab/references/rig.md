@@ -728,7 +728,9 @@ the Artifact tool.
 
 `run.mjs` cannot time boot: it starts after `isReady`, and `desktop-gate.cjs` holds Electron's `ready` until
 Playwright attaches. `boot.mjs` spawns each side's Electron itself (the side's clone's own binary), with CDP on a free
-port (never 9222) and a probe added through `Page.addScriptToEvaluateOnNewDocument`, and nothing else in the way.
+port (never 9222) and nothing else in the way. The window's renderer is attached paused (`Target.setAutoAttach`
+`waitForDebuggerOnStart`) and runs once the probe is added (`Page.addScriptToEvaluateOnNewDocument`): it installs at
+document start, which costs ~55 ms before navigation on every side alike; a launch whose probe came late is flagged.
 
 ```bash
 node rig/boot.mjs --run=<id> [--sides=A,B] [--launches=16] [--warmup=1] [--pass=main] [--log-level=debug]
@@ -754,13 +756,17 @@ node rig/boot.mjs --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
   its clone mark, or failed; invalid launches are listed and left out. A synthetic launch that sees a connected device
   or a transport with initialDeviceCount > 0 is flagged (another bridge answered: run.json `bridgePort`); a synthetic
   boot refuses to start while :21328 answers without `bridgePort`, or with sides built on another port.
-- **Output**: `out/boot-<pass>.jsonl` (one launch a line, its main log included; a pass run again appends), and
-  `out/boot-<pass>-summary.txt|json`: per milestone and side the median, IQR and min–max, and against the first side
+- **Output**: `out/boot-<pass>.jsonl` (one launch a line, its main log included; a pass run again appends, and
+  `--aggregate` takes each side's build as run.json names it now, leaving other builds' launches out and counting them),
+  and `out/boot-<pass>-summary.txt|json`: per milestone and side the median, IQR and min–max, and against the first side
   the Δ of medians with a 95 % bootstrap interval, the permutation p and whether every launch separates.
 - Checked on 2026-12-12 (`bridgePort` 21338, 16 launches a side): develop 546a6516d0 against PR #35393 replayed
   onto it, `suite:ready` −343 ms from spawn (CI −428…−197) and −323 ms from navigation start (−340…−288), as the
   first hand-run harness found (−310 ms).
-- Desktop only for now; a web cold load (a fresh context, the same probe) and `report.mjs` integration are follow-ups.
+- Robustness: every CDP call has a timeout and a launch is killed after 120 s (a hung renderer never holds the
+  machine); SIGINT/SIGTERM quit the app in flight and its helpers before the lock is freed.
+- Desktop and synthetic only for now; a device boot (the emulator lease, a prepared emulator per pass), a web cold
+  load (a fresh context, the same probe) and `report.mjs` integration are follow-ups.
   suite-bundle-ab's `load/boot-desktop.mjs` times the boot of its own bundle builds (lifecycle marks, ABBA); this one
   times the rig's sides, any change, main process included, with the checks above.
 

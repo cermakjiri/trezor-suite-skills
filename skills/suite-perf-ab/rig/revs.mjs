@@ -404,9 +404,22 @@ const pin = (key, s) => {
 
     return Object.assign({ label: s.label, rev: s.rev }, s.rebased ? { rebased: s.rebased } : {}, keep);
 };
+// sides an earlier --also-pr pinned and this pin does not: they would be measured against the new A on their old tip
+const before = run.base && Array.isArray(run.base.also) ? run.base.also.map(a => a.key) : [];
+const sides = Object.assign({}, run.sides);
+for (const k of before)
+    if (!extra[k] && sides[k]) {
+        delete sides[k];
+        log(`dropped side ${k} (an earlier --also-pr pinned it on ${short(run.base.tip)})`);
+    }
+const others = Object.keys(sides).filter(k => !['A', 'B'].includes(k) && !extra[k]);
+if (others.length)
+    log(
+        `note: side${others.length > 1 ? 's' : ''} ${others.join(', ')} ${others.length > 1 ? 'are' : 'is'} not pinned by revs.mjs and stay${others.length > 1 ? '' : 's'} as written (a variant, a hand-picked commit): check ${others.length > 1 ? 'they still fit' : 'it still fits'} the new A`,
+    );
 run.sides = Object.assign(
     {},
-    run.sides,
+    sides,
     { A: pin('A', A), B: pin('B', B) },
     Object.fromEntries(Object.entries(extra).map(([k, s]) => [k, pin(k, s)])),
 );

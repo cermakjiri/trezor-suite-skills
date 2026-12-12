@@ -313,7 +313,7 @@ export const permutationP = (a, b) => {
     } else {
         let seed = 12345;
         const rnd = () => {
-            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
 
             return seed / 0x7fffffff;
         };
@@ -350,7 +350,7 @@ export const bootstrapCI = (a, b, n = 4000) => {
     if (a.length < 3 || b.length < 3) return null;
     let seed = 7;
     const rnd = () => {
-        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
 
         return seed / 0x7fffffff;
     };
