@@ -31,28 +31,57 @@ import { z } from 'zod';
 
 import { type Cdp, attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { errorMessage } from './errors.ts';
-import { isObj, isStr } from './guards.ts';
+import { type Target, readJsonLines } from './parse.ts';
 import { checkWork, readWork } from './suite-env.ts';
 import { PrepError } from './worktree.ts';
 
-type Target = 'web' | 'desktop';
-export interface ObservedLine {
-    t: number;
-    kind: 'action' | 'state' | 'ws' | 'console' | 'mark' | 'info' | 'text';
-    type?: string;
-    path?: string;
-    size?: number | null;
-    method?: string;
-    text?: string;
-    label?: string;
-}
+export const ObservedLineSchema = z.discriminatedUnion('kind', [
+    z.object({ t: z.number(), kind: z.literal('action'), type: z.string() }),
+    z.object({ t: z.number(), kind: z.literal('state'), path: z.string(), size: z.number().nullable() }),
+    z.object({ t: z.number(), kind: z.literal('ws'), method: z.string() }),
+    z.object({ t: z.number(), kind: z.literal('console'), text: z.string() }),
+    z.object({ t: z.number(), kind: z.literal('info'), text: z.string() }),
+    z.object({ t: z.number(), kind: z.literal('mark'), label: z.string() }),
+    z.object({ t: z.number(), kind: z.literal('text'), path: z.string(), text: z.string() }),
+]);
+export type ObservedLine = z.infer<typeof ObservedLineSchema>;
+
+export const MockCallSchema = z.object({ t: z.number(), method: z.string() });
+export type MockCall = z.infer<typeof MockCallSchema>;
+
+const RemoteObjectSchema = z.object({
+    value: z.exactOptional(z.union([z.string(), z.number(), z.boolean()])),
+    description: z.exactOptional(z.string()),
+});
+const MethodFrameSchema = z.object({
+    method: z.exactOptional(z.string()),
+    command: z.exactOptional(z.string()),
+});
+const ExceptionEventSchema = z.object({
+    exceptionDetails: z.object({
+        exception: z.exactOptional(z.unknown()),
+        text: z.exactOptional(z.string()),
+    }),
+});
+const WsSentEventSchema = z.object({
+    response: z.object({ payloadData: z.string() }),
+});
+const ActionProbeSchema = z.object({ missing: z.exactOptional(z.boolean()) });
+const ActionReadSchema = z.object({
+    value: z.object({
+        entries: z.exactOptional(z.array(z.object({ type: z.string(), time: z.number() }))),
+        truncated: z.exactOptional(z.boolean()),
+    }),
+});
+const SamplerChangedSchema = z.array(z.object({ path: z.string(), size: z.exactOptional(z.number().nullable()) }));
 
 /** A CDP RemoteObject as text: its primitive value, else its description. */
 const textOf = (v: unknown): string => {
-    if (!isObj(v)) return '';
-    if (isStr(v.value) || typeof v.value === 'number' || typeof v.value === 'boolean') return String(v.value);
+    const r = RemoteObjectSchema.safeParse(v);
+    if (!r.success) return '';
+    if (r.data.value !== undefined) return String(r.data.value);
 
-    return isStr(v.description) ? v.description : '';
+    return r.data.description ?? '';
 };
 
 /** Long letter-and-digit runs (addresses, xpubs, txids, device ids) out of a text; the words stay. */
@@ -79,13 +108,11 @@ const TEXTS = (selectors: string[]): string => `(() => ${JSON.stringify(selector
 /** A backend request's method from a websocket frame: blockbook's `method`, blockfrost's and ripple's `command`. */
 export const methodOf = (payload: string): string | null => {
     try {
-        const v: unknown = JSON.parse(payload);
-        if (!isObj(v)) return null;
         // a request carries an id and a method; replies and pushes have data instead
-        if (isStr(v.method)) return v.method;
-        if (isStr(v.command)) return v.command;
+        const r = MethodFrameSchema.safeParse(JSON.parse(payload));
+        if (!r.success) return null;
 
-        return null;
+        return r.data.method ?? r.data.command ?? null;
     } catch {
         return null;
     }
@@ -159,24 +186,27 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
         o.write({ t: now(), kind: 'console', text: redact(text) });
     });
     cdp.on('Runtime.exceptionThrown', (p, s) => {
-        if (s !== session || !isObj(p.exceptionDetails)) return;
-        const ex = p.exceptionDetails.exception;
+        if (s !== session) return;
+        const parsed = ExceptionEventSchema.safeParse(p);
+        if (!parsed.success) return;
+        const { exception, text } = parsed.data.exceptionDetails;
         o.write({
             t: now(),
             kind: 'console',
-            text: redact(textOf(ex) || (isStr(p.exceptionDetails.text) ? p.exceptionDetails.text : 'an exception')),
+            text: redact(textOf(exception) || text || 'an exception'),
         });
     });
     await cdp.send('Runtime.enable', {}, session);
     if (o.ws) {
         cdp.on('Network.webSocketFrameSent', p => {
-            const r = p.response;
-            const method = isObj(r) && isStr(r.payloadData) ? methodOf(r.payloadData) : null;
+            const parsed = WsSentEventSchema.safeParse(p);
+            const method = parsed.success ? methodOf(parsed.data.response.payloadData) : null;
             if (method) o.write({ t: now(), kind: 'ws', method });
         });
         // the blockchain-link workers are targets of their own: attach to them as they start
         cdp.on('Target.attachedToTarget', p => {
-            if (isStr(p.sessionId)) void cdp.send('Network.enable', {}, p.sessionId).catch(() => undefined);
+            if (typeof p.sessionId === 'string')
+                void cdp.send('Network.enable', {}, p.sessionId).catch(() => undefined);
         });
         await cdp.send('Network.enable', {}, session);
         await cdp.send(
@@ -188,8 +218,10 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
     // the clock the app's action times use: performance.now() from its time origin
     let origin = Number(await evaluate(cdp, session, 'performance.timeOrigin'));
     // a probe that changes nothing: the buffer is the app's, an agent may read it through the MCP meanwhile
-    const probe = await evaluate(cdp, session, TOOL('suite.actions', { action: 'count', since: Number.MAX_VALUE }));
-    const hasActions = isObj(probe) && !probe.missing;
+    const probe = ActionProbeSchema.safeParse(
+        await evaluate(cdp, session, TOOL('suite.actions', { action: 'count', since: Number.MAX_VALUE })),
+    );
+    const hasActions = probe.success && !probe.data.missing;
     o.write({
         t: now(),
         kind: 'info',
@@ -211,14 +243,14 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
             o.write({ t: now(), kind: 'info', text: 'the page reloaded: actions from its new log' });
         }
         if (hasActions) {
-            const r = await evaluate(cdp, session, TOOL('suite.actions', { action: 'read', since, limit: 5000 }));
-            const value = isObj(r) && isObj(r.value) ? r.value : {};
-            const entries = Array.isArray(value.entries) ? value.entries : [];
-            if (value.truncated === true)
+            const r = ActionReadSchema.safeParse(
+                await evaluate(cdp, session, TOOL('suite.actions', { action: 'read', since, limit: 5000 })),
+            );
+            const entries = r.success ? (r.data.value.entries ?? []) : [];
+            if (r.success && r.data.value.truncated === true)
                 o.write({ t: now(), kind: 'info', text: 'actions came faster than read: some are missing' });
             let skip = seenAtSince;
             for (const e of entries) {
-                if (!isObj(e) || !isStr(e.type) || typeof e.time !== 'number') continue;
                 if (e.time === since && skip > 0) {
                     skip -= 1;
                     continue;
@@ -232,15 +264,16 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
             }
         }
         if (o.samples.length) {
-            const changed = await evaluate(cdp, session, SAMPLER(o.samples));
-            for (const c of Array.isArray(changed) ? changed : [])
-                if (isObj(c) && isStr(c.path))
+            const changed = SamplerChangedSchema.safeParse(await evaluate(cdp, session, SAMPLER(o.samples)));
+            if (changed.success) {
+                for (const c of changed.data)
                     o.write({
                         t: now(),
                         kind: 'state',
                         path: c.path,
-                        size: typeof c.size === 'number' ? c.size : null,
+                        size: c.size ?? null,
                     });
+            }
         }
     };
     const closed = cdp.closed.then(() => true);
@@ -266,33 +299,11 @@ export type Summary = z.infer<typeof SummarySchema>;
 const count = (into: Record<string, number>, key: string): void => {
     into[key] = (into[key] ?? 0) + 1;
 };
-export const readLines = <T>(file: string, is: (v: unknown) => v is T): T[] =>
-    fs.existsSync(file)
-        ? fs
-              .readFileSync(file, 'utf8')
-              .split('\n')
-              .filter(Boolean)
-              .flatMap(l => {
-                  try {
-                      const v: unknown = JSON.parse(l);
-
-                      return is(v) ? [v] : [];
-                  } catch {
-                      return [];
-                  }
-              })
-        : [];
-const isLine = (v: unknown): v is ObservedLine => isObj(v) && typeof v.t === 'number' && isStr(v.kind);
-const isCall = (v: unknown): v is { t: number; method: string } =>
-    isObj(v) && typeof v.t === 'number' && isStr(v.method);
+export const readObservedLines = (file: string): ObservedLine[] => readJsonLines(ObservedLineSchema, file);
+export const readMockCalls = (file: string): MockCall[] => readJsonLines(MockCallSchema, file);
 
 /** Counts per kind between two marks (the first mark of each label; the whole file without them). */
-export const summarize = (
-    lines: ObservedLine[],
-    mockCalls: { t: number; method: string }[],
-    from?: string,
-    to?: string,
-): Summary => {
+export const summarize = (lines: ObservedLine[], mockCalls: MockCall[], from?: string, to?: string): Summary => {
     const markAt = (label?: string): number | null => {
         if (!label) return null;
         const m = lines.find(l => l.kind === 'mark' && l.label === label);
@@ -300,7 +311,7 @@ export const summarize = (
             throw new PrepError(
                 `no mark "${label}" (marks: ${
                     lines
-                        .filter(l => l.kind === 'mark')
+                        .filter((l): l is Extract<ObservedLine, { kind: 'mark' }> => l.kind === 'mark')
                         .map(l => l.label)
                         .join(', ') || 'none'
                 })`,
@@ -313,6 +324,7 @@ export const summarize = (
     const a = from ? markAt(from) : (lines.find(l => l.kind === 'info')?.t ?? null);
     const b = markAt(to);
     const inside = (t: number): boolean => (a === null || t >= a) && (b === null || t < b);
+    const texts: Record<string, string> = {};
     const s: Summary = {
         window: { from: a, to: b },
         actions: {},
@@ -321,16 +333,33 @@ export const summarize = (
         mock: {},
         console: [],
         notes: [],
-        text: {},
+        text: texts,
     };
     for (const l of lines) {
-        if (l.kind === 'info' && l.text) s.notes.push(l.text);
+        if (l.kind === 'info') {
+            s.notes.push(l.text);
+            continue;
+        }
         if (!inside(l.t)) continue;
-        if (l.kind === 'action' && l.type) count(s.actions, l.type);
-        if (l.kind === 'state' && l.path) count(s.state, l.path);
-        if (l.kind === 'ws' && l.method) count(s.ws, l.method);
-        if (l.kind === 'console' && l.text) s.console.push(l.text);
-        if (l.kind === 'text' && l.path && s.text) s.text[l.path] = l.text ?? '';
+        switch (l.kind) {
+            case 'action':
+                count(s.actions, l.type);
+                break;
+            case 'state':
+                count(s.state, l.path);
+                break;
+            case 'ws':
+                count(s.ws, l.method);
+                break;
+            case 'console':
+                s.console.push(l.text);
+                break;
+            case 'text':
+                texts[l.path] = l.text;
+                break;
+            case 'mark':
+                break;
+        }
     }
     for (const c of mockCalls) if (inside(c.t)) count(s.mock, c.method);
 
@@ -361,7 +390,7 @@ export const readTexts = async (webUrl: string | null, selectors: string[]): Pro
             selectors.map((sel, i) => {
                 const t: unknown = texts[i];
 
-                return [sel, isStr(t) ? redactText(t) : '(no such element)'];
+                return [sel, typeof t === 'string' ? redactText(t) : '(no such element)'];
             }),
         );
     } finally {
@@ -468,10 +497,12 @@ export const main = async (argv: string[]): Promise<number> => {
                 fs.writeFileSync(p.pid, String(child.pid));
                 for (let i = 0; i < 40 && !fs.readFileSync(p.file, 'utf8').includes('"kind":"info"'); i++)
                     await sleep(250);
-                const info = readLines(p.file, isLine).find(l => l.kind === 'info');
+                const info = readObservedLines(p.file).find(
+                    (l): l is Extract<ObservedLine, { kind: 'info' }> => l.kind === 'info',
+                );
                 if (!info)
                     throw new PrepError(`the observer did not start, see ${path.join(p.dir, `${target}.log`)}`, 1);
-                console.log(`observing ${target} into ${p.file} (${info.text ?? ''})`);
+                console.log(`observing ${target} into ${p.file} (${info.text})`);
 
                 return 0;
             }
@@ -501,8 +532,8 @@ export const main = async (argv: string[]): Promise<number> => {
                 return 0;
             }
             case 'summary': {
-                const calls = w?.backend?.kind === 'mock' && w.backend.calls ? readLines(w.backend.calls, isCall) : [];
-                const s = summarize(readLines(p.file, isLine), calls, o.from, o.to);
+                const calls = w?.backend?.kind === 'mock' && w.backend.calls ? readMockCalls(w.backend.calls) : [];
+                const s = summarize(readObservedLines(p.file), calls, o.from, o.to);
                 if (o.json) console.log(JSON.stringify(s, null, 2));
                 else {
                     const show = (title: string, c: Record<string, number>): void => {

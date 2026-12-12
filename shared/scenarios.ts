@@ -29,13 +29,12 @@ import { z } from 'zod';
 
 import { type Target, TargetSchema, prRevisions } from './builds.ts';
 import { errorMessage } from './errors.ts';
-import { isObj, isStr } from './guards.ts';
 import {
-    type ObservedLine,
     type Summary,
     SummarySchema,
     main as observeMain,
-    readLines,
+    readMockCalls,
+    readObservedLines,
     summarize,
 } from './observe.ts';
 import { KebabIdSchema, formatZodError, parseJson, readJsonFile } from './parse.ts';
@@ -553,17 +552,8 @@ export const record = async (o: {
         await observe(['text', '--work', o.work, '--target', o.target, ...texts.flatMap(t => ['--sel', t])]);
     await observe(['mark', 'end', '--work', o.work, '--target', o.target]);
     const w = readWork(o.work);
-    const lines = readLines(
-        path.join(o.work, 'observe', `${o.target}.jsonl`),
-        (v): v is ObservedLine => isObj(v) && typeof v.t === 'number',
-    );
-    const calls =
-        w?.backend?.kind === 'mock' && w.backend.calls
-            ? readLines(
-                  w.backend.calls,
-                  (v): v is { t: number; method: string } => isObj(v) && typeof v.t === 'number' && isStr(v.method),
-              )
-            : [];
+    const lines = readObservedLines(path.join(o.work, 'observe', `${o.target}.jsonl`));
+    const calls = w?.backend?.kind === 'mock' && w.backend.calls ? readMockCalls(w.backend.calls) : [];
     const s = summarize(lines, calls, 'start', 'end');
     const file = observedFile(o.work, o.id, o.side, o.target);
     fs.mkdirSync(path.dirname(file), { recursive: true });

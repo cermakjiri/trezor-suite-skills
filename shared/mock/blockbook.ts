@@ -23,8 +23,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
 import { errorMessage } from '../errors.ts';
+import { parseIntArg } from '../parse.ts';
 
 export const SYMBOLS = ['eth', 'ltc', 'doge', 'ada', 'trx'] as const;
 export type MockSymbol = (typeof SYMBOLS)[number];
@@ -53,29 +55,45 @@ interface Served {
 /** Above every fixture's best height: the app takes each pushed block as new. */
 const FIRST_BLOCK = 100_000_000;
 
+interface BlockbookMockInstance {
+    start: (s: string) => Promise<void>;
+    url: unknown;
+    mockServer: unknown;
+    sendNewBlockNotification?: unknown;
+}
+type BlockbookMockCtor = new () => BlockbookMockInstance;
+type SendBlockFn = (p: { height: number; hash: string }) => Promise<void>;
+
 const isServer = (v: unknown): v is ServerLike =>
     typeof v === 'object' &&
     v !== null &&
-    typeof (v as ServerLike).emit === 'function' &&
-    typeof (v as ServerLike).close === 'function';
+    'emit' in v &&
+    typeof v.emit === 'function' &&
+    'close' in v &&
+    typeof v.close === 'function' &&
+    'options' in v &&
+    typeof v.options === 'object' &&
+    v.options !== null;
+
+const isMockCtor = (v: unknown): v is BlockbookMockCtor => typeof v === 'function';
+const isSendBlock = (v: unknown): v is SendBlockFn => typeof v === 'function';
+const BackendServerFactorySchema = z.object({
+    create: z.custom<(type: string) => Promise<unknown>>(v => typeof v === 'function'),
+});
 
 const load = async (file: string): Promise<Record<string, unknown>> => {
     const mod: unknown = await import(pathToFileURL(file).href);
-    if (typeof mod !== 'object' || mod === null) throw new Error(`${file} exports nothing`);
+    const parsed = z.record(z.string(), z.unknown()).safeParse(mod);
+    if (!parsed.success) throw new Error(`${file} exports nothing`);
 
-    return mod as Record<string, unknown>;
+    return parsed.data;
 };
 
 const serveBlockbookMock = async (checkout: string, symbol: MockSymbol): Promise<Served> => {
     const mod = await load(path.join(checkout, 'suite', 'e2e', 'support', 'mocks', 'blockBookMock.ts'));
     const Ctor = mod.BlockbookMock;
-    if (typeof Ctor !== 'function') throw new Error('blockBookMock.ts exports no BlockbookMock class');
-    const mock = new (Ctor as new () => {
-        start: (s: string) => Promise<void>;
-        url: unknown;
-        mockServer: unknown;
-        sendNewBlockNotification?: unknown;
-    })();
+    if (!isMockCtor(Ctor)) throw new Error('blockBookMock.ts exports no BlockbookMock class');
+    const mock = new Ctor();
     await mock.start(symbol);
     if (!isServer(mock.mockServer) || typeof mock.url !== 'string')
         throw new Error('BlockbookMock started without a server');
@@ -85,24 +103,22 @@ const serveBlockbookMock = async (checkout: string, symbol: MockSymbol): Promise
         url: mock.url,
         server: mock.mockServer,
         source: 'BlockbookMock',
-        block:
-            typeof send === 'function'
-                ? async (height, hash) => {
-                      await (send as (p: { height: number; hash: string }) => Promise<void>).call(mock, {
-                          height,
-                          hash,
-                      });
-                  }
-                : undefined,
+        ...(isSendBlock(send)
+            ? {
+                  block: async (height: number, hash: string): Promise<void> => {
+                      await send.call(mock, { height, hash });
+                  },
+              }
+            : {}),
     };
 };
 
 const serveFixtures = async (checkout: string, symbol: MockSymbol): Promise<Served> => {
     const srv = await load(path.join(checkout, 'packages', 'e2e-utils', 'src', 'mocks', 'backendServer.ts'));
     const fx = await load(path.join(checkout, 'suite', 'e2e', 'support', 'mocks', FIXTURE_FILES[symbol]));
-    const Server = srv.BackendWebsocketServerMock as { create?: (type: string) => Promise<unknown> } | undefined;
-    if (typeof Server?.create !== 'function') throw new Error('backendServer.ts exports no BackendWebsocketServerMock');
-    const server = await Server.create('blockbook');
+    const factory = BackendServerFactorySchema.safeParse(srv.BackendWebsocketServerMock);
+    if (!factory.success) throw new Error('backendServer.ts exports no BackendWebsocketServerMock');
+    const server = await factory.data.create('blockbook');
     if (!isServer(server) || typeof server.setFixtures !== 'function')
         throw new Error('the backend mock has no server');
     server.setFixtures(fx.fixtures);
@@ -131,8 +147,13 @@ if (import.meta.main) {
         },
     });
     const symbol = SYMBOLS.find(s => s === v.symbol);
-    const minutes = Number(v.minutes);
-    if (!v.checkout || !v.out || !symbol || !Number.isInteger(minutes) || minutes < 1) {
+    let minutes: number;
+    try {
+        minutes = parseIntArg(v.minutes, '--minutes', { default: 180, min: 1 });
+    } catch {
+        minutes = 0;
+    }
+    if (!v.checkout || !v.out || !symbol || minutes < 1) {
         console.error(`usage: blockbook.ts --checkout <dir> --symbol ${SYMBOLS.join('|')} --out <dir> [--minutes N]`);
         process.exit(2);
     }

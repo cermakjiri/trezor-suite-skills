@@ -198,4 +198,21 @@ describe('the observer', () => {
         assert.deepEqual(s.mock, { getInfo: 1 });
         assert.deepEqual(s.actions, { 'a/sync': 1 });
     });
+    test('readObservedLines skips malformed lines missing discriminated-union fields', () => {
+        const f = path.join(dir, 'obs.jsonl');
+        fs.writeFileSync(
+            f,
+            [
+                JSON.stringify({ t: 1, kind: 'action', type: 'a/ok' }),
+                JSON.stringify({ t: 2, kind: 'action' }), // missing type
+                JSON.stringify({ t: 3, kind: 'unknown-kind', text: 'x' }),
+                JSON.stringify({ t: 4, kind: 'mark', label: 'done' }),
+                '{"t":5',
+            ].join('\n'),
+        );
+        assert.deepEqual(observe.readObservedLines(f), [
+            { t: 1, kind: 'action', type: 'a/ok' },
+            { t: 4, kind: 'mark', label: 'done' },
+        ]);
+    });
 });

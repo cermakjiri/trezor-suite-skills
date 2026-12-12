@@ -13,8 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { type Cdp, type TargetInfo, attach, browserWsUrl, connectCdp, targetsOf } from './cdp.ts';
-import { errorMessage } from './errors.ts';
+import { type Cdp, type TargetInfo, TargetInfoSchema, attach, browserWsUrl, connectCdp, targetsOf } from './cdp.ts';
+import { PrepError, errorMessage } from './errors.ts';
+import { parsePortArg } from './parse.ts';
 
 export interface KeeperOptions {
     port: number;
@@ -66,8 +67,8 @@ export const keep = async (o: KeeperOptions): Promise<void> => {
         return p;
     };
     cdp.on('Target.targetCreated', p => {
-        const t = p.targetInfo as TargetInfo | undefined;
-        if (t) void setUp(t);
+        const parsed = TargetInfoSchema.safeParse(p.targetInfo);
+        if (parsed.success) void setUp(parsed.data);
     });
     cdp.on('Target.targetDestroyed', p => {
         if (typeof p.targetId === 'string') sessions.delete(p.targetId);
@@ -104,11 +105,18 @@ if (import.meta.main) {
         );
         process.exit(2);
     }
+    let port: number;
+    try {
+        port = parsePortArg(v.port);
+    } catch (e) {
+        console.error(errorMessage(e));
+        process.exit(e instanceof PrepError ? e.exitCode : 2);
+    }
     fs.mkdirSync(v.out, { recursive: true });
     const pidFile = path.join(v.out, 'keeper.pid');
     fs.writeFileSync(pidFile, String(process.pid));
     try {
-        await keep({ port: Number(v.port), init: v.init, block: v.block, navigate: v.navigate });
+        await keep({ port, init: v.init, block: v.block, navigate: v.navigate });
     } catch (e) {
         console.error(`FATAL: ${errorMessage(e)}`);
         process.exitCode = 1;

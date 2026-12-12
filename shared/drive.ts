@@ -7,8 +7,10 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { z } from 'zod';
 
 import { errorMessage } from './errors.ts';
+import { formatZodError } from './parse.ts';
 import { connect as tenvConnect } from './tenv.ts';
 import { PrepError } from './worktree.ts';
 
@@ -43,6 +45,8 @@ export interface Browser {
 interface Chromium {
     connectOverCDP: (endpoint: string) => Promise<Browser>;
 }
+const isChromium = (v: unknown): v is Chromium =>
+    typeof v === 'object' && v !== null && 'connectOverCDP' in v && typeof v.connectOverCDP === 'function';
 
 const playwrightOf = (checkout: string): Chromium => {
     let pw: unknown;
@@ -51,10 +55,10 @@ const playwrightOf = (checkout: string): Chromium => {
     } catch (e) {
         throw new PrepError(`no Playwright in ${checkout}/node_modules (${errorMessage(e)})`, 2);
     }
-    if (typeof pw !== 'object' || pw === null || !('chromium' in pw))
+    if (typeof pw !== 'object' || pw === null || !('chromium' in pw) || !isChromium(pw.chromium))
         throw new PrepError(`${checkout}'s playwright has no chromium`, 2);
 
-    return (pw as { chromium: Chromium }).chromium;
+    return pw.chromium;
 };
 
 export interface App {
@@ -81,8 +85,15 @@ export const connectApp = async (checkout: string, webUrl: string | null, timeou
 
 // ------------------------------------------------------------------ the automation tools
 /** Runs a suite.* tool in the page; asks again while the tools' chunk is still loading (up to 30 s). */
-export const suiteTool = async <T = unknown>(page: Page, name: string, params: object = {}): Promise<T> =>
-    (await page.evaluate(`(async () => {
+export async function suiteTool(page: Page, name: string, params?: object): Promise<unknown>;
+export async function suiteTool<S extends z.ZodType>(
+    page: Page,
+    name: string,
+    params: object,
+    schema: S,
+): Promise<z.infer<S>>;
+export async function suiteTool(page: Page, name: string, params: object = {}, schema?: z.ZodType): Promise<unknown> {
+    const raw = await page.evaluate(`(async () => {
         for (let i = 0; i < 60; i++) {
             const groups = [];
             const event = new CustomEvent('devtoolstooldiscovery');
@@ -93,14 +104,22 @@ export const suiteTool = async <T = unknown>(page: Page, name: string, params: o
             await new Promise(resolve => setTimeout(resolve, 500));
         }
         throw new Error('no ${name} tool: the automation tools gate is off');
-    })()`)) as T;
+    })()`);
+    if (!schema) return raw;
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) throw new PrepError(`${name} returned unexpected shape: ${formatZodError(parsed.error)}`, 1);
+
+    return parsed.data;
+}
 
 /**
  * Runs `body` in the page with `state` bound to the live Redux state (suite.services' store), returning only what
  * the body returns: a projection computed in the page instead of a whole slice serialized and sent over CDP.
  */
-export const projectState = async <T = unknown>(page: Page, body: string): Promise<T> =>
-    (await page.evaluate(`(() => {
+export async function projectState(page: Page, body: string): Promise<unknown>;
+export async function projectState<S extends z.ZodType>(page: Page, body: string, schema: S): Promise<z.infer<S>>;
+export async function projectState(page: Page, body: string, schema?: z.ZodType): Promise<unknown> {
+    const raw = await page.evaluate(`(() => {
         const groups = [];
         const event = new CustomEvent('devtoolstooldiscovery');
         event.respondWith = group => groups.push(group);
@@ -109,13 +128,37 @@ export const projectState = async <T = unknown>(page: Page, body: string): Promi
         if (!tool) throw new Error('no suite.services tool: the automation tools gate is off');
         const state = tool.execute({ name: 'store' }).getState();
         ${body}
-    })()`)) as T;
+    })()`);
+    if (!schema) return raw;
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success)
+        throw new PrepError(`projectState returned unexpected shape: ${formatZodError(parsed.error)}`, 1);
+
+    return parsed.data;
+}
 
 export const dispatch = (page: Page, action: { type: string; payload?: unknown }): Promise<unknown> =>
     suiteTool(page, 'suite.dispatch', { action });
 /** A state path's value; up to 4 MB of JSON (a discovered all-all wallet's accounts are ~200 KB). */
-export const readState = async <T = unknown>(page: Page, statePath: string, maxChars = 4 << 20): Promise<T> =>
-    (await suiteTool<{ value: T }>(page, 'suite.state', { path: statePath, maxChars })).value;
+export async function readState(page: Page, statePath: string, maxChars?: number): Promise<unknown>;
+export async function readState<S extends z.ZodType>(
+    page: Page,
+    statePath: string,
+    schema: S,
+    maxChars?: number,
+): Promise<z.infer<S>>;
+export async function readState(
+    page: Page,
+    statePath: string,
+    schemaOrMax?: z.ZodType | number,
+    maxChars = 4 << 20,
+): Promise<unknown> {
+    const schema = typeof schemaOrMax === 'number' || schemaOrMax === undefined ? z.unknown() : schemaOrMax;
+    const limit = typeof schemaOrMax === 'number' ? schemaOrMax : maxChars;
+    const res = await suiteTool(page, 'suite.state', { path: statePath, maxChars: limit }, z.object({ value: schema }));
+
+    return res.value;
+}
 
 /** Polls `check` until it holds (true) or the time is up; returns whether it held. */
 export const until = async (check: () => Promise<boolean>, timeoutMs: number, everyMs = 500): Promise<boolean> => {
@@ -255,11 +298,13 @@ export const onboard = async (page: Page, model: string, log: Log = say): Promis
     log('onboarded');
 };
 
+const DiscoveryStateSchema = z.record(z.string(), z.object({ status: z.exactOptional(z.unknown()) })).nullable();
+
 /** Resolves once every discovery is complete (an object keyed by device state, not an array). */
 export const waitForDiscovery = async (page: Page, timeoutMs = 180000): Promise<void> => {
     const done = await until(
         async () => {
-            const discovery = await readState<Record<string, { status?: unknown }>>(page, 'wallet.discovery');
+            const discovery = await readState(page, 'wallet.discovery', DiscoveryStateSchema.optional());
             const statuses = Object.values(discovery ?? {}).map(d => d.status);
 
             return statuses.length > 0 && statuses.every(s => s === 'complete');

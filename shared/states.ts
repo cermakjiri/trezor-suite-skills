@@ -427,16 +427,17 @@ export const seedPayload = (state: SuiteState): SeedPayload => {
 };
 
 // ------------------------------------------------------------------ applying
-export interface StateCheck {
+export const StateCheckSchema = z.object({
     /** accounts per wallet and network, e.g. { "0/eth": 1 } */
-    accounts: Record<string, number>;
-    devices: number;
-    selectedDevice: boolean;
-    route: string | null;
-}
+    accounts: z.record(z.string(), z.number()),
+    devices: z.number(),
+    selectedDevice: z.boolean(),
+    route: z.string().nullable(),
+});
+export type StateCheck = z.infer<typeof StateCheckSchema>;
 /** What the app holds after applying, counted in the page: counts only, never descriptors or balances. */
 export const checkApplied = (page: Page): Promise<StateCheck> =>
-    projectState<StateCheck>(
+    projectState(
         page,
         `const sessions = (state.device.devices ?? []).map(d => d.state?.staticSessionId);
         const accounts = {};
@@ -453,6 +454,7 @@ export const checkApplied = (page: Page): Promise<StateCheck> =>
             selectedDevice: !!state.device.selectedDevice,
             route: typeof name === 'string' ? name : null,
         };`,
+        StateCheckSchema,
     );
 
 export interface ExpectedAccounts {
@@ -570,6 +572,8 @@ const prepareBackend = async (o: ApplyOptions, w: Work, state: SuiteState, clone
     }
 };
 
+const SeedResultSchema = z.object({ selectedDevice: z.boolean(), unknownKeys: z.array(z.string()) });
+
 /** Seed mode: the networks and their backend, then the remembered wallets through suite.seed, then Home. */
 const seedInto = async (
     page: Page,
@@ -578,11 +582,7 @@ const seedInto = async (
 ): Promise<void> => {
     await waitForHydration(page);
     await setNetworks(page, state.networks, backend);
-    const seeded = await suiteTool<{ selectedDevice: boolean; unknownKeys: string[] }>(
-        page,
-        'suite.seed',
-        seedPayload(state),
-    );
+    const seeded = await suiteTool(page, 'suite.seed', seedPayload(state), SeedResultSchema);
     if (!seeded.selectedDevice || seeded.unknownKeys.length)
         throw new PrepError(
             `suite.seed: selected ${seeded.selectedDevice}, unknown keys ${seeded.unknownKeys.join(', ')}`,

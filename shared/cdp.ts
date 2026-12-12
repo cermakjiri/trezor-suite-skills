@@ -4,34 +4,58 @@
  * the MCP's.
  */
 
-export interface TargetInfo {
-    targetId: string;
-    type: string;
-    url: string;
-    attached?: boolean;
-}
-type Params = Record<string, unknown>;
+import { z } from 'zod';
+
+export const TargetInfoSchema = z.object({
+    targetId: z.string(),
+    type: z.string(),
+    url: z.string(),
+    attached: z.exactOptional(z.boolean()),
+});
+export type TargetInfo = z.infer<typeof TargetInfoSchema>;
+
+const ParamsSchema = z.record(z.string(), z.unknown());
+type Params = z.infer<typeof ParamsSchema>;
 type Listener = (params: Params, sessionId: string | undefined) => void;
+
+const VersionSchema = z.object({ webSocketDebuggerUrl: z.string() });
+const CdpMessageSchema = z.object({
+    id: z.exactOptional(z.number()),
+    sessionId: z.exactOptional(z.string()),
+    error: z.exactOptional(z.object({ message: z.unknown() })),
+    result: z.exactOptional(ParamsSchema),
+    method: z.exactOptional(z.string()),
+    params: z.exactOptional(ParamsSchema),
+});
+const TargetsResultSchema = z.object({ targetInfos: z.array(TargetInfoSchema) });
+const AttachResultSchema = z.object({ sessionId: z.string() });
+const EvaluateResultSchema = z.object({
+    result: z.exactOptional(z.object({ value: z.unknown() })),
+    exceptionDetails: z.exactOptional(
+        z.object({
+            text: z.unknown(),
+            exception: z.exactOptional(z.object({ description: z.exactOptional(z.string()) })),
+        }),
+    ),
+});
 
 export class CdpError extends Error {}
 
 export interface Cdp {
-    send: <T = Params>(method: string, params?: Params, sessionId?: string) => Promise<T>;
+    send: (method: string, params?: Params, sessionId?: string) => Promise<Params>;
     on: (method: string, fn: Listener) => () => void;
     close: () => void;
     /** settles when the browser connection closes (the app quit, or close()) */
     closed: Promise<void>;
 }
 
-const isObject = (v: unknown): v is Params => typeof v === 'object' && v !== null && !Array.isArray(v);
-
 /** The browser's websocket URL from /json/version, or null when nothing answers on the port. */
 export const browserWsUrl = async (port = 9222, timeoutMs = 3000): Promise<string | null> => {
     try {
         const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
-        const body: unknown = await r.json();
+        const body = VersionSchema.safeParse(await r.json());
 
-        return isObject(body) && typeof body.webSocketDebuggerUrl === 'string' ? body.webSocketDebuggerUrl : null;
+        return body.success ? body.data.webSocketDebuggerUrl : null;
     } catch {
         return null;
     }
@@ -54,15 +78,15 @@ export const connectCdp = (wsUrl: string, timeoutMs = 10000): Promise<Cdp> =>
         ws.addEventListener('open', () => {
             clearTimeout(timer);
             resolve({
-                send: <T = Params>(method: string, params: Params = {}, sessionId?: string): Promise<T> =>
-                    new Promise<T>((res, rej) => {
+                send: (method: string, params: Params = {}, sessionId?: string): Promise<Params> =>
+                    new Promise<Params>((res, rej) => {
                         if (ws.readyState !== WebSocket.OPEN) {
                             rej(new CdpError(`${method}: the CDP connection is closed`));
 
                             return;
                         }
                         const id = nextId++;
-                        pending.set(id, { resolve: v => res(v as T), reject: rej, method });
+                        pending.set(id, { resolve: res, reject: rej, method });
                         ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
                     }),
                 on: (method, fn) => {
@@ -77,26 +101,27 @@ export const connectCdp = (wsUrl: string, timeoutMs = 10000): Promise<Cdp> =>
             });
         });
         ws.addEventListener('message', ev => {
-            let msg: unknown;
+            let raw: unknown;
             try {
-                msg = JSON.parse(String(ev.data));
+                raw = JSON.parse(String(ev.data));
             } catch {
                 return;
             }
-            if (!isObject(msg)) return;
-            const sessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
-            if (typeof msg.id === 'number') {
+            const parsed = CdpMessageSchema.safeParse(raw);
+            if (!parsed.success) return;
+            const msg = parsed.data;
+            if (msg.id !== undefined) {
                 const p = pending.get(msg.id);
                 if (!p) return;
                 pending.delete(msg.id);
-                if (isObject(msg.error)) p.reject(new CdpError(`${p.method}: ${String(msg.error.message)}`));
-                else p.resolve(isObject(msg.result) ? msg.result : {});
+                if (msg.error) p.reject(new CdpError(`${p.method}: ${String(msg.error.message)}`));
+                else p.resolve(msg.result ?? {});
 
                 return;
             }
-            if (typeof msg.method === 'string') {
-                const params = isObject(msg.params) ? msg.params : {};
-                for (const fn of listeners.get(msg.method) ?? []) fn(params, sessionId);
+            if (msg.method !== undefined) {
+                const params = msg.params ?? {};
+                for (const fn of listeners.get(msg.method) ?? []) fn(params, msg.sessionId);
             }
         });
         ws.addEventListener('close', () => {
@@ -111,25 +136,17 @@ export const connectCdp = (wsUrl: string, timeoutMs = 10000): Promise<Cdp> =>
     });
 
 export const targetsOf = async (cdp: Cdp): Promise<TargetInfo[]> => {
-    const r = await cdp.send<{ targetInfos?: unknown }>('Target.getTargets');
+    const r = TargetsResultSchema.safeParse(await cdp.send('Target.getTargets'));
 
-    return Array.isArray(r.targetInfos)
-        ? r.targetInfos.filter(
-              (t): t is TargetInfo =>
-                  isObject(t) &&
-                  typeof t.targetId === 'string' &&
-                  typeof t.type === 'string' &&
-                  typeof t.url === 'string',
-          )
-        : [];
+    return r.success ? r.data.targetInfos : [];
 };
 
 /** A flat session on a target (its CDP sessionId). */
 export const attach = async (cdp: Cdp, targetId: string): Promise<string> => {
-    const r = await cdp.send<{ sessionId?: unknown }>('Target.attachToTarget', { targetId, flatten: true });
-    if (typeof r.sessionId !== 'string') throw new CdpError(`attaching to ${targetId} gave no session`);
+    const r = AttachResultSchema.safeParse(await cdp.send('Target.attachToTarget', { targetId, flatten: true }));
+    if (!r.success) throw new CdpError(`attaching to ${targetId} gave no session`);
 
-    return r.sessionId;
+    return r.data.sessionId;
 };
 
 /** Runtime.evaluate by value; throws with the page's exception text. */
@@ -139,19 +156,20 @@ export const evaluate = async (
     expression: string,
     timeoutMs = 30000,
 ): Promise<unknown> => {
-    const r = await cdp.send<{ result?: unknown; exceptionDetails?: unknown }>(
-        'Runtime.evaluate',
-        { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs },
-        sessionId,
+    const r = EvaluateResultSchema.safeParse(
+        await cdp.send(
+            'Runtime.evaluate',
+            { expression, awaitPromise: true, returnByValue: true, timeout: timeoutMs },
+            sessionId,
+        ),
     );
-    if (isObject(r.exceptionDetails)) {
-        const ex = r.exceptionDetails.exception;
-        const text =
-            isObject(ex) && typeof ex.description === 'string' ? ex.description : String(r.exceptionDetails.text);
+    if (!r.success) return undefined;
+    if (r.data.exceptionDetails) {
+        const text = r.data.exceptionDetails.exception?.description ?? String(r.data.exceptionDetails.text);
         throw new CdpError(text);
     }
 
-    return isObject(r.result) ? r.result.value : undefined;
+    return r.data.result?.value;
 };
 
 /** The Suite page among the targets: the web app on its localhost port, or the desktop renderer. */
