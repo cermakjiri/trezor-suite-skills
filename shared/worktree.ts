@@ -22,6 +22,7 @@
  *        [--retry transient|any] [--repair-manifests] [--log FILE] [--global-folder DIR] [--registry URL]
  *        [--proxy auto|always] [--concurrency N] [--seed DIR] [--keep-fetched DIR] [--dry-run]
  *   node worktree.ts message-system --repo DIR [--script sign-config|build:lib] [--log FILE] [--dry-run]
+ *   node worktree.ts linked --repo DIR      exit 0 when an install there links node_modules (now or by its settings)
  *   node worktree.ts seed-worktree --from MAIN --to WORKTREE [--dry-run]
  *   node worktree.ts clone --from CHECKOUT --to DEST
  *   node worktree.ts fetch --repo DIR -- <git fetch arguments>
@@ -299,7 +300,7 @@ export interface InstallOptions {
     online?: Record<string, string>;
     /** caches whose zips seed the checkout's before installing */
     seedFrom?: string[];
-    /** the cache folder yarn uses, which seedFrom and keepFetchedIn act on (default: the checkout's, projectCache) */
+    /** the cache folder yarn uses, which seedFrom and keepFetchedIn act on (default: the one yarn's settings name) */
     cacheDir?: string;
     /** where zips an install added to the project's cache are kept (fetched, or written from yarn's mirror) */
     keepFetchedIn?: string | null;
@@ -359,17 +360,52 @@ export const spawnStep = (cmd: string, argv: string[], o: SpawnOptions): ChildPr
 };
 
 /** Run yarn without blocking the event loop; its output goes to logFile (or is collected) and comes back with the code. */
-const runYarn = (
-    o: Pick<InstallOptions, 'repo' | 'node' | 'baseEnv' | 'env'>,
-    argv: string[],
-    extraEnv: Record<string, string>,
-    logFile: string | null,
-): Promise<{ code: number; out: string }> => {
+type YarnRun = Pick<InstallOptions, 'repo' | 'node' | 'baseEnv' | 'env'>;
+const yarnEnv = (o: YarnRun, extraEnv: Record<string, string>): NodeJS.ProcessEnv => {
     const env: NodeJS.ProcessEnv = { ...(o.baseEnv ?? process.env) };
     for (const [k, v] of Object.entries({ ...o.env, ...extraEnv })) {
         if (v === null || v === undefined) delete env[k];
         else env[k] = v;
     }
+
+    return env;
+};
+/**
+ * A yarn setting as an install in this environment sees it: the checkout's .yarnrc.yml, a parent folder's (e.g.
+ * ~/dev/satoshilabs/.yarnrc.yml), YARN_* variables. null when yarn cannot say.
+ */
+export const yarnConfig = (o: YarnRun, key: string): string | null => {
+    try {
+        const r = spawnSync(o.node ?? process.execPath, [yarnPathOf(o.repo), 'config', 'get', key], {
+            cwd: o.repo,
+            env: yarnEnv(o, {}),
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+
+        return (r.status === 0 && r.stdout.trim()) || null;
+    } catch {
+        return null;
+    }
+};
+/** A checkout whose install links node_modules files: it is linked already, or yarn's settings link it. */
+export const linkedTree = (repo: string): boolean => {
+    try {
+        const state = fs.readFileSync(path.join(repo, 'node_modules', '.yarn-state.yml'), 'utf8');
+        if (/^\s+nmMode: hardlinks-global$/m.test(state)) return true;
+    } catch {
+        // not installed
+    }
+
+    return yarnConfig({ repo }, 'nmMode') === 'hardlinks-global';
+};
+const runYarn = (
+    o: YarnRun,
+    argv: string[],
+    extraEnv: Record<string, string>,
+    logFile: string | null,
+): Promise<{ code: number; out: string }> => {
+    const env = yarnEnv(o, extraEnv);
 
     return new Promise(resolve => {
         let out = '';
@@ -433,17 +469,21 @@ export const yarnInstall = async (o: InstallOptions): Promise<InstallResult> => 
         out: '',
         logFile: null,
     };
+    // a parent .yarnrc.yml or YARN_CACHE_FOLDER can put it outside the checkout: seeds go where yarn reads
+    const cache =
+        o.cacheDir ??
+        (o.seedFrom?.length || o.keepFetchedIn ? yarnConfig(o, 'cacheFolder') : null) ??
+        projectCache(o.repo);
     if (o.dryRun) {
         log(
             `would run: ${o.offlineFirst ? `YARN_ENABLE_NETWORK=0 yarn ${argv.join(' ')}, then online on ${o.fallback ?? 'yn0080'}` : `yarn ${argv.join(' ')}`}` +
                 ` (${attempts} online attempt${attempts > 1 ? 's' : ''}, retrying ${o.retry ?? 'transient'} failures)` +
-                `${o.seedFrom?.length ? `; seed zips from ${o.seedFrom.join(', ')} into ${o.cacheDir ?? projectCache(o.repo)}` : ''}${o.keepFetchedIn ? `; keep fetched zips in ${o.keepFetchedIn}` : ''}` +
+                `${o.seedFrom?.length ? `; seed zips from ${o.seedFrom.join(', ')} into ${cache}` : ''}${o.keepFetchedIn ? `; keep fetched zips in ${o.keepFetchedIn}` : ''}` +
                 `${o.repairManifests ? '; put back manifests yarn only reformats' : ''}`,
         );
 
         return { ...res, ok: true };
     }
-    const cache = o.cacheDir ?? projectCache(o.repo);
     for (const from of o.seedFrom ?? []) res.seeded += seedCache(o.repo, from, cache);
     const before = zipsIn(cache);
     let r = { code: -1, out: '' };
@@ -601,6 +641,7 @@ const USAGE = `usage: node worktree.ts <command> (see the header of shared/workt
           --link: node_modules files link to the worktrees' store and the zips are shared, as a parent .yarnrc.yml
           sets them (--global-folder, default ~/.local/share/yarn-worktrees/global; zips in …/zips)
   message-system --repo DIR [--script sign-config|build:lib] [--log FILE] [--dry-run]
+  linked --repo DIR                 exit 0 when an install there links node_modules files (now or by its settings)
   seed-worktree --from MAIN --to WORKTREE [--dry-run]
   clone --from CHECKOUT --to DEST
   fetch --repo DIR -- <git fetch arguments>`;
@@ -741,6 +782,12 @@ export const main = async (argv: string[]): Promise<number> => {
                 if (r === 'skipped') say(`no ${v.script} script at this revision: skipped`);
 
                 return 0;
+            }
+            case 'linked': {
+                const linked = linkedTree(repo);
+                say(linked ? 'linked' : 'classic');
+
+                return linked ? 0 : 1;
             }
             case 'seed-worktree':
                 if (!v.from || !v.to) break;

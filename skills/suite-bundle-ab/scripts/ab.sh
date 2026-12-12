@@ -264,10 +264,11 @@ yarn_install() { # why
   # and cannot finish inside the Claude sandbox; they stay pending until the next plain yarn install.
   say "yarn install --immutable --mode=skip-build ($1)"
   # A checkout whose node_modules files link to the worktrees' store (shared/worktree.ts install
-  # --link) stays linked: a classic install would write all ~5 GiB of them again.
+  # --link), or whose yarn settings link them (a parent .yarnrc.yml), is installed linked: a classic
+  # install would write all ~5 GiB of them again, and a store in $OUT would cost 4.4 GiB a run.
   local -a online link
   link=()
-  if grep -q '^  nmMode: hardlinks-global' "$REPO/node_modules/.yarn-state.yml" 2>/dev/null; then link=(--link); fi
+  if shared_node worktree linked --repo "$REPO" > /dev/null; then link=(--link); fi
   # Inside the Claude sandbox Yarn ignores HTTP(S)_PROXY, defaults to a non-allowlisted registry and
   # cannot write its global folder; these are inert elsewhere because no proxy is set. --link brings
   # its own global folder, which the sandbox lets it write.
@@ -280,16 +281,15 @@ yarn_install() { # why
   # node_modules was cloned rather than installed has a nearly empty .yarn/cache, so the fetch step
   # would download every package again. The install seeds the cache it uses with the main checkout's
   # zips (clonefile copies, no extra space): this worktree's, where yarn drops the ones this lockfile
-  # does not use, or with --link the shared zips folder, which yarn never cleans; what is still
-  # missing is fetched into it, which is writable even inside the Claude sandbox.
+  # does not use, or the one its settings name (shared/worktree.ts asks yarn), e.g. the shared zips
+  # folder, which yarn never cleans; what is still missing is fetched into it, which is writable even
+  # inside the Claude sandbox.
   local -a seed
   seed=()
-  if [ -z "${YARN_CACHE_FOLDER:-}" ]; then
-    local common_dir main_cache
-    common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
-    main_cache="$(dirname "$common_dir")/.yarn/cache"
-    if [ "$common_dir" != "$REPO/.git" ] && [ -d "$main_cache" ]; then seed=(--seed "$main_cache"); fi
-  fi
+  local common_dir main_cache
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  main_cache="$(dirname "$common_dir")/.yarn/cache"
+  if [ "$common_dir" != "$REPO/.git" ] && [ -d "$main_cache" ]; then seed=(--seed "$main_cache"); fi
   # The sandbox proxy aborts tarball streams at random ("ReadError: The server aborted pending
   # request"); every tarball that did arrive stays in the cache, so up to five attempts make progress
   # (shared/worktree.ts). Yarn rewrites some workspace manifests on install (e.g. a one-line

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
-import { keepFetched, seedCache, zipsIn } from '../worktree.ts';
+import { keepFetched, linkedTree, seedCache, yarnInstall, zipsIn } from '../worktree.ts';
 
 describe('yarn cache zips', () => {
     let root = '';
@@ -47,5 +47,48 @@ describe('yarn cache zips', () => {
         fs.writeFileSync(path.join(zips, 'b.zip'), 'b');
         assert.equal(keepFetched(repo, kept, before, zips), 1);
         assert.equal(fs.readFileSync(path.join(kept, 'b.zip'), 'utf8'), 'b');
+    });
+    /** A checkout whose yarn answers `config get <key>` from FAKE_<key> and installs nothing. */
+    const fakeYarnRepo = (name: string): string => {
+        const repo = path.join(root, name);
+        fs.mkdirSync(repo, { recursive: true });
+        fs.writeFileSync(path.join(repo, '.yarnrc.yml'), 'yarnPath: fake-yarn.cjs\n');
+        fs.writeFileSync(
+            path.join(repo, 'fake-yarn.cjs'),
+            'const [cmd, sub, key] = process.argv.slice(2);\n' +
+                "if (cmd === 'config' && sub === 'get') console.log(process.env[`FAKE_${key}`] ?? 'undefined');\n",
+        );
+
+        return repo;
+    };
+    test('an install seeds the cache folder yarn names, wherever a parent .yarnrc.yml puts it', async () => {
+        const from = path.join(root, 'from-main');
+        const shared = path.join(root, 'shared-zips');
+        fs.mkdirSync(from);
+        fs.writeFileSync(path.join(from, 'c.zip'), 'c');
+        const repo = fakeYarnRepo('parent-rc');
+        const r = await yarnInstall({ repo, seedFrom: [from], env: { FAKE_cacheFolder: shared }, log: () => {} });
+        assert.ok(r.ok);
+        assert.equal(r.seeded, 1);
+        assert.ok(fs.existsSync(path.join(shared, 'c.zip')) && !fs.existsSync(path.join(repo, '.yarn', 'cache')));
+    });
+    test('a checkout is linked when its node_modules are, or when yarn settings link them', () => {
+        const repo = fakeYarnRepo('linked');
+        const env = { ...process.env };
+        try {
+            process.env.FAKE_nmMode = 'classic';
+            assert.equal(linkedTree(repo), false);
+            process.env.FAKE_nmMode = 'hardlinks-global';
+            assert.equal(linkedTree(repo), true);
+            process.env.FAKE_nmMode = 'classic';
+            fs.mkdirSync(path.join(repo, 'node_modules'));
+            fs.writeFileSync(
+                path.join(repo, 'node_modules', '.yarn-state.yml'),
+                '__metadata:\n  version: 1\n  nmMode: hardlinks-global\n',
+            );
+            assert.equal(linkedTree(repo), true);
+        } finally {
+            process.env = env;
+        }
     });
 });
