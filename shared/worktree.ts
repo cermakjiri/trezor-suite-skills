@@ -185,33 +185,43 @@ export const seedWorktree = (main: string, wt: string, log: Log = say, dryRun = 
 // ------------------------------------------------------------------ yarn cache zips
 export const zipsIn = (dir: string): Set<string> =>
     new Set(exists(dir) ? fs.readdirSync(dir).filter(f => f.endsWith('.zip')) : []);
+/**
+ * Copies files of `from` into `to` as APFS clones, which share their blocks until one changes. Node cannot clone on
+ * macOS: `COPYFILE_FICLONE` copies every byte there (a clone's 3,500 zips took 1.3 GiB, 2026-12-12) and
+ * `COPYFILE_FICLONE_FORCE` fails with ENOSYS, so `cp -c` clones in batches; elsewhere, or when it fails (not APFS),
+ * copyFileSync, which clones where the system can.
+ */
+export const cloneFiles = (from: string, to: string, names: readonly string[]): void => {
+    const BATCH = 256;
+    for (let i = 0; i < names.length; i += BATCH) {
+        const batch = names.slice(i, i + BATCH);
+        const cloned =
+            process.platform === 'darwin' &&
+            spawnSync('cp', ['-c', ...batch.map(f => path.join(from, f)), to], { stdio: 'ignore' }).status === 0;
+        if (cloned) continue;
+        for (const f of batch) fs.copyFileSync(path.join(from, f), path.join(to, f), fs.constants.COPYFILE_FICLONE);
+    }
+};
 /** Copy (APFS clone) the zips `from` has and the checkout's cache lacks; yarn's cache files are content-addressed. */
 export const seedCache = (repo: string, from: string): number => {
     const own = path.join(repo, '.yarn', 'cache');
-    // a checkout without an offline cache (fresh clone, cache cleaned) has no .yarn/cache: copyFileSync would throw
+    // a checkout without an offline cache (fresh clone, cache cleaned) has no .yarn/cache: a copy into it would throw
     fs.mkdirSync(own, { recursive: true });
     const have = zipsIn(own);
-    let n = 0;
-    for (const f of zipsIn(from)) {
-        if (have.has(f)) continue;
-        fs.copyFileSync(path.join(from, f), path.join(own, f), fs.constants.COPYFILE_FICLONE);
-        n += 1;
-    }
+    const missing = [...zipsIn(from)].filter(f => !have.has(f));
+    cloneFiles(from, own, missing);
 
-    return n;
+    return missing.length;
 };
 /** Keep the zips an install fetched (not in `except`, not yet in `to`) for the next clones. */
 export const keepFetched = (repo: string, to: string, except: Set<string>): number => {
     fs.mkdirSync(to, { recursive: true });
     const there = zipsIn(to);
-    let n = 0;
-    for (const f of zipsIn(path.join(repo, '.yarn', 'cache'))) {
-        if (except.has(f) || there.has(f)) continue;
-        fs.copyFileSync(path.join(repo, '.yarn', 'cache', f), path.join(to, f), fs.constants.COPYFILE_FICLONE);
-        n += 1;
-    }
+    const own = path.join(repo, '.yarn', 'cache');
+    const fetched = [...zipsIn(own)].filter(f => !except.has(f) && !there.has(f));
+    cloneFiles(own, to, fetched);
 
-    return n;
+    return fetched.length;
 };
 
 // ------------------------------------------------------------------ install
@@ -249,7 +259,7 @@ export interface InstallOptions {
     online?: Record<string, string>;
     /** caches whose zips seed the checkout's before installing */
     seedFrom?: string[];
-    /** where zips an online install fetched are kept */
+    /** where zips an install added to the project's cache are kept (fetched, or written from yarn's mirror) */
     keepFetchedIn?: string | null;
     /** put back the package.json files yarn only reformatted (tracked changes would fail a build's clean-tree check) */
     repairManifests?: boolean;
@@ -420,8 +430,10 @@ export const yarnInstall = async (o: InstallOptions): Promise<InstallResult> => 
                 `yarn install attempt ${attempt} failed: ${(r.out.match(/YN\d+[^\n]*|ReadError[^\n]*|Error[^\n]*/) ?? ['network'])[0].slice(0, 160)} — retrying`,
             );
         }
-        if (o.keepFetchedIn) res.kept = keepFetched(o.repo, o.keepFetchedIn, before);
     }
+    // offline too: zips yarn took from its mirror are named otherwise there, so it wrote them into the project's cache;
+    // kept, the next clone gets them as clones (1.3 GiB a clone of the main checkout, 2026-12-12)
+    if (o.keepFetchedIn && (goOnline || r.code === 0)) res.kept = keepFetched(o.repo, o.keepFetchedIn, before);
     res.out = r.out;
     res.ok = r.code === 0;
     if (res.ok && o.repairManifests) res.repaired = repairManifests(o.repo);
