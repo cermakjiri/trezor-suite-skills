@@ -14,7 +14,7 @@ SHARED_NODE_OK="${SHARED_NODE_OK:-}"
 
 shared_node_check() {
   [ -z "$SHARED_NODE_OK" ] || return 0
-  [ -n "$SHARED_NODE" ] || { echo "FATAL: no node on PATH (the suite skills need Node >= 22.18)" >&2; exit 3; }
+  [ -n "$SHARED_NODE" ] || { echo "FATAL: no node on PATH (the suite skills need Node >= 26.14.0)" >&2; exit 3; }
   "$SHARED_NODE" "$SHARED/node-version.mjs" || exit 3
   SHARED_NODE_OK=1
 }

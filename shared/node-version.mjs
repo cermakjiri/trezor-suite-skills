@@ -1,10 +1,10 @@
 // Node version preflight for shared/. Plain JavaScript on purpose: it has to run, and fail with a clear message, on a
-// Node too old to strip the types from shared/*.ts (type stripping is on by default from Node 22.18).
+// Node older than MIN_NODE (or too old to strip types from shared/*.ts).
 //   node shared/node-version.mjs     exit 0 on a new enough Node, else prints why and exits 3
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const MIN_NODE = '22.18.0';
+export const MIN_NODE = '26.14.0';
 
 /** Whether a version string (default: this process's) is at least MIN_NODE. */
 export const nodeOk = (version = process.versions.node) => {
@@ -22,7 +22,7 @@ export const nodeProblem = () =>
         ? null
         : `the suite skills' shared scripts need Node >= ${MIN_NODE} (they run TypeScript through Node's type ` +
           `stripping); this is ${process.version} at ${process.execPath}. Put a newer Node first on PATH ` +
-          '(e.g. nvm use 24) and run the command again.';
+          '(e.g. nvm use 26) and run the command again.';
 
 const invokedDirectly = () => {
     try {

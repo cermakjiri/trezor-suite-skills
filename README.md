@@ -51,7 +51,7 @@ skills/
   pr-e2e-workflow/       a PR from its diff to delivered e2e tests: the steps above chained, resumable after a kill
 shared/
   lib.sh                 sourced by every bash script: finds shared/ by its real path, Node preflight, shared_node
-  node-version.mjs       Node >= 22.18 preflight (plain JS so it runs, and explains, on an older Node)
+  node-version.mjs       Node >= 26.14.0 preflight (plain JS so it runs, and explains, on an older Node)
   lock.ts                the one lock implementation: queue locks, the machine and emulator leases, the CLI
   heavy-lock.sh          bash adapter for lock.ts (heavy_*, emulator_*, lock_hold, tree_hold)
   tenv.ts                trezor-user-env: the one container (suite-tenv), up/down/regtest, websocket client, status
@@ -94,7 +94,7 @@ The skills are loaded through symlinks, so a script must find `shared/` from its
 - bash: `source "$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../../../shared" && pwd)/lib.sh"` (adjust the `../` count
   to the script's depth). `lib.sh` sets `SHARED` to its own real path; call modules with `shared_node <module> args…`,
   which runs `shared/<module>.ts` with the Node that was first on PATH when `lib.sh` was sourced and fails with exit 3
-  and the reason on a Node older than 22.18.
+  and the reason on a Node older than 26.14.0.
 - Node ESM: import by relative path with the `.ts` extension, e.g. `import { acquire } from '../../../shared/lock.ts'`.
   Node resolves the entry script's symlinks, so `import.meta.url` is already the real path.
 - Markdown: an agent opens a skill's files as `~/.claude/skills/<name>/…` and resolves `..` textually, so a link out of
@@ -102,7 +102,7 @@ The skills are loaded through symlinks, so a script must find `shared/` from its
   `references/shared/` (a symlink to `shared/docs/`) and points at `references/shared/environment.md`;
   `pnpm check:links` refuses a skill link that leaves the skill.
 
-JavaScript entry points that import `shared/*.ts` need Node >= 22.18 themselves: an older Node stops at load time with
+JavaScript entry points that import `shared/*.ts` need Node >= 26.14.0 themselves: an older Node stops at load time with
 `ERR_UNKNOWN_FILE_EXTENSION ".ts"` before any preflight can run.
 
 ## Several sessions at once
@@ -172,7 +172,7 @@ branch in a separate `git worktree`, run `pnpm check` there, and merge into this
 
 ## Development
 
-Node >= 22.18 runs everything (TypeScript through Node's type stripping, no build step); the skills themselves need
+Node >= 26.14.0 runs everything (TypeScript through Node's type stripping, no build step); the skills themselves need
 no install. The dev tooling does:
 
 ```bash
