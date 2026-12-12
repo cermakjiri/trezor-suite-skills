@@ -30,7 +30,7 @@
  *
  * --aggregate (also written to out/boot-<pass>-summary.txt and .json): per milestone and side the median, IQR and
  * min–max of the valid launches of the side's current build (run.json; a pass run again appends), and against the first side the Δ of medians with a 95 % bootstrap interval, the
- * permutation p and whether every launch separates (rig/lib.mjs). Durations from renderer navigation start drop most
+ * permutation p and whether every launch separates (rig/lib.ts). Durations from renderer navigation start drop most
  * of the noise of the main process's startup. Desktop only; a web cold load is a follow-up.
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -55,7 +55,7 @@ import {
     powerKey,
     loadavg,
     bridgePortMismatch,
-} from './lib.mjs';
+} from './lib.ts';
 import { LEASES, acquire, holderText, inspectLease, leaseHeldBy, useClone } from '../../../shared/lock.ts';
 import { attach, browserWsUrl, connectCdp, targetsOf } from '../../../shared/cdp.ts';
 import { electronBinary } from '../../../shared/builds.ts';

@@ -49,7 +49,7 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 - **Wait in the background**: `build`, `plan`, `open`, `tenv up` and anything over ~1 min as a
   background command (Claude: `run_in_background`); no foreground sleep loops or repeated status polls, never `--watch` in your
   own Bash. After starting one, tell the user what runs, its estimate and finish time, and:
-  **Run `node <skill>/rig/status.mjs --run=<id> --watch` in a terminal tab, not as a shell escape in
+  **Run `node <skill>/rig/status.ts --run=<id> --watch` in a terminal tab, not as a shell escape in
   the agent's prompt (Claude: `!`) — such a check re-enters the conversation and my reply re-reads the whole context
   (8 such checks cost 6.8M tokens).** With a terminal tool (Claude:
   `mcp__terminal__run_in_terminal`), open that tab yourself when a plan starts and link it.
@@ -63,13 +63,13 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 | `revs.mjs --run=<id> --pr=<n>` / `--branch=<b>`                       | pin A and B, up-to-date check                                                         | on           |
 | `preflight.mjs [--run=<id>]`                                          | machine, power, builds, bundles                                                       | either       |
 | `build.mjs --run=<id> --targets=web[,desktop]`                        | build both sides, compare bundles                                                     | on           |
-| `fingerprint.mjs` · `bundlediff.mjs --run=<id>`                       | what a build is · do the sides differ                                                 | on           |
+| `fingerprint.ts` · `bundlediff.ts --run=<id>`                         | what a build is · do the sides differ                                                 | on           |
 | `open.mjs --run=<id> --side=B`                                        | one side open for the MCPs                                                            | **off**, bg  |
 | `run.mjs --run=<id> --side=A --out=<f>`                               | one page session                                                                      | **off**      |
 | `plan.mjs --run=<id> [--only=counts,pilot]`                           | the plan, resumable                                                                   | **off**, bg  |
-| `status.mjs --run=<id> [--watch \| --events]`                         | where it stands · events to watch                                                     | on           |
+| `status.ts --run=<id> [--watch \| --events]`                          | where it stands · events to watch                                                     | on           |
 | `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report                                                                   | on           |
-| `attr.mjs <x.cpuprofile> --run=<id> --side=A`                         | CPU profile → source                                                                  | on           |
+| `attr.ts <x.cpuprofile> --run=<id> --side=A`                          | CPU profile → source                                                                  | on           |
 | `boot.mjs --run=<id> [--launches=16]` · `--aggregate`                 | desktop boot milestones, launch by launch (`rig.md`, "boot.mjs")                      | **off**, bg  |
 | `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                    | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
 | `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                      | emulator · disk                                                                       | **off** · on |
@@ -176,7 +176,7 @@ counts and logs, then `plan.mjs` (sandbox off, background). The plan by itself:
   **performance cores** (a quiet machine is still cleanest; read 1x next to the E-share flag);
 - logs to `out/plan.log`, every attempt to `out/<session>.attempt<n>.log`.
 
-While it runs, arm `status.mjs --run=<id> --events` with an event-watching tool (Claude: Monitor,
+While it runs, arm `status.ts --run=<id> --events` with an event-watching tool (Claude: Monitor,
 `timeout_ms` 1800000, re-arm on expiry) and refresh the checklist on each event (each wake is one model call, ~0.15–0.25M
 tokens in a fresh session; ~6–10 a run). It ends with
 `aggregate.mjs --brief`: draft the result right after; `--only=more` only when the advice says
@@ -194,7 +194,7 @@ this k; below that it is information); **env per side** (commit ✓, profile,
 aggregate refuses two builds or power sources, warns on different page tools — put that in the
 caveats); **window length**
 (a much longer phase on one side: compare `taskCorrMs` and counts); a delta with **no mechanism in
-the diff** gets attributed first (`--profile-at=3`, `attr.mjs`: thread time says how much, the
+the diff** gets attributed first (`--profile-at=3`, `attr.ts`: thread time says how much, the
 profile where; they disagree on promise-heavy code such as IndexedDB).
 
 ### 7. Report

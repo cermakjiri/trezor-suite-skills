@@ -35,7 +35,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RIG, parseArgs, runDir, readJson, writeJson, exists, repoRoot, mainCheckout, git, log, list } from './lib.mjs';
+import { RIG, parseArgs, runDir, readJson, writeJson, exists, repoRoot, mainCheckout, git, log, list } from './lib.ts';
 import { replayOnto } from '../../../shared/builds.ts';
 
 const args = parseArgs();

@@ -233,7 +233,7 @@ property of today's code, not a guarantee.
 Available on a plain https page, no flag needed, and byte-granular (no bucketing observed in
 Chrome 152). Not so in the rig's own browsers: in Playwright's Chromium 151 and in Electron it read
 a constant 29.75 MiB while 26 MiB of objects were retained (CDP's JSHeapUsedSize: 21.8 → 48.0 MiB)
-until `--enable-precise-memory-info` — which both launchers now pass (rig/launch.mjs; records from
+until `--enable-precise-memory-info` — which both launchers now pass (rig/launch.ts; records from
 before read a frozen `heapPeak`). And it tracks allocation and GC history, not live data:
 
 - 20 × 50KB `Float64Array` allocations moved it by **exactly 0 bytes** — typed-array backing stores
@@ -430,7 +430,7 @@ the rest are for reading results.
   long one (`idleCorrect`, `taskCorrMs`).
 - **CDP thread time and the V8 profile can disagree** on promise-heavy code: CDP filed a PR's
   IndexedDB win under "other" (non-script) time and read +20% script; the source-mapped profile
-  showed the idb wrapper 220 → 35 ms. Totals from CDP, attribution from `attr.mjs`.
+  showed the idb wrapper 220 → 35 ms. Totals from CDP, attribution from `attr.ts`.
 - **Non-codesign builds run redux-logger** (`!isCodesignBuild()` in
   `packages/suite/src/reducers/store.ts`): every dispatch is logged, and with CDP's Runtime domain on
   (Playwright's) serialized into the console and kept reachable: 200 no-op dispatches took 224 ms of

@@ -28,12 +28,27 @@
  * The counters come from rig/native/pcore.c (a private proc_pidinfo flavor per thread, or the public
  * per-process rusage as a fallback), compiled with clang on first use and cached.
  */
+import { type ChildProcessByStdio, execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
-import { RIG, home, tryJson, writeJsonSafe, sleep, median, dur } from './lib.mjs';
+import type { Readable, Writable } from 'node:stream';
+import { z } from 'zod';
+
+import { errorMessage } from '../../../shared/errors.ts';
+import { parseJson, tryReadJsonFile } from '../../../shared/parse.ts';
+import { RIG, dur, home, median, sleep, writeJsonSafe } from './lib.ts';
+import {
+    type CoreMapCheck,
+    type MachineCache,
+    MachineCacheSchema,
+    PcoreCoresReplySchema,
+    PcoreFindEntrySchema,
+    PcoreSpinReplySchema,
+    PcoreWatchLineSchema,
+    type PcoreWatchSampleData,
+} from './schemas.ts';
 
 const SOURCE = path.join(RIG, 'native', 'pcore.c');
 const TASKPOLICY = '/usr/sbin/taskpolicy';
@@ -69,23 +84,64 @@ const CLOCK_GRACE_MS = 60000;
 // a core map the check could not verify (a busy machine) is checked again after this long
 const RECHECK_MS = 10 * 60000;
 
+export interface WatchSample extends PcoreWatchSampleData {
+    at?: number;
+    idleP?: number;
+}
+
+interface JudgedSample {
+    e: number;
+    interval: number | null;
+    window: number | null;
+    contended: boolean;
+    demoted: boolean;
+}
+
+export interface JudgeTally {
+    e: number;
+    fe: number;
+    f: number;
+    min: number;
+    n: number;
+    counted: number;
+    contention: number;
+    cfe: number;
+    contentionFree: number;
+    demotion: number;
+}
+
+export interface JudgeFreeP {
+    mean: number;
+    min: number | null;
+    samples: number;
+}
+
+export interface JudgeCauses {
+    contentionMs: number;
+    contentionFree: number | null;
+    demotionMs: number;
+    basePri: number | null;
+    minPri: number | null;
+}
+
 /** Idle ms of the performance cores so far (os.cpus() ticks: 10 ms resolution per core). */
-const idleOf = pIndices => {
+const idleOf = (pIndices: readonly number[]): number => {
     const cpus = os.cpus();
 
-    return pIndices.reduce((sum, i) => sum + cpus[i].times.idle, 0);
+    return pIndices.reduce((sum, i) => sum + (cpus[i]?.times.idle ?? 0), 0);
 };
 /**
  * Free performance capacity in cores between two stamped samples: the performance cores' idle time
  * plus the watched thread's own P time (its share is not someone else's load), over the wall time.
  * The 10 ms ticks bound the error at 10 ms per core over the window: ±0.4 cores over 100 ms with 4.
  */
-const freeOf = (a, b) =>
-    a && b && a.idleP !== undefined && b.idleP !== undefined && b.at > a.at
+const freeOf = (a: WatchSample | undefined, b: WatchSample | undefined): number | null =>
+    a && b && a.idleP !== undefined && b.idleP !== undefined && a.at !== undefined && b.at !== undefined && b.at > a.at
         ? (b.idleP - a.idleP + (b.p - a.p)) / (b.at - a.at)
         : null;
-const priOf = s => (s && typeof s.pri === 'number' && s.pri >= 0 ? s.pri : null);
-const newTally = () => ({
+const priOf = (s: WatchSample | undefined): number | null =>
+    s && typeof s.pri === 'number' && s.pri >= 0 ? s.pri : null;
+const newTally = (): JudgeTally => ({
     e: 0,
     fe: 0,
     f: 0,
@@ -98,7 +154,7 @@ const newTally = () => ({
     demotion: 0,
 });
 // judged sample intervals with E time: { e, interval, window, contended, demoted }
-const tally = (sum, list) => {
+const tally = (sum: JudgeTally, list: readonly JudgedSample[]): void => {
     for (const x of list) {
         sum.e += x.e;
         sum.n += 1;
@@ -133,7 +189,17 @@ const tally = (sum, list) => {
  * iteration, so its first 100 ms are judged like the rest. Exported for the synthetic rule checks.
  */
 export class Judge {
-    constructor(throttled, basePri = null, seed = []) {
+    readonly throttled: boolean;
+    readonly basePri: number | null;
+    minPri: number | null;
+    all: number;
+    closed: number;
+    closedHead: number;
+    seg: { cpu: number; e: number; head: number; samples: JudgedSample[] };
+    sum: JudgeTally;
+    recent: WatchSample[];
+
+    constructor(throttled: boolean, basePri: number | null = null, seed: readonly WatchSample[] = []) {
         this.throttled = throttled;
         this.basePri = basePri;
         this.minPri = basePri;
@@ -145,7 +211,7 @@ export class Judge {
         this.sum = newTally();
         this.recent = seed.filter(s => s.at !== undefined).slice(-12);
     }
-    step(a, b) {
+    step(a: WatchSample, b: WatchSample): void {
         if (!this.recent.length || this.recent.at(-1) !== a) this.recent.push(a);
         this.recent.push(b);
         while (this.recent.length > 12) this.recent.shift();
@@ -154,15 +220,20 @@ export class Judge {
         const e = b.e - a.e;
         const cpu = b.p - a.p + e;
         this.all += e;
-        let x = null;
+        let x: JudgedSample | null = null;
         if (e > 0) {
-            const window = freeOf(this.recent.findLast(r => b.at - r.at >= FREE_WINDOW_MS) || this.recent[0], b);
-            const pris = [priOf(a), pri].filter(v => v !== null);
+            const bAt = b.at;
+            const ref =
+                bAt !== undefined
+                    ? (this.recent.findLast(r => r.at !== undefined && bAt - r.at >= FREE_WINDOW_MS) ?? this.recent[0])
+                    : undefined;
+            const win = freeOf(ref, b);
+            const pris = [priOf(a), pri].filter((v): v is number => v !== null);
             x = {
                 e,
                 interval: freeOf(a, b),
-                window,
-                contended: window !== null && window < FREE_MIN,
+                window: win,
+                contended: win !== null && win < FREE_MIN,
                 demoted: this.basePri !== null && pris.length > 0 && Math.min(...pris) < this.basePri,
             };
         }
@@ -187,15 +258,15 @@ export class Judge {
         }
     }
     /** The tally of judged samples, an open segment included once it is judged. */
-    current() {
+    current(): JudgeTally {
         if (this.throttled || this.seg.cpu < SEGMENT_MS) return this.sum;
-        const t = Object.assign({}, this.sum);
+        const t: JudgeTally = { ...this.sum };
         tally(t, this.seg.samples);
 
         return t;
     }
     /** The E-weighted free capacity over the judged E time, once there is enough of it to go by. */
-    meanFree(t = this.current()) {
+    meanFree(t: JudgeTally = this.current()): number | null {
         return t.fe > 0 && t.e >= MEAN_MIN_MS && t.n >= MEAN_MIN_SAMPLES ? t.f / t.fe : null;
     }
     /**
@@ -203,7 +274,7 @@ export class Judge {
      * the sample intervals that had some, and the lowest 100 ms up to such a sample — or null (under
      * 1 ms of judged E time says nothing, or samples without os.cpus() stamps).
      */
-    get freeP() {
+    get freeP(): JudgeFreeP | null {
         const t = this.current();
 
         return t.e >= 1 && t.fe > 0
@@ -211,14 +282,14 @@ export class Judge {
             : null;
     }
     /** Judged E ms that count against the limit: under contention (per sample, or the whole iteration) or demoted. */
-    get countedMs() {
+    get countedMs(): number {
         const t = this.current();
         const mean = this.meanFree(t);
 
         return mean !== null && mean < FREE_MIN ? t.e : t.counted;
     }
     /** Why: E ms under contention (and the free capacity then), E ms demoted, the priorities. */
-    get causes() {
+    get causes(): JudgeCauses {
         const t = this.current();
         const mean = this.meanFree(t);
         const whole = mean !== null && mean < FREE_MIN;
@@ -232,20 +303,29 @@ export class Judge {
         };
     }
     /** Efficiency-core ms judged: in work segments (an open one included), or all when throttled. */
-    get eMs() {
+    get eMs(): number {
         return this.throttled ? this.all : this.closed + (this.seg.cpu >= SEGMENT_MS ? this.seg.e : 0);
     }
     /** Of those, the ms in the first 5 ms of CPU of their segments (diagnostic; 0 when throttled). */
-    get headMs() {
+    get headMs(): number {
         return this.throttled ? 0 : this.closedHead + (this.seg.cpu >= SEGMENT_MS ? this.seg.head : 0);
     }
 }
 
-const supported = () => process.platform === 'darwin' && process.arch === 'arm64';
+const supported = (): boolean => process.platform === 'darwin' && process.arch === 'arm64';
 
-let built = null;
+const execStderr = (e: unknown): string => {
+    if (typeof e === 'object' && e !== null && 'stderr' in e && e.stderr) {
+        const s = Buffer.isBuffer(e.stderr) ? e.stderr.toString('utf8') : typeof e.stderr === 'string' ? e.stderr : '';
+        if (s) return s;
+    }
+
+    return errorMessage(e);
+};
+
+let built: string | null = null;
 /** The helper binary: compiled on first use into $PERF_AB_HOME/bin/pcore-<source hash>, then cached. */
-export const helper = () => {
+export const helper = (): string => {
     if (built) return built;
     if (!supported())
         throw new Error(`${process.platform}/${process.arch}: core types are told apart on macOS arm64 only`);
@@ -259,25 +339,21 @@ export const helper = () => {
             fs.renameSync(tmp, bin);
         } catch (e) {
             fs.rmSync(tmp, { force: true });
-            throw new Error(
-                `cannot build ${SOURCE} with clang: ${
-                    String((e.stderr && e.stderr.toString()) || e.message)
-                        .trim()
-                        .split('\n')[0]
-                }`,
-            );
+            const firstLine = execStderr(e).trim().split('\n')[0] ?? errorMessage(e);
+            throw new Error(`cannot build ${SOURCE} with clang: ${firstLine}`);
         }
     }
     built = bin;
 
     return bin;
 };
-const call = (...argv) => JSON.parse(execFileSync(helper(), argv, { encoding: 'utf8', timeout: 30000 }));
+const call = <S extends z.ZodType>(schema: S, ...argv: string[]): z.infer<S> =>
+    parseJson(schema, execFileSync(helper(), argv, { encoding: 'utf8', timeout: 30000 }), `pcore ${argv[0] ?? ''}`);
 
 // ------------------------------------------------------------------ the machine
-const machineFile = () => path.join(home(), 'machine.json');
-const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
-const busyMs = () => os.cpus().map(c => c.times.user + c.times.nice + c.times.sys + c.times.irq);
+const machineFile = (): string => path.join(home(), 'machine.json');
+const range = (a: number, b: number): number[] => Array.from({ length: b - a }, (_, i) => a + i);
+const busyMs = (): number[] => os.cpus().map(c => c.times.user + c.times.nice + c.times.sys + c.times.irq);
 /**
  * This machine's core map, cached in machine.json: perf levels from sysctl, and which os.cpus()
  * indices are performance cores — checked: a default-QoS spin of the helper (it lands on performance
@@ -285,29 +361,38 @@ const busyMs = () => os.cpus().map(c => c.times.user + c.times.nice + c.times.sy
  * spoils falls back to the sysctl counts in efficiency-first order (Apple silicon's, verified on an
  * M4) with `verified: false`, and is tried again after RECHECK_MS.
  */
-export const machine = async () => {
+export const machine = async (): Promise<MachineCache> => {
     // the OS release too: an update can change the private counter layout the helper checks
-    const id = `${os.cpus()[0].model} x${os.cpus().length} ${os.platform()} ${os.release()}`;
-    const cached = tryJson(machineFile());
-    const same = cached && cached.id === id;
-    if (same && cached.pIndices && (cached.verified !== false || Date.now() - Date.parse(cached.at) < RECHECK_MS))
-        return cached;
-    const c = call('cores');
-    if (c.nperflevels < 2) throw new Error(`one perf level on ${id}: no efficiency cores to stay off`);
-    const nP = c.levels[0].logical;
-    const nE = c.levels[1].logical;
-    const orders = { 'efficiency-first': range(nE, nE + nP), 'performance-first': range(0, nP) };
-    let found = null;
-    let check = null;
+    const cpus = os.cpus();
+    const id = `${cpus[0]?.model ?? 'unknown'} x${cpus.length} ${os.platform()} ${os.release()}`;
+    const cached = tryReadJsonFile(MachineCacheSchema, machineFile());
+    const same = cached?.id === id ? cached : null;
+    if (same?.pIndices && (same.verified !== false || Date.now() - Date.parse(same.at) < RECHECK_MS)) return same;
+    const c = call(PcoreCoresReplySchema, 'cores');
+    const l0 = c.levels[0];
+    const l1 = c.levels[1];
+    if (c.nperflevels < 2 || !l0 || !l1) throw new Error(`one perf level on ${id}: no efficiency cores to stay off`);
+    const nP = l0.logical;
+    const nE = l1.logical;
+    const orders: Record<'efficiency-first' | 'performance-first', number[]> = {
+        'efficiency-first': range(nE, nE + nP),
+        'performance-first': range(0, nP),
+    };
+    const orderEntries: readonly ['efficiency-first' | 'performance-first', number[]][] = [
+        ['efficiency-first', orders['efficiency-first']],
+        ['performance-first', orders['performance-first']],
+    ];
+    let found: 'efficiency-first' | 'performance-first' | null = null;
+    let check: CoreMapCheck | null = null;
     for (let tries = 0; tries < 3 && !found; tries++) {
         const b0 = busyMs();
         await sleep(600);
         const b1 = busyMs();
-        const spin = call('spin', '--ms', '600');
+        const spin = call(PcoreSpinReplySchema, 'spin', '--ms', '600');
         const b2 = busyMs();
-        const lift = b2.map((v, i) => v - b1[i] - (b1[i] - b0[i]));
-        const sum = idx => Math.round(idx.reduce((s, i) => s + lift[i], 0));
-        for (const [order, p] of Object.entries(orders)) {
+        const lift = b2.map((v, i) => v - (b1[i] ?? 0) - ((b1[i] ?? 0) - (b0[i] ?? 0)));
+        const sum = (idx: readonly number[]): number => Math.round(idx.reduce((s, i) => s + (lift[i] ?? 0), 0));
+        for (const [order, p] of orderEntries) {
             const rest = range(0, nP + nE).filter(i => !p.includes(i));
             check = {
                 order,
@@ -323,37 +408,47 @@ export const machine = async () => {
             }
         }
     }
-    const order = found || 'efficiency-first';
-    const m = Object.assign({}, same ? cached : {}, {
+    const order = found ?? 'efficiency-first';
+    const m: MachineCache = {
+        ...same,
         id,
         levels: c.levels,
         threadCounts: c.threadCounts,
-        threadCountsError: c.threadCountsError || null,
+        threadCountsError: c.threadCountsError ?? null,
         order,
-        verified: !!found,
+        verified: Boolean(found),
         pIndices: orders[order],
         check,
-        spinGHz: check && check.spinGHz,
-        ready: (same && cached.ready) || {},
-        pri: (same && cached.pri) || {},
+        spinGHz: check ? check.spinGHz : null,
+        ready: same?.ready ?? {},
+        pri: same?.pri ?? {},
         at: new Date().toISOString(),
-    });
+    };
     writeJsonSafe(machineFile(), m);
 
     return m;
 };
 /** The reference P clock for a CPU rate: the median of its recent passing ready checks. */
-const refGHz = (m, rate) =>
-    m.ready && m.ready[rate] && m.ready[rate].length >= REF_MIN ? median(m.ready[rate]) : null;
+const refGHz = (m: MachineCache, rate: number): number | null => {
+    const vals = m.ready?.[String(rate)];
+
+    return vals && vals.length >= REF_MIN ? median(vals) : null;
+};
 /** The renderer's normal base priority for a target (web | desktop): the median of its passing ready checks. */
-const priFloor = (m, target) =>
-    m.pri && m.pri[target] && m.pri[target].length >= REF_MIN ? median(m.pri[target]) : null;
+const priFloor = (m: MachineCache, target: string): number | null => {
+    const vals = m.pri?.[target];
+
+    return vals && vals.length >= REF_MIN ? median(vals) : null;
+};
 // read again before writing: other sessions keep adding to machine.json
-const learn = (m, key, sub, value) => {
-    const now = tryJson(machineFile()) || m;
-    const list = ((now[key] && now[key][sub]) || []).concat(value).slice(-REF_KEEP);
-    m[key] = Object.assign({}, now[key], { [sub]: list });
-    writeJsonSafe(machineFile(), Object.assign({}, now, { [key]: m[key] }));
+const learn = (m: MachineCache, key: 'ready' | 'pri', sub: string | number, value: number): void => {
+    const subKey = String(sub);
+    const now = tryReadJsonFile(MachineCacheSchema, machineFile()) ?? m;
+    const prev = now[key] ?? {};
+    const list = [...(prev[subKey] ?? []), value].slice(-REF_KEEP);
+    const updated: Record<string, number[]> = { ...prev, [subKey]: list };
+    m[key] = updated;
+    writeJsonSafe(machineFile(), { ...now, [key]: updated });
 };
 
 // ------------------------------------------------------------------ free performance cores
@@ -363,38 +458,49 @@ const learn = (m, key, sub, value) => {
  * them, so cores are counted as capacity, 0.9 of a core per free core.
  */
 class CoreSampler {
-    constructor(pIndices) {
+    readonly p: readonly number[];
+    readonly ring: { t: number; cpus: os.CpuInfo[] }[];
+    readonly timer: NodeJS.Timeout;
+
+    constructor(pIndices: readonly number[]) {
         this.p = pIndices;
         this.ring = [];
         this.timer = setInterval(() => this.sample(), TICK_MS).unref();
         this.sample();
     }
-    sample() {
+    sample(): void {
         this.ring.push({ t: Date.now(), cpus: os.cpus() });
         if (this.ring.length > 12) this.ring.shift();
     }
     /** { t0, t1, idle (cores) } over the last 0.5 s, or null until 0.5 s of samples exist. */
-    window() {
+    window(): { t0: number; t1: number; idle: number } | null {
         this.sample();
         const last = this.ring.at(-1);
+        if (!last) return null;
         const old = this.ring.findLast(s => last.t - s.t >= WINDOW_MS - 25);
         if (!old) return null;
         let idle = 0;
         for (const i of this.p) {
-            const a = old.cpus[i].times;
-            const b = last.cpus[i].times;
+            const a = old.cpus[i]?.times;
+            const b = last.cpus[i]?.times;
+            if (!a || !b) continue;
             const total = b.idle - a.idle + (b.user - a.user) + (b.nice - a.nice) + (b.sys - a.sys) + (b.irq - a.irq);
             if (total > 0) idle += (b.idle - a.idle) / total;
         }
 
         return { t0: old.t, t1: last.t, idle };
     }
-    stop() {
+    stop(): void {
         clearInterval(this.timer);
     }
 }
 
 // ------------------------------------------------------------------ one thread's counters
+interface WatchWaiter {
+    resolve: (s: WatchSample) => void;
+    reject: (e: Error) => void;
+}
+
 /**
  * `pcore watch` on one thread (or process), at utility QoS (background QoS is starved on a busy
  * machine): `latest` follows its 20 ms samples, read() asks for an exact one (stdin "r", one answer
@@ -404,7 +510,30 @@ class CoreSampler {
  * Closing stdin ends it, so it dies with the session.
  */
 class Watch {
-    constructor({ pid, tid, scope, pIndices = null, intervalMs = 20 }) {
+    readonly child: ChildProcessByStdio<Writable, Readable, null>;
+    latest: WatchSample | null = null;
+    error: string | null = null;
+    listener: ((s: WatchSample) => void) | null = null;
+    onDeath: ((error: string) => void) | null = null;
+    readonly stamp: readonly number[] | null;
+    readonly recent: WatchSample[] = [];
+    readonly waiters: WatchWaiter[] = [];
+    // recent samples on Node's clock, for the thread's P time over a window
+    readonly hist: { at: number; p: number }[] = [];
+
+    constructor({
+        pid,
+        tid,
+        scope,
+        pIndices = null,
+        intervalMs = 20,
+    }: {
+        pid: number;
+        tid: number;
+        scope: 'thread' | 'process';
+        pIndices?: readonly number[] | null;
+        intervalMs?: number;
+    }) {
         const argv = [
             'watch',
             '--pid',
@@ -419,19 +548,11 @@ class Watch {
         this.child = fs.existsSync(TASKPOLICY)
             ? spawn(TASKPOLICY, ['-c', 'utility', helper(), ...argv], { stdio: ['pipe', 'pipe', 'ignore'] })
             : spawn(helper(), argv, { stdio: ['pipe', 'pipe', 'ignore'] });
-        this.latest = null;
-        this.error = null;
-        this.listener = null;
-        this.onDeath = null;
         this.stamp = pIndices;
-        this.recent = [];
-        this.waiters = [];
-        // recent samples on Node's clock, for the thread's P time over a window
-        this.hist = [];
         let buf = '';
-        this.child.stdout.on('data', d => {
-            buf += d;
-            let i;
+        this.child.stdout.on('data', (d: Buffer | string) => {
+            buf += typeof d === 'string' ? d : d.toString('utf8');
+            let i: number;
             while ((i = buf.indexOf('\n')) >= 0) {
                 this.line(buf.slice(0, i));
                 buf = buf.slice(i + 1);
@@ -439,25 +560,29 @@ class Watch {
         });
         this.child.stdin.on('error', () => {});
         this.child.on('exit', code => {
-            this.error ??= `the counter watcher exited (${code})`;
+            this.error ??= `the counter watcher exited (${code ?? 'signal'})`;
             for (const w of this.waiters.splice(0)) w.reject(new Error(this.error));
             const dead = this.onDeath;
             this.onDeath = null;
             if (dead) dead(this.error);
         });
     }
-    line(text) {
-        let s;
+    line(text: string): void {
+        let raw: unknown;
         try {
-            s = JSON.parse(text);
+            raw = JSON.parse(text);
         } catch {
             return;
         }
-        if (s.error) {
-            this.error = s.error;
+        const parsed = PcoreWatchLineSchema.safeParse(raw);
+        if (!parsed.success) return;
+        const data = parsed.data;
+        if ('error' in data) {
+            this.error = data.error;
 
             return;
         }
+        const s: WatchSample = { ...data };
         if (this.stamp) {
             s.at = Date.now();
             s.idleP = idleOf(this.stamp);
@@ -467,21 +592,31 @@ class Watch {
         if (this.recent.length > 12) this.recent.shift();
         this.hist.push({ at: Date.now(), p: s.p });
         if (this.hist.length > 150) this.hist.shift();
-        if (s.r && this.waiters.length) this.waiters.shift().resolve(s);
+        if (s.r && this.waiters.length) this.waiters.shift()?.resolve(s);
         if (this.listener) this.listener(s);
     }
     /** The thread's P ms between two Node timestamps (from its 20 ms samples). */
-    pBetween(t0, t1) {
-        const at = t => this.hist.findLast(h => h.at <= t) || this.hist[0];
+    pBetween(t0: number, t1: number): number {
+        const at = (t: number): { at: number; p: number } | undefined =>
+            this.hist.findLast(h => h.at <= t) ?? this.hist[0];
         const a = at(t0);
         const b = at(t1);
 
         return a && b ? Math.max(0, b.p - a.p) : 0;
     }
-    read() {
+    read(): Promise<WatchSample> {
         if (this.error) return Promise.reject(new Error(this.error));
-        const { promise, resolve, reject } = Promise.withResolvers();
-        const w = {};
+        const { promise, resolve, reject } = Promise.withResolvers<WatchSample>();
+        const w: WatchWaiter = {
+            resolve: s => {
+                clearTimeout(timer);
+                resolve(s);
+            },
+            reject: e => {
+                clearTimeout(timer);
+                reject(e);
+            },
+        };
         const timer = setTimeout(() => {
             // drop the waiter, or its late answer would land on the next read; the watcher is broken
             const at = this.waiters.indexOf(w);
@@ -490,20 +625,12 @@ class Watch {
             this.close();
             reject(new Error(this.error));
         }, 3000);
-        w.resolve = s => {
-            clearTimeout(timer);
-            resolve(s);
-        };
-        w.reject = e => {
-            clearTimeout(timer);
-            reject(e);
-        };
         this.waiters.push(w);
         this.child.stdin.write('r\n');
 
         return promise;
     }
-    close() {
+    close(): void {
         this.listener = null;
         this.onDeath = null;
         this.child.stdin.end();
@@ -512,9 +639,135 @@ class Watch {
 }
 
 // ------------------------------------------------------------------ the session's gate
+export type PageEval = (expr: string, arg?: unknown) => Promise<unknown>;
+
+export interface PcoreOptions {
+    mode: string;
+    role: string;
+    target: string;
+    need: number;
+    maxWaitMs: number;
+    maxEcoreMs: number;
+    maxEcorePct: number;
+    retries: number;
+    root: number;
+    log: (...a: unknown[]) => void;
+}
+
+export interface PcoreKeptEntry {
+    rate: number;
+    cpuMs: number;
+    [key: string]: unknown;
+}
+
+export interface PcoreMeta {
+    enabled: boolean;
+    reason: string | null;
+    mode: string;
+    role: string;
+    target: string;
+    scope: 'thread' | 'process' | null;
+    watchdog: boolean;
+    renderer: { pid: number; tid: number; name: string; candidates: number } | null;
+    thresholds: {
+        need: number;
+        maxWaitS: number;
+        maxEcoreMs: number;
+        maxEcorePct: number;
+        retries: number;
+    };
+    gateWaitMs: number;
+    readyAttempts: number;
+    timeouts: number;
+    priFloor: number | null;
+    normalPri: number | null;
+    discards: unknown[];
+    kept: PcoreKeptEntry[];
+    machine?: {
+        order: string | undefined;
+        verified: boolean;
+        pIndices: number[] | null | undefined;
+        spinGHz: number | null | undefined;
+    };
+}
+
+export interface ReadyCheckResult {
+    pass: boolean;
+    onP: boolean;
+    clockOk: boolean;
+    demoted: boolean;
+    pri: number | null;
+    share: number;
+    ghz: number;
+    ref: number | null;
+    cpuMs: number;
+    after: WatchSample;
+}
+
+export type GateWaitEvent =
+    | {
+          stage: 'pcore-wait';
+          free: number | null;
+          total: number | null;
+          need: number;
+          since: number;
+          attempts: number;
+      }
+    | {
+          stage: 'ready';
+          attempts: number;
+          since: number;
+          share: number;
+          ghz: number;
+          ref: number | null;
+      };
+
+export interface GateResult {
+    base: WatchSample | null;
+    waitMs: number;
+    attempts: number;
+    timeout: boolean;
+    reason: string | null;
+    check: ReadyCheckResult | null;
+}
+
+export interface PcoreMeasure {
+    eMs: number;
+    eJudgedMs: number;
+    eCountedMs: number;
+    eHeadMs: number;
+    pMs: number;
+    cpuMs: number;
+    eSharePct: number | null;
+    eJudgedSharePct: number | null;
+    eContentionMs: number | null;
+    contentionFreeP: number | null;
+    eDemotionMs: number | null;
+    basePri: number | null;
+    minPri: number | null;
+    limit: number;
+    pGHz: number | null;
+    freeP: number | null;
+    eFreeP: number | null;
+    eFreeMinP: number | null;
+    eSamples: number;
+    breach?: boolean;
+}
+
+export type PcoreBreach = PcoreMeasure | { watcher: string };
+
 export class Pcore {
+    readonly o: PcoreOptions;
+    readonly meta: PcoreMeta;
+    machine: MachineCache | null = null;
+    sampler: CoreSampler | null = null;
+    watch: Watch | null = null;
+    base: WatchSample | null = null;
+    judge: Judge | null = null;
+    prev: (() => WatchSample) | null = null;
+
     /** o = { mode, role, target, need, maxWaitMs, maxEcoreMs, maxEcorePct, retries, root, log } */
-    constructor(o) {
+    constructor(o: PcoreOptions) {
         this.o = o;
         this.meta = {
             enabled: false,
@@ -541,12 +794,12 @@ export class Pcore {
             kept: [],
         };
     }
-    get on() {
+    get on(): boolean {
         return this.meta.enabled;
     }
     /** Decide on or off (with the reason in meta), build the helper, map the cores, start sampling. */
-    async init() {
-        const off = reason => {
+    async init(): Promise<boolean> {
+        const off = (reason: string): boolean => {
             this.meta.reason = reason;
 
             return false;
@@ -556,9 +809,10 @@ export class Pcore {
         try {
             this.machine = await machine();
         } catch (e) {
-            this.o.log(`pcore: off — ${e.message}`);
+            const msg = errorMessage(e);
+            this.o.log(`pcore: off — ${msg}`);
 
-            return off(e.message);
+            return off(msg);
         }
         // a configuration this machine cannot meet is an error, not a reason to run ungated
         if (this.machine.pIndices && this.o.need > this.machine.pIndices.length)
@@ -597,45 +851,50 @@ export class Pcore {
         return true;
     }
     /** The priority below which the thread counts as demoted: the target's floor, or the session's normal one if higher. */
-    basePri() {
+    basePri(): number {
         return Math.max(this.meta.priFloor ?? PRI_FLOOR, this.meta.normalPri ?? -1);
     }
     /**
      * The renderer main thread to watch: the CrRendererMain under this session. With several, or
      * `force` (the watched one did not run the ready spin), the one whose main thread ran a test spin.
      */
-    async renderer(ev, force = false) {
+    async renderer(ev: PageEval, force = false): Promise<void> {
+        if (!this.machine || !this.meta.scope) throw new Error('pcore: init() must succeed before renderer()');
         if (this.watch && !this.watch.error && !force) return;
-        if (this.watch && this.watch.error) this.o.log(`pcore: ${this.watch.error} — looking for the renderer again`);
+        if (this.watch?.error) this.o.log(`pcore: ${this.watch.error} — looking for the renderer again`);
         if (this.watch) this.watch.close();
         this.watch = null;
-        const cpu = x => (this.meta.scope === 'thread' ? (x.p || 0) + (x.e || 0) : (x.pp || 0) + (x.pe || 0));
-        const before = call('find', '--root', String(this.o.root));
-        if (!before.length) throw new Error(`no CrRendererMain thread under pid ${this.o.root}`);
+        const scope = this.meta.scope;
+        const cpu = (
+            x: { p?: number | null; e?: number | null; pp?: number | null; pe?: number | null } | undefined,
+        ): number => (scope === 'thread' ? (x?.p ?? 0) + (x?.e ?? 0) : (x?.pp ?? 0) + (x?.pe ?? 0));
+        const before = call(z.array(PcoreFindEntrySchema), 'find', '--root', String(this.o.root));
         let chosen = before[0];
+        if (!chosen) throw new Error(`no CrRendererMain thread under pid ${this.o.root}`);
         if (before.length > 1 || force) {
             // a spare renderer or another window: the one that runs our spin is the page's
-            await ev(n => window.__H.busy(n), READY_SPIN * 3);
-            const after = call('find', '--root', String(this.o.root));
+            await ev(`window.__H.busy(${READY_SPIN * 3})`);
+            const after = call(z.array(PcoreFindEntrySchema), 'find', '--root', String(this.o.root));
             const grew = after
-                .map(a => ({ a, d: cpu(a) - cpu(before.find(b => b.pid === a.pid && b.tid === a.tid) || {}) }))
+                .map(a => ({ a, d: cpu(a) - cpu(before.find(b => b.pid === a.pid && b.tid === a.tid)) }))
                 .sort((x, y) => y.d - x.d);
-            if (!grew.length || grew[0].d < 5)
-                throw new Error('no renderer main thread under this session ran the test spin');
-            chosen = grew[0].a;
+            const top = grew[0];
+            if (!top || top.d < 5) throw new Error('no renderer main thread under this session ran the test spin');
+            chosen = top.a;
         }
         this.watch = new Watch({
             pid: chosen.pid,
             tid: chosen.tid,
-            scope: this.meta.scope,
-            pIndices: this.machine.pIndices,
+            scope,
+            pIndices: this.machine.pIndices ?? null,
         });
         await this.watch.read();
         this.meta.renderer = { pid: chosen.pid, tid: chosen.tid, name: chosen.name, candidates: before.length };
     }
-    async readyCheck(ev, rate) {
+    async readyCheck(ev: PageEval, rate: number): Promise<ReadyCheckResult> {
+        if (!this.watch || !this.machine) throw new Error('pcore: renderer() must succeed before readyCheck()');
         const before = await this.watch.read();
-        await ev(n => window.__H.busy(n), READY_SPIN);
+        await ev(`window.__H.busy(${READY_SPIN})`);
         const after = await this.watch.read();
         const p = after.p - before.p;
         const e = after.e - before.e;
@@ -663,7 +922,7 @@ export class Pcore {
             pri,
             share: +share.toFixed(3),
             ghz: +ghz.toFixed(2),
-            ref: ref && +ref.toFixed(2),
+            ref: ref !== null ? +ref.toFixed(2) : null,
             cpuMs: +(p + e).toFixed(1),
             after,
         };
@@ -673,7 +932,8 @@ export class Pcore {
      * thread left out: under CDP CPU throttling it spins in a signal handler for (rate - 1)/rate of
      * the time, even with the page idle (0.75 of a core at 4x), and that is not someone else's load.
      */
-    freeCores() {
+    freeCores(): number | null {
+        if (!this.sampler || !this.machine?.pIndices) return null;
         const w = this.sampler.window();
         if (!w) return null;
         const own = this.watch ? this.watch.pBetween(w.t0, w.t1) / (w.t1 - w.t0) : 0;
@@ -689,24 +949,34 @@ export class Pcore {
      * onWait({ stage, free, total, since, attempts }) reports waiting. Returns
      * { base, waitMs, attempts, timeout, reason, check }.
      */
-    async gate({ ev, rate, budgetMs, onWait }) {
+    async gate({
+        ev,
+        rate,
+        budgetMs,
+        onWait,
+    }: {
+        ev: PageEval;
+        rate: number;
+        budgetMs: number;
+        onWait: (event: GateWaitEvent) => void;
+    }): Promise<GateResult> {
         await this.renderer(ev);
         const t0 = Date.now();
-        const total = this.sampler ? this.machine.pIndices.length : null;
+        const total = this.sampler && this.machine?.pIndices ? this.machine.pIndices.length : null;
         let attempts = 0;
-        let reason = null;
+        let reason: string | null = null;
         let lookedAgain = 0;
-        let check = null;
-        let free = null;
-        let demotedSince = null;
-        let lowClockSince = null;
+        let check: ReadyCheckResult | null = null;
+        let free: number | null = null;
+        let demotedSince: number | null = null;
+        let lowClockSince: number | null = null;
         for (;;) {
             if (this.sampler) {
                 for (;;) {
                     free = this.freeCores();
                     if (free !== null && free >= this.o.need) break;
                     if (Date.now() - t0 >= budgetMs) {
-                        reason = `performance cores busy for ${dur(Date.now() - t0)} (${free ?? '?'} of ${total} free, ${this.o.need} needed)`;
+                        reason = `performance cores busy for ${dur(Date.now() - t0)} (${free ?? '?'} of ${total ?? '?'} free, ${this.o.need} needed)`;
                         break;
                     }
                     onWait({ stage: 'pcore-wait', free, total, need: this.o.need, since: t0, attempts });
@@ -722,7 +992,7 @@ export class Pcore {
                         `the watched renderer thread does not run the page (ready spin read ${check.cpuMs} ms after looking again twice)`,
                     );
                 this.o.log(
-                    `pcore: the watched thread (pid ${this.meta.renderer.pid}) did not run the ready spin — looking for the renderer again`,
+                    `pcore: the watched thread (pid ${this.meta.renderer?.pid ?? '?'}) did not run the ready spin — looking for the renderer again`,
                 );
                 await this.renderer(ev, true);
                 continue;
@@ -732,9 +1002,9 @@ export class Pcore {
             demotedSince = check.demoted ? (demotedSince ?? now) : null;
             lowClockSince = check.onP && !check.clockOk ? (lowClockSince ?? now) : null;
             if (demotedSince !== null && now - demotedSince >= DEMOTED_GRACE_MS)
-                reason = `the renderer main thread is demoted (priority ${check.pri}, normal ${this.basePri()}) — a hidden or occluded window, App Nap or a background policy (taskpolicy -b)`;
+                reason = `the renderer main thread is demoted (priority ${check.pri ?? '?'}, normal ${this.basePri()}) — a hidden or occluded window, App Nap or a background policy (taskpolicy -b)`;
             else if (lowClockSince !== null && now - lowClockSince >= CLOCK_GRACE_MS)
-                reason = `the performance-core clock stays low (${check.ghz} GHz, under ${Math.round(READY_CLOCK * 100)} % of this machine's ${check.ref} GHz) — Low Power Mode or thermal throttling?`;
+                reason = `the performance-core clock stays low (${check.ghz} GHz, under ${Math.round(READY_CLOCK * 100)} % of this machine's ${check.ref ?? '?'} GHz) — Low Power Mode or thermal throttling?`;
             else if (now - t0 >= budgetMs)
                 reason = `the ready spin kept running on efficiency cores for ${dur(now - t0)} (last ${Math.round(check.share * 100)} % on P at priority ${check.pri ?? '?'})`;
             if (reason) break;
@@ -746,7 +1016,7 @@ export class Pcore {
         this.meta.readyAttempts += attempts;
         if (reason) this.meta.timeouts += 1;
 
-        return { base: check && check.after, waitMs, attempts, timeout: !!reason, reason, check };
+        return { base: check ? check.after : null, waitMs, attempts, timeout: Boolean(reason), reason, check };
     }
     /**
      * The main thread since `base`: E ms (all, judged, and counted — under contention or demoted —
@@ -756,15 +1026,17 @@ export class Pcore {
      * the judged E time (eFreeP E-weighted, eFreeMinP the lowest 100 ms), and its base priority
      * baseline and the lowest since.
      */
-    measure(base, s, expectedCpuMs = 0) {
+    measure(base: WatchSample, s: WatchSample, expectedCpuMs = 0): PcoreMeasure {
         const eMs = s.e - base.e;
         const pMs = s.p - base.p;
         const cpuMs = pMs + eMs;
-        const round1 = v => (v === null || v === undefined ? null : +v.toFixed(1));
-        const round2 = v => (v === null || v === undefined ? null : +v.toFixed(2));
+        const round1 = (v: number | null | undefined): number | null =>
+            v === null || v === undefined ? null : +v.toFixed(1);
+        const round2 = (v: number | null | undefined): number | null =>
+            v === null || v === undefined ? null : +v.toFixed(2);
         const j = this.judge;
         const free = j ? j.freeP : null;
-        const why = j ? j.causes : {};
+        const why = j ? j.causes : null;
         const judged = j ? j.eMs : 0;
 
         return {
@@ -776,16 +1048,16 @@ export class Pcore {
             cpuMs: +cpuMs.toFixed(1),
             eSharePct: cpuMs > 0 ? round2((100 * eMs) / cpuMs) : null,
             eJudgedSharePct: cpuMs > 0 ? round2((100 * judged) / cpuMs) : null,
-            eContentionMs: round1(why.contentionMs ?? 0),
-            contentionFreeP: round2(why.contentionFree),
-            eDemotionMs: round1(why.demotionMs ?? 0),
-            basePri: why.basePri ?? null,
-            minPri: why.minPri ?? null,
+            eContentionMs: round1(why?.contentionMs ?? 0),
+            contentionFreeP: round2(why?.contentionFree),
+            eDemotionMs: round1(why?.demotionMs ?? 0),
+            basePri: why?.basePri ?? null,
+            minPri: why?.minPri ?? null,
             limit: Math.max(this.o.maxEcoreMs, (this.o.maxEcorePct / 100) * Math.max(cpuMs, expectedCpuMs || 0)),
             pGHz: pMs > 0 ? +((s.pc - base.pc) / pMs / 1e6).toFixed(2) : null,
             freeP: round2(freeOf(base, s)),
-            eFreeP: round2(free && free.mean),
-            eFreeMinP: round2(free && free.min),
+            eFreeP: round2(free?.mean),
+            eFreeMinP: round2(free?.min),
             eSamples: free ? free.samples : 0,
         };
     }
@@ -795,28 +1067,31 @@ export class Pcore {
      * this session's kept iterations at the rate), so an early burst is held to what the end of the
      * iteration would allow — or at once with { watcher } when the watcher dies.
      */
-    arm(base, rate, onBreach) {
+    arm(base: WatchSample, rate: number, onBreach: (breach: PcoreBreach) => void): void {
+        if (!this.watch) throw new Error('pcore: renderer() must succeed before arm()');
+        const watch = this.watch;
         this.base = base;
         this.judge = new Judge(
             rate > 1,
             this.basePri(),
-            this.watch.recent.filter(s => s !== base && s.at <= base.at),
+            watch.recent.filter(s => s !== base && s.at !== undefined && base.at !== undefined && s.at <= base.at),
         );
+        const judge = this.judge;
         const expected = median(this.meta.kept.filter(k => k.rate === rate).map(k => k.cpuMs)) ?? 0;
         let prev = base;
-        const breach = x => {
-            this.watch.listener = null;
-            this.watch.onDeath = null;
+        const breach = (x: PcoreBreach): void => {
+            watch.listener = null;
+            watch.onDeath = null;
             onBreach(x);
         };
-        this.watch.listener = s => {
-            this.judge.step(prev, s);
+        watch.listener = s => {
+            judge.step(prev, s);
             prev = s;
             if (!this.meta.watchdog) return;
             const x = this.measure(base, s, expected);
             if (x.eCountedMs > x.limit) breach(x);
         };
-        this.watch.onDeath = error => breach({ watcher: error });
+        watch.onDeath = error => breach({ watcher: error });
         this.prev = () => prev;
     }
     /**
@@ -824,18 +1099,19 @@ export class Pcore {
      * cores. Throws when the watcher failed (the caller discards the iteration; the next gate looks
      * for the renderer again).
      */
-    async disarm() {
-        const prev = this.prev();
+    async disarm(): Promise<PcoreMeasure & { breach: boolean }> {
+        const prev = this.prev?.();
+        if (!this.watch || !this.judge || !this.base || !prev)
+            throw new Error('pcore: arm() must be called before disarm()');
         this.watch.listener = null;
         this.watch.onDeath = null;
         const s = await this.watch.read();
         this.judge.step(prev, s);
         const x = this.measure(this.base, s);
-        x.breach = this.meta.watchdog && x.eCountedMs > x.limit;
 
-        return x;
+        return { ...x, breach: this.meta.watchdog && x.eCountedMs > x.limit };
     }
-    close() {
+    close(): void {
         if (this.sampler) this.sampler.stop();
         if (this.watch) this.watch.close();
     }

@@ -31,8 +31,8 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.mjs';
-import { launch } from './launch.mjs';
+import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.ts';
+import { launch } from './launch.ts';
 import { LEASES, acquire, busyWith, holderText, cloneOf, useClone, waitFree } from './locks.mjs';
 import { HOLD_WAIT_MS } from '../../../shared/suite-env.ts';
 

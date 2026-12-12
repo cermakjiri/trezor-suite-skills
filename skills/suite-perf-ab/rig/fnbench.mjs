@@ -60,7 +60,7 @@ import {
     writeJsonSafe,
     tryJson,
     exists,
-} from './lib.mjs';
+} from './lib.ts';
 import {
     log,
     dur,
@@ -75,7 +75,7 @@ import {
     called,
     minP,
     CALL_P,
-} from './lib.mjs';
+} from './lib.ts';
 
 const SELF = import.meta.filename;
 const TASKPOLICY = '/usr/sbin/taskpolicy';
@@ -1554,7 +1554,7 @@ const pcoreGate = async o => {
     if (process.platform !== 'darwin' || process.arch !== 'arm64')
         return { reason: `${process.platform}/${process.arch}: core types are told apart on macOS arm64 only` };
     try {
-        const { Pcore, helper } = await import('./pcore.mjs');
+        const { Pcore, helper } = await import('./pcore.ts');
         const pcore = new Pcore({
             mode: 'auto',
             role: 'timing',

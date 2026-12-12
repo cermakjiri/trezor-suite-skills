@@ -12,7 +12,7 @@
  *
  * Every measured iteration of a timing, control or trial pass waits for a performance core and
  * is discarded and retried when contention or a demotion pushes its renderer thread onto
- * efficiency cores (rig/pcore.mjs), so a busy machine mostly costs waiting (contention under
+ * efficiency cores (rig/pcore.ts), so a busy machine mostly costs waiting (contention under
  * ~100 ms goes unseen: quieter is still cleaner); --max-load (wait for a low load average before
  * each session) stays for machines without the gate. A session whose gate cannot be met fails;
  * --retries runs it again.
@@ -104,9 +104,9 @@ import {
     sessionCommit,
     SESSION_FILE,
     powerState,
-} from './lib.mjs';
+} from './lib.ts';
 import { bridgedQueue, holderText } from './locks.mjs';
-import { identicalTargets } from './bundlediff.mjs';
+import { identicalTargets } from './bundlediff.ts';
 
 const args = parseArgs();
 const run = loadRun(args.run);

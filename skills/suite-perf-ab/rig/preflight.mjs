@@ -6,9 +6,9 @@
  *
  * With a run: the revision check revs.mjs recorded (up to date, or behind and accepted — and whether
  * the target branch moved since), and per side a fresh fingerprint of the build on disk
- * (rig/fingerprint.mjs): the commit it carries against the side's pinned one, the profile's codesign
+ * (rig/fingerprint.ts): the commit it carries against the side's pinned one, the profile's codesign
  * flag, coverage, the React Compiler coverage; then what differs between the sides (compiler
- * coverage, the inherited guide content), and the bundle comparison (rig/bundlediff.mjs, cached in
+ * coverage, the inherited guide content), and the bundle comparison (rig/bundlediff.ts, cached in
  * run.json `bundles`): a target whose code is identical between the sides is unaffected — report it
  * so, do not time it. The machine slot: which other run holds it. Power: battery or Low Power Mode
  * is a BLOCK for timing (plan.mjs waits for AC before timing and control sessions), not for builds.
@@ -40,10 +40,10 @@ import {
     sideCommit,
     bridgePortMismatch,
     powerState,
-} from './lib.mjs';
+} from './lib.ts';
 import { bridgedQueue, busyWith, holderText } from './locks.mjs';
-import { fingerprint, fingerprintText, compilerText } from './fingerprint.mjs';
-import { compareRun, bundlesText, PARTS } from './bundlediff.mjs';
+import { fingerprint, fingerprintText, compilerText } from './fingerprint.ts';
+import { compareRun, bundlesText, PARTS } from './bundlediff.ts';
 
 const args = parseArgs();
 const checks = [];
@@ -173,12 +173,12 @@ const main = async () => {
     }
     const ncpu = os.cpus().length;
     const la = loadavg();
-    // the performance-core gate (rig/pcore.mjs) makes a busy machine wait instead of skewing numbers —
+    // the performance-core gate (rig/pcore.ts) makes a busy machine wait instead of skewing numbers —
     // fully only with per-thread counters and a core map (contention judged): only then is the load
     // average no longer a concern
     let fullGate = false;
     try {
-        const { helper, machine } = await import('./pcore.mjs');
+        const { helper, machine } = await import('./pcore.ts');
         helper();
         const m = await machine();
         fullGate = !!(m.pIndices && m.threadCounts);
@@ -465,7 +465,7 @@ const main = async () => {
                     `the inherited guide content differs between the clones (${keys.map(k => `${k} ${run.sides[k].guide || 'none'}`).join(', ')}): the guide markdown is bundled — rebuild the older clone (cleanup.mjs --clone=…, build.mjs) if a scenario opens the guide`,
                 );
         }
-        // the bundle comparison (build.mjs, rig/bundlediff.mjs; computed here when missing, cached in run.json)
+        // the bundle comparison (build.mjs, rig/bundlediff.ts; computed here when missing, cached in run.json)
         try {
             compareRun(run, Object.keys(PARTS));
             const fresh = loadRun(args.run);

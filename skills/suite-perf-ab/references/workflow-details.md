@@ -18,7 +18,7 @@ runs, deployed previews, and what each bundled file is for. Read the section you
   --brief` is ≤ ~1.5k tokens for a typical run (the full tables several times that).
 - **`!` checks are expensive.** A `!` command in the Claude prompt re-enters the conversation and
   the agent answers it, re-reading the whole context: 8 status checks cost 6.8M tokens in a
-  330–430k-token session. The user watches in a terminal tab instead (`status.mjs --watch`), which
+  330–430k-token session. The user watches in a terminal tab instead (`status.ts --watch`), which
   costs nothing.
 - **Foreground waits are expensive and fragile.** One run lost 120 min to 29 `until … sleep` loops,
   7 of them killed at the 10-minute tool limit. Background tasks re-invoke the agent when they end;
@@ -101,12 +101,12 @@ these names:
 Each item carries its estimate and expected finish time; the current one is in progress. Refresh the
 times whenever a plan event arrives.
 
-**The terminal tab.** When a plan starts, open a tab running `node <skill>/rig/status.mjs
+**The terminal tab.** When a plan starts, open a tab running `node <skill>/rig/status.ts
 --run=<id> --watch` (`mcp__terminal__run_in_terminal`, title `perf-ab <id>`) and link it
 (`[the tab](#terminal/<tab_id>)`); without the terminal tools, give the user the command to run in a
 terminal of their own. Never `!`.
 
-**Events.** While the plan runs the agent is idle. `node <skill>/rig/status.mjs --run=<id> --events`
+**Events.** While the plan runs the agent is idle. `node <skill>/rig/status.ts --run=<id> --events`
 under the Monitor tool (`timeout_ms` 1800000; re-arm on expiry — a plan that ended meanwhile is
 reported at once) prints one line per pass change (with every pass's state and finish time), a
 power-wait start and its 10-minute mark (ask the user to plug in), and every end state: finished,
@@ -179,7 +179,7 @@ one at a time across all runs, first come first served — a session waiting for
 `queued` with who holds it. A clone is built by one run at a time and never rebuilt while a session
 serves it; the emulator is held by whoever uses it; CDP port 9222 by whichever app or exploration is up. So
 starting a second run's build or plan is safe; it interleaves and takes longer. Tell the user when
-another run holds the machine (`preflight.mjs` and `status.mjs` say so). Runs on one base share its
+another run holds the machine (`preflight.mjs` and `status.ts` say so). Runs on one base share its
 clone: `cleanup.mjs --auto` keeps a clone a run active within a day names (references/builds.md). Start each run in a
 session of its own (step 0).
 

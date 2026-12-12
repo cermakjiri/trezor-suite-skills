@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import zlib from 'node:zlib';
 import { z } from 'zod';
@@ -21,158 +21,39 @@ import * as locks from '../../../../shared/lock.ts';
 import { formatZodError, readJsonFile } from '../../../../shared/parse.ts';
 import { noteUse } from '../../../../shared/session.ts';
 import { connect as tenvConnect } from '../../../../shared/tenv.ts';
+import * as rig from '../../../suite-perf-ab/rig/lib.ts';
 import {
-    type BundleSummary,
-    BundleSummarySchema,
-    type CommitProof,
-    type EmulatorMeta,
-    type PowerState,
-    PowerStateSchema,
-} from '../schemas.ts';
+    type PlaywrightModule,
+    type PwCdpSession,
+    type PwChromium,
+    type PwContext,
+    type PwElectron,
+    type PwElectronApp,
+    type PwLocator,
+    type PwPage,
+    type PwRequest,
+    type Separation,
+    SeparationSchema,
+} from '../../../suite-perf-ab/rig/schemas.ts';
+import { type BundleSummary, BundleSummarySchema, type CommitProof, type EmulatorMeta } from '../schemas.ts';
 
-// ------------------------------------------------------------------ Playwright structural interfaces
-export interface PwLocator {
-    waitFor: (options?: { state?: string; timeout?: number }) => Promise<void>;
-    click: (options?: { timeout?: number }) => Promise<void>;
-    count: () => Promise<number>;
-    first: () => PwLocator;
-    or: (other: PwLocator) => PwLocator;
-}
-
-export interface PwRequest {
-    failure: () => { errorText?: string } | null;
-    url: () => string;
-}
-
-export interface PwCdpSession {
-    send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-}
-
-export interface PwPage {
-    goto: (url: string, options?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
-    locator: (selector: string) => PwLocator;
-    getByRole: (role: string, options?: { name?: string }) => PwLocator;
-    getByText: (text: string) => PwLocator;
-    evaluate: (expression: string) => Promise<unknown>;
-    waitForFunction: (
-        expression: string,
-        arg?: unknown,
-        options?: { timeout?: number; polling?: number },
-    ) => Promise<unknown>;
-    waitForTimeout: (ms: number) => Promise<void>;
-    screenshot: (options: { path: string }) => Promise<unknown>;
-}
-
-export interface PwContext {
-    pages: () => PwPage[];
-    newPage: () => Promise<PwPage>;
-    addInitScript: (script: string) => Promise<void>;
-    newCDPSession: (page: PwPage) => Promise<PwCdpSession>;
-    on: (event: 'requestfailed', listener: (req: PwRequest) => void) => void;
-    close: () => Promise<void>;
-}
-
-export interface PwChromium {
-    executablePath: () => string;
-    launchPersistentContext: (userDataDir: string, options?: Record<string, unknown>) => Promise<PwContext>;
-}
-
-export interface PwElectronApp {
-    firstWindow: (options?: { timeout?: number }) => Promise<PwPage>;
-    close: () => Promise<void>;
-}
-
-export interface PwElectron {
-    launch: (options: Record<string, unknown>) => Promise<PwElectronApp>;
-}
-
-export interface PlaywrightModule {
-    chromium: PwChromium;
-    _electron: PwElectron;
-}
-
-const isPwChromium = (v: unknown): v is PwChromium =>
-    typeof v === 'object' &&
-    v !== null &&
-    'executablePath' in v &&
-    typeof v.executablePath === 'function' &&
-    'launchPersistentContext' in v &&
-    typeof v.launchPersistentContext === 'function';
-
-const isPwElectron = (v: unknown): v is PwElectron =>
-    typeof v === 'object' && v !== null && 'launch' in v && typeof v.launch === 'function';
-
-const isPlaywrightModule = (v: unknown): v is PlaywrightModule =>
-    typeof v === 'object' &&
-    v !== null &&
-    'chromium' in v &&
-    isPwChromium(v.chromium) &&
-    '_electron' in v &&
-    isPwElectron(v._electron);
-
-// ------------------------------------------------------------------ suite-perf-ab rig bridge
-export const SeparationSchema = z.enum(['B lower', 'B higher', 'overlap']);
-export type Separation = z.infer<typeof SeparationSchema>;
-
-export interface RigLib {
-    playwright: (repo: string) => Promise<PlaywrightModule>;
-    powerState: () => PowerState;
-    writeJsonAtomic: (file: string, obj: unknown) => void;
-    median: (values: readonly number[]) => number | null;
-    permutationP: (a: readonly number[], b: readonly number[]) => number | null;
-    separated: (a: readonly number[], b: readonly number[]) => Separation | null;
-    called: (d: { separated: string | null; p: number | null }) => boolean;
-    LANDED_PCT: readonly [number, number];
-}
-
-const RawRigSchema = z.object({
-    playwright: z.custom<(repo: string) => Promise<unknown>>(v => typeof v === 'function'),
-    powerState: z.custom<() => unknown>(v => typeof v === 'function'),
-    writeJsonAtomic: z.custom<(file: string, obj: unknown) => void>(v => typeof v === 'function'),
-    median: z.custom<(values: readonly number[]) => number | null>(v => typeof v === 'function'),
-    permutationP: z.custom<(a: readonly number[], b: readonly number[]) => number | null>(v => typeof v === 'function'),
-    separated: z.custom<(a: readonly number[], b: readonly number[]) => unknown>(v => typeof v === 'function'),
-    called: z.custom<(d: { separated: string | null; p: number | null }) => boolean>(v => typeof v === 'function'),
-    LANDED_PCT: z.tuple([z.number(), z.number()]),
-});
+export {
+    type PlaywrightModule,
+    type PwCdpSession,
+    type PwChromium,
+    type PwContext,
+    type PwElectron,
+    type PwElectronApp,
+    type PwLocator,
+    type PwPage,
+    type PwRequest,
+    type Separation,
+    SeparationSchema,
+};
 
 // import.meta.url is this file's real path, so the sibling skill is found however this one was reached
 export const RIG = fileURLToPath(new URL('../../../suite-perf-ab/rig', import.meta.url));
-const rigLibFile = fs.existsSync(path.join(RIG, 'lib.ts')) ? path.join(RIG, 'lib.ts') : path.join(RIG, 'lib.mjs');
-if (!fs.existsSync(rigLibFile)) {
-    console.error(`the suite-perf-ab rig is missing (${RIG}): the loading part uses its power gate and statistics`);
-    process.exit(2);
-}
-const rawRigModule: unknown = await import(pathToFileURL(rigLibFile).href);
-const parsedRig = RawRigSchema.safeParse(rawRigModule);
-if (!parsedRig.success) {
-    console.error(`invalid suite-perf-ab rig (${rigLibFile}): ${formatZodError(parsedRig.error)}`);
-    process.exit(2);
-}
-const rawRig = parsedRig.data;
-
-export const rig: RigLib = {
-    playwright: async (repo: string): Promise<PlaywrightModule> => {
-        const pw = await rawRig.playwright(repo);
-        if (!isPlaywrightModule(pw))
-            throw new Error(`playwright-core from ${repo} lacks chromium or _electron exports`);
-
-        return pw;
-    },
-    powerState: (): PowerState => PowerStateSchema.parse(rawRig.powerState()),
-    writeJsonAtomic: rawRig.writeJsonAtomic,
-    median: rawRig.median,
-    permutationP: rawRig.permutationP,
-    separated: (a: readonly number[], b: readonly number[]): Separation | null => {
-        const s = rawRig.separated(a, b);
-        if (s === null) return null;
-
-        return SeparationSchema.parse(s);
-    },
-    called: rawRig.called,
-    LANDED_PCT: rawRig.LANDED_PCT,
-};
-export { locks };
+export { rig, locks };
 
 export const log = (...a: unknown[]): void => console.log(new Date().toTimeString().slice(0, 8), ...a);
 

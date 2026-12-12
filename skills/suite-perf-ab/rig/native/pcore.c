@@ -1,6 +1,6 @@
 /*
  * pcore — which core type a thread runs on (Apple silicon), for the suite-perf-ab rig.
- * Compiled on first use by rig/pcore.mjs (clang -O1) into $PERF_AB_HOME/bin/pcore-<source hash>.
+ * Compiled on first use by rig/pcore.ts (clang -O1) into $PERF_AB_HOME/bin/pcore-<source hash>.
  *
  *   pcore cores                        perf levels (hw.nperflevels, hw.perflevelN.*) and whether the
  *                                      per-thread counters work here

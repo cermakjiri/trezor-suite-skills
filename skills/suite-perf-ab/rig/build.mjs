@@ -31,7 +31,7 @@
  *   web           yarn workspace @suite-app/web-app build (@suite/web-app before 2026-11)  (~35-60 s)
  *   desktop       yarn workspace @suite-app/desktop-app clean, build:ui, build:app   (~80 s)
  *   fingerprint   the bundle must carry the clone's HEAD commit, the profile's codesign flag and no
- *                 coverage (rig/fingerprint.mjs); its React Compiler coverage is recorded
+ *                 coverage (rig/fingerprint.ts); its React Compiler coverage is recorded
  * with SENTRY_AUTH_TOKEN='', every knob a shell or .env.local could leak scrubbed (INSTRUMENT_CODE,
  * NODE_ENV, IS_CODESIGN_BUILD, TANSTACK_REACT_QUERY_DEV_TOOLS, TRANSPORT_BROWSER_PING, ASSET_PREFIX,
  * TEST_BUILD, …), the profile's variables set (shared/builds.ts PROFILES: release = IS_CODESIGN_BUILD=true,
@@ -47,7 +47,7 @@
  * a merge-write: the file is read again right before writing and nothing else changes, so edits
  * made while it builds (title, pr, device, scenario, cfg, …) survive; a side re-pinned meanwhile gets
  * no record of the old build. Then, for every target both sides have built, the bundle comparison
- * (rig/bundlediff.mjs): code-identical apart from mangled names, hashes, commit and signed config,
+ * (rig/bundlediff.ts): code-identical apart from mangled names, hashes, commit and signed config,
  * or the differing files — run.json `bundles`; a code-identical target is unaffected by the change.
  * --profile with --sides builds just those sides another way: a build-config A/B (the same commit in
  * two profiles); run.json's build.profile then stays the run's, and preflight and the report say the
@@ -91,7 +91,7 @@ import {
     clock,
     PROFILES,
     profileOf,
-} from './lib.mjs';
+} from './lib.ts';
 import { appPackage } from '../../../shared/worktree.ts';
 import {
     build,
@@ -103,8 +103,8 @@ import {
     readRecord,
     variantCommit,
 } from '../../../shared/builds.ts';
-import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.mjs';
-import { compareRun } from './bundlediff.mjs';
+import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.ts';
+import { compareRun } from './bundlediff.ts';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -490,7 +490,7 @@ try {
             jobs.slice(ji + 1).flatMap(j => j.steps),
         );
     }
-    // both sides of a target built: is their code the same? (masked JS comparison, rig/bundlediff.mjs)
+    // both sides of a target built: is their code the same? (masked JS comparison, rig/bundlediff.ts)
     status.step = { name: 'bundle comparison' };
     saveStatus();
     const t0 = Date.now();

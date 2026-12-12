@@ -165,7 +165,7 @@ To see where a run stands — stage, session, iteration, ETA and finish time —
 terminal:
 
 ```bash
-node ~/.claude/skills/suite-perf-ab/rig/status.mjs --run=<id> --watch
+node ~/.claude/skills/suite-perf-ab/rig/status.ts --run=<id> --watch
 ```
 
 ### What you get

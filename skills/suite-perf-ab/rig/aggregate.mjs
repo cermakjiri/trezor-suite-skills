@@ -93,8 +93,8 @@ import {
     sideCommit,
     sessionCommit,
     powerKey,
-} from './lib.mjs';
-import { compilerText } from './fingerprint.mjs';
+} from './lib.ts';
+import { compilerText } from './fingerprint.ts';
 
 const args = parseArgs();
 const run = loadRun(args.run);
@@ -363,7 +363,7 @@ const PLACEMENT_PP = 5;
 const pct = (a, b) =>
     typeof a === 'number' && typeof b === 'number' && a !== 0 ? +(((b - a) / Math.abs(a)) * 100).toFixed(1) : null;
 
-// sessions' meta.pcore (the performance-core gate, rig/pcore.mjs) of gated passes (timing, control,
+// sessions' meta.pcore (the performance-core gate, rig/pcore.ts) of gated passes (timing, control,
 // trial), summed per side after the passes; warnings print after the tables
 const gated = [];
 const warnings = [];

@@ -52,7 +52,7 @@ develop (2026-10) `packages/suite` is not compiled, but PR #32496 compiles `suit
 `packages/suite/src/{views,components,hooks}` — and compiler rollouts are the A/Bs most likely to
 come, where A is uncompiled and B compiled.
 
-So read each side's fingerprint (`fingerprint.mjs`, preflight, the report's side cards): its React
+So read each side's fingerprint (`fingerprint.ts`, preflight, the report's side cards): its React
 Compiler line counts the memo blocks per source area (`packages/suite/src/views 322 files …`), next
 to the `REACT_COMPILER_PATHS` that revision configures. Judge a memoization finding against the side
 it was measured on: a missing memo in an uncompiled file is a finding, the same "missing" memo in a

@@ -55,16 +55,16 @@ fails a session or a build.
 
 ## Sandbox matrix
 
-| Script                                                                                   | Sandbox                                                            | Why                                                         |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
-| `preflight.mjs`                                                                          | either (off sees `ps`, ports, docker)                              | read-only                                                   |
-| `revs.mjs`                                                                               | on (network: `github.com`, `api.github.com`)                       | fetches into the checkout's `.git`                          |
-| `build.mjs`                                                                              | on (network: `registry.yarnpkg.com` when the cache lacks packages) | clones under `~/.local/share`, yarn, webpack                |
-| `fingerprint.mjs`                                                                        | on                                                                 | files only                                                  |
-| `run.mjs`, `plan.mjs`, `open.mjs`                                                        | **off**                                                            | Chromium/Electron die on the Mach-port rendezvous inside it |
-| `tenv.mjs`                                                                               | **off**                                                            | docker socket, local WebSocket                              |
-| `aggregate.mjs`, `report.mjs`, `status.mjs`, `attr.mjs`, `cleanup.mjs`, `bundlediff.mjs` | on                                                                 | files only                                                  |
-| `fnbench.mjs`                                                                            | on                                                                 | Node processes only (`references/fnbench.md`)               |
+| Script                                                                                | Sandbox                                                            | Why                                                         |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `preflight.mjs`                                                                       | either (off sees `ps`, ports, docker)                              | read-only                                                   |
+| `revs.mjs`                                                                            | on (network: `github.com`, `api.github.com`)                       | fetches into the checkout's `.git`                          |
+| `build.mjs`                                                                           | on (network: `registry.yarnpkg.com` when the cache lacks packages) | clones under `~/.local/share`, yarn, webpack                |
+| `fingerprint.ts`                                                                      | on                                                                 | files only                                                  |
+| `run.mjs`, `plan.mjs`, `open.mjs`                                                     | **off**                                                            | Chromium/Electron die on the Mach-port rendezvous inside it |
+| `tenv.mjs`                                                                            | **off**                                                            | docker socket, local WebSocket                              |
+| `aggregate.mjs`, `report.mjs`, `status.ts`, `attr.ts`, `cleanup.mjs`, `bundlediff.ts` | on                                                                 | files only                                                  |
+| `fnbench.mjs`                                                                         | on                                                                 | Node processes only (`references/fnbench.md`)               |
 
 Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as `node rig/<x>.mjs`.
 `rsync` is denied by a permission rule here; copy with `cp -R`.
@@ -175,7 +175,7 @@ again, so plan.mjs does not retry it. Other failures exit 1.
 0 …; warm-up iterations alternate), so cost that climbs from one iteration to the next falls on both
 halves alike. A k that leaves an incomplete block logs a note; aggregate's landing, paired with
 each injected iteration's plain neighbours, does not depend on the order. **Power**: `meta.power` (start) and `meta.powerEnd` record the power
-source and Low Power Mode (lib.mjs `powerState`, `pmset`; `PERF_AB_POWER=ac|battery|lowpower`
+source and Low Power Mode (lib.ts `powerState`, `pmset`; `PERF_AB_POWER=ac|battery|lowpower`
 overrides it). The progress snapshot carries the running iteration's `iterStartedAt` and
 `iterGateMs` (its wait for performance cores) for plan.mjs's first-iteration check.
 
@@ -185,9 +185,9 @@ take the focus from someone working on the machine (checked on an unlocked scree
 app stayed the user's in every 2 s sample of 4 sessions). The
 `pcore` flags are the performance-core gate (next section); `plan.mjs` passes `--role` and
 forwards them. They are not the pass's configuration: `meta.argv` leaves them out, and plan.mjs
-strips them from a pass's `args` too before comparing (lib.mjs `passArgv`), so changing them — on the
+strips them from a pass's `args` too before comparing (lib.ts `passArgv`), so changing them — on the
 command line or in plan.json — never makes a session stale. What does: the seed. Every session seeds
-`RUN.spares` = 8 spare targets (lib.mjs `SPARES`, independent of every flag) and records
+`RUN.spares` = 8 spare targets (lib.ts `SPARES`, independent of every flag) and records
 `meta.spares`; a record without it, or with another count, is stale.
 
 Sequence: register as a user of the side's clone → the `machine` slot (stage `queued` while another
@@ -230,7 +230,7 @@ since | attempts, share, ghz, ref }`), then `done` — or `failed` / `interrupte
 `meta.timing = { startedAt, durationMs, overheadMs, iterMs }` (overhead = everything but
 iterations), which the ETA learns from.
 
-### Performance cores (`rig/pcore.mjs`, `rig/native/pcore.c`)
+### Performance cores (`rig/pcore.ts`, `rig/native/pcore.c`)
 
 macOS cannot pin a thread (`THREAD_AFFINITY_POLICY` returns 46, not supported); placement follows
 QoS and load, and a renderer main thread on an efficiency core runs 3.7–4.9x slower with a wide
@@ -478,8 +478,8 @@ node rig/plan.mjs --run=<id> [--plan=<file>] [--only=main,ctl] [--dry] [--retrie
   past the 10-min phase timeout, exited after 32:49, and its retry hung 10 more minutes.
 
 **Power**: before every timing or control session (and every retry) the plan reads the power
-source (lib.mjs `powerState`). On battery or in Low Power Mode it waits instead of measuring —
-`current: { stage: 'power-wait', waiting: 'power', next, power }` in plan-status.json, status.mjs
+source (lib.ts `powerState`). On battery or in Low Power Mode it waits instead of measuring —
+`current: { stage: 'power-wait', waiting: 'power', next, power }` in plan-status.json, status.ts
 and a heartbeat line (`power-wait before h20-1-A: battery … · 3:10`; past 10 minutes it adds "ask
 the user to plug in") — with no time limit; counts and trial passes still run.
 `PERF_AB_POWER=ac|battery|lowpower` overrides the reading to test the gate.
@@ -526,7 +526,7 @@ Its output answers which stage, how far, how long:
 
 A heartbeat line (stage, rate, iteration i/k, phase, session elapsed/estimate, plan done/total,
 ETA) comes on every stage or rate change and every `--heartbeat` seconds; `--max-load` waits and
-retries print their own lines. **ETA model** (lib.mjs `etaModel`): a session takes overhead
+retries print their own lines. **ETA model** (lib.ts `etaModel`): a session takes overhead
 (fixed + per rate; with sessions of one rate count only, all of it per rate) + per rate k × the
 wall time of one iteration at that rate (the warm-up iterations are part of k), learned from the
 finished sessions' `meta.timing` in pools: the same pass; the same role, cfg and target; the same
@@ -551,15 +551,15 @@ state (todo | running | done | failed | not-run | skipped), startedAt, durationM
 iterations, log, attempts [{ attempt, exit, error, failure, log }] }], etaMs, etaAt, etaRough`,
 plus the earlier fields (`started, total, done, skipped, failed[], etaS, durationsS, finished`).
 
-## status.mjs
+## status.ts
 
 ```
-node rig/status.mjs --run=<id> [--json] [--watch[=<s>]] [--events [--every=30]]
+node rig/status.ts --run=<id> [--json] [--watch[=<s>]] [--events [--every=30]]
 ```
 
 **For a person, in a terminal tab — not with `!` in the Claude prompt**: a `!` check re-enters the
 conversation, and the agent's reply to it re-reads the whole context (8 such checks cost 6.8M tokens
-in a 330–430k-token session). The agent opens a tab running `status.mjs --run=<id> --watch` with the
+in a 330–430k-token session). The agent opens a tab running `status.ts --run=<id> --watch` with the
 terminal tools when a plan starts. `--watch` and `--events` wait up to a minute for a plan that is
 about to start.
 
@@ -676,10 +676,10 @@ Then the **advice** (`summary.advice`, also in the report's rig-health section; 
 records each role): could more sessions change a verdict? Only timing passes with 2+ sessions a
 side are judged — trial, counting and control passes never are. Every timing headline metric
 (without a headline every phase's `ms`/`taskMs`/`inpMs` and the totals; counts and zero-variance
-metrics left out) is **called** (sessions separate, p ≤ `CALL_P` 0.1 — lib.mjs, shared with the
+metrics left out) is **called** (sessions separate, p ≤ `CALL_P` 0.1 — lib.ts, shared with the
 report), **underpowered** (these session counts cannot reach 0.1 at all, separated or not),
 **borderline** (not called, p ≤ 0.25 — overlapping sessions with p ≤ 0.1 too) or **settled**. The
-paired control (lib.mjs `controlVerdict`, the same words in the report) is **landed**,
+paired control (lib.ts `controlVerdict`, the same words in the report) is **landed**,
 **inconclusive** (the sessions straddle 70–110 % or their median is outside: one session swings
 ±30 points), **underpowered** (fewer than 3 inject / no-inject pairs a session: raise ctl k) or
 **failed** (every session missed the band the same way). `next:` lines, open metrics sorted by
@@ -737,7 +737,7 @@ node rig/boot.mjs --run=<id> [--sides=A,B] [--launches=16] [--warmup=1] [--pass=
 node rig/boot.mjs --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
 ```
 
-- **The launch is the unit**: one fresh process, timed from its spawn. Same switches as `launch.mjs`
+- **The launch is the unit**: one fresh process, timed from its spawn. Same switches as `launch.ts`
   (`--offline-mode` for a synthetic run), the machine lock held for the whole pass, each side's clone marked in use.
 - **Milestones**: the main log's `Application starting`, `All modules initialized`, `Main window initialized` and the
   regexes of run.json `boot.logMarks` (`{ "btSpawn": "Path: .*trezor-bluetooth" }`; the lines carry ISO timestamps);
@@ -773,12 +773,12 @@ node rig/boot.mjs --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
 ## Other scripts
 
 - `revs.mjs --run=<id> (--pr=<n|url> | --branch=<name|sha> [--base=develop]) [--accept-behind=replay|merge-base|merge-ref] [--also-pr=<n>[,<n>…]] [--no-fetch] [--json]` — pins A (the target branch's tip) and B (the head, or with `replay` the head replayed onto the tip) after the up-to-date check, and with `--also-pr` sides C, D, … (more PRs replayed onto the same tip); exit 3 when the branch is behind or a replay conflicts (nothing pinned), 2 on an error. `references/builds.md`.
-- `fingerprint.mjs --run=<id> [--sides=A,B] [--target] [--json]` or `fingerprint.mjs <build dir> [--expect=<sha>]` — the commit, release string, coverage and React Compiler coverage of a build, from its files. Exit 1 on a commit mismatch, coverage or mixed commits.
-- `build.mjs --run=<id> [--targets=web,desktop] [--sides=A,B] [--profile=release|preview] [--rebuild] [--network-install]` — see SKILL.md step 3 and `references/builds.md`. The clones, installs and builds are the shared build cache's (`shared/builds.ts`); the rig adds the fingerprints and the bundle comparison. Merge-writes run.json (re-read right before writing; only the sides' `sha, buildSha, profile, clone, web, desktop, fingerprint, guide`, `build.profile` and `bundles` change, so edits made while it builds survive; a side re-pinned meanwhile keeps its new revision and gets no record of the old build), then compares the bundles (`bundlediff.mjs`). Prints the steps and an estimate up front, numbers them per side (`[A 3/4] web build … (last 0:52)` … `[A 3/4] web build done in 0:53`, a heartbeat every 30 s in between; step output goes to `<clone>/.suite-build/logs/`, never stdout), keeps the last 5 durations per step in `$PERF_AB_HOME/timings.json`, and writes `build-status.json` (side, step i/n, start, estimate, ETA, state; `interrupted` on SIGINT/SIGTERM) for `status.mjs`. Each side's state is read again when its turn comes, so an A/A run on one clone builds once.
+- `fingerprint.ts --run=<id> [--sides=A,B] [--target] [--json]` or `fingerprint.ts <build dir> [--expect=<sha>]` — the commit, release string, coverage and React Compiler coverage of a build, from its files. Exit 1 on a commit mismatch, coverage or mixed commits.
+- `build.mjs --run=<id> [--targets=web,desktop] [--sides=A,B] [--profile=release|preview] [--rebuild] [--network-install]` — see SKILL.md step 3 and `references/builds.md`. The clones, installs and builds are the shared build cache's (`shared/builds.ts`); the rig adds the fingerprints and the bundle comparison. Merge-writes run.json (re-read right before writing; only the sides' `sha, buildSha, profile, clone, web, desktop, fingerprint, guide`, `build.profile` and `bundles` change, so edits made while it builds survive; a side re-pinned meanwhile keeps its new revision and gets no record of the old build), then compares the bundles (`bundlediff.ts`). Prints the steps and an estimate up front, numbers them per side (`[A 3/4] web build … (last 0:52)` … `[A 3/4] web build done in 0:53`, a heartbeat every 30 s in between; step output goes to `<clone>/.suite-build/logs/`, never stdout), keeps the last 5 durations per step in `$PERF_AB_HOME/timings.json`, and writes `build-status.json` (side, step i/n, start, estimate, ETA, state; `interrupted` on SIGINT/SIGTERM) for `status.ts`. Each side's state is read again when its turn comes, so an A/A run on one clone builds once.
 - `open.mjs --run=<id> --side=B [--target] [--port=9222|auto] [--headed] [--no-seed] [--minutes=90]` — references/mcp.md. Without `--port` it holds port 9222 (the `cdp` lease, waiting while another session has it); `--port=auto` takes the first free port from 9222.
 - `tenv.mjs up|status|prepare|yes|screen|down` — references/emulator.md. While it waits for the Docker engine, the controller or a port it prints `waiting for … · 0:20 of 2:00` every 10 s.
-- `attr.mjs <x.cpuprofile> --run=<id> --side=A [--top=25] [--json=<f>]` — source-mapped self/inclusive time per file and function.
-- `bundlediff.mjs --run=<id> [--targets=web,desktop]` or `bundlediff.mjs <dirA> <dirB> [--shas=<a>,<b>]` — whether the sides built the same code: JS paired by hash-stripped name and compared with the commit, chunk hashes, the signed message-system config and short mangled identifiers masked, per part (web `build/`; desktop renderer `build/` and main `dist/`). build.mjs runs it after both sides of a target are built and writes run.json `bundles`; preflight shows it. `references/builds.md`.
+- `attr.ts <x.cpuprofile> --run=<id> --side=A [--top=25] [--json=<f>]` — source-mapped self/inclusive time per file and function.
+- `bundlediff.ts --run=<id> [--targets=web,desktop]` or `bundlediff.ts <dirA> <dirB> [--shas=<a>,<b>]` — whether the sides built the same code: JS paired by hash-stripped name and compared with the commit, chunk hashes, the signed message-system config and short mangled identifiers masked, per part (web `build/`; desktop renderer `build/` and main `dist/`). build.mjs runs it after both sides of a target are built and writes run.json `bundles`; preflight shows it. `references/builds.md`.
 - `cleanup.mjs [--du] [--auto [--yes] | --keep=<run> | --clones --older-than=3 | --clone=<name> | --apps | --refs] [--run=<id>] [--force]` — a wrapper around shared/cleanup.ts: list (clones with their recorded real cost, checkouts hidden in runs, runs, lock queues) or free disk. `--auto` applies the cleanup rule (references/builds.md: runs and `KEEP` runs' data stay, a clone goes once unused for a day, named by no run active within a day and its branch dead) and lists what it would remove and why; `--yes` removes it, logging to `$PERF_AB_HOME/cleanup.log`. `--keep=<run>` writes the run's `KEEP`. Nothing in use by a live session, exploration or build is ever removed. A shared clone — its commit a side in another run's run.json than `--run` (without `--run`: in two or more runs, built or only pinned), or the tip of a local branch other local branches are based on — is kept with a warning unless `--force`. `--refs` drops the `refs/perf-ab/*` refs revs.mjs fetched.
 - `rig/locks.mjs` — the lock queues (`machine`, `clone-<name>`, `emulator`) and the clone-users registry, re-exported from the suite-skills repo's `shared/lock.ts`, where `machine` and `emulator` are shared with the other skills; `PERF_AB_SLOT=off` or `--slot=off` skips the machine slot.
 - `scripts/analyze-trace.mjs <trace.json[.gz]>` — category breakdown of a DevTools trace (MCP traces too).

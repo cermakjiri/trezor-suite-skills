@@ -1,8 +1,8 @@
 # Builds: what is compared, how it is built, and the proof
 
 Both sides of a run are built locally, from pinned commits, with CI's recipe, in copy-on-write clones
-of the checkout. This page is the why behind `revs.mjs`, `build.mjs`, `fingerprint.mjs` and
-`bundlediff.mjs`; the flags are in `references/rig.md`. Measured on 2026-10-13 (M4, PR #32496 merged into develop).
+of the checkout. This page is the why behind `revs.mjs`, `build.mjs`, `fingerprint.ts` and
+`bundlediff.ts`; the flags are in `references/rig.md`. Measured on 2026-10-13 (M4, PR #32496 merged into develop).
 
 ## The pair: the target branch against the feature branch
 
@@ -143,7 +143,7 @@ and releases alike — the Sentry plugin (which only `build-suite-web.yml` runs,
 `window.SENTRY_RELEASE`) is not needed. In a web build they sit in the app's chunks and in the worker
 and connect-popup entries; on desktop in the renderer's `main.<hash>.js` and in `dist/app.js` (main).
 
-- **After every build** `fingerprint.mjs` reads the bundle: the commit must be the clone's HEAD (a
+- **After every build** `fingerprint.ts` reads the bundle: the commit must be the clone's HEAD (a
   stale build, or one from another tree, fails the build), the codesign flag the profile's, coverage 0. `preflight.mjs` fingerprints again from disk before a plan.
 - **In every session** the env check scans the loaded modules once for this side's commit and every
   other side's. Another side's commit, or a release string naming another commit, fails the session;
@@ -161,7 +161,7 @@ and connect-popup entries; on desktop in the renderer's `main.<hash>.js` and in 
 
 ## Did the change reach the bundle at all — the bundle comparison
 
-After both sides of a target are built, `build.mjs` compares their JS (`rig/bundlediff.mjs`) and
+After both sides of a target are built, `build.mjs` compares their JS (`rig/bundlediff.ts`) and
 prints per target either **code-identical between sides (apart from mangled names, hashes, commit,
 signed config)** or the files that differ with their size deltas; `run.json` keeps it as `bundles`
 (`{ web: { "A-B": { identical, parts: { web: { files, byteSame, differing } } } } }`) and
@@ -187,7 +187,7 @@ shows. Measured on the coinjoin-address-stats pair (04caace736 vs 9ae5eeea9b, th
 `dist/threads/coinjoin-backend.js` different (+177 bytes) — while the web builds differed byte for
 byte in 10–65 files depending on the pair of builds. The comparison takes under a second (byte-equal
 files skip the masks) and is cached in run.json by both sides' commits, profiles and build times;
-`node <skill>/rig/bundlediff.mjs --run=<id>` runs it again, `bundlediff.mjs <dirA> <dirB>` compares
+`node <skill>/rig/bundlediff.ts --run=<id>` runs it again, `bundlediff.ts <dirA> <dirB>` compares
 two build dirs by hand.
 
 `build.mjs` writes run.json as a **merge**: it reads the file again right before writing and changes
@@ -203,7 +203,7 @@ come (PR #32496 compiles `suite-common` and `packages/suite/src/{views,component
 whether a side is compiled is measured, never assumed:
 
 - The compiler emits `Symbol.for("react.memo_cache_sentinel")` once per memo block; React defines it
-  once itself (`react-dom-client`). `fingerprint.mjs` counts the occurrences and maps each through the
+  once itself (`react-dom-client`). `fingerprint.ts` counts the occurrences and maps each through the
   chunk's source map to its source file, then groups the files by area (`suite-common/<package>`,
   `packages/suite/src/<dir>`, `packages/<package>`).
 - Next to it, the paths the revision configures: `REACT_COMPILER_PATHS` in
@@ -234,7 +234,7 @@ Several runs can share the machine — several agents, several PRs, web and desk
 | run state                      | one folder per run; desktop profiles `apps/<run>-<side>`, web exploration profiles `profiles/<run>-web-<side>`, `<run>/open-<side>.json`                                                                                                                    | nothing per-run is shared                                                                                                                                                                                                                             |
 
 A lock is a queue of ticket files; a ticket whose process died or froze (no heartbeat for 3 min) is
-dropped by whoever finds it, so a killed run never wedges the others. `status.mjs` shows who has the
+dropped by whoever finds it, so a killed run never wedges the others. `status.ts` shows who has the
 machine and who waits; `cleanup.mjs` lists the queues. The locks are the suite-skills repo's
 `shared/lock.ts`, which the other skills use too: a timed session here and another skill's production
 build, app check or recording never overlap, and neither do an emulator run here and another skill's
@@ -289,16 +289,16 @@ everything earlier in its conversation on every model call.
 
 Owning the build makes the build itself a lever. What was weighed:
 
-| Change                                                                                                | Gives                                                                                        | Verdict                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `IS_CODESIGN_BUILD=true` (the `release` profile)                                                      | the build users run; no redux-logger cost per dispatch or retained states                    | **adopted, the default**                                                                                                                                                                                                                                                                                                                                                                                          |
-| CI's prep steps (message system, app assets, transport bridge)                                        | builds that do not depend on when the clone was made                                         | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Shared yarn cache for packages newer than the checkout                                                | the second side and later runs install offline                                               | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                       |
-| React's profiling build (`react-dom` → `react-dom/profiling`): `actualDuration` per fiber, per commit | per-component render time in counting passes — the question a compiler rollout asks          | not built yet: it needs a webpack config wrapped per revision (the app's config is TypeScript loaded through ts-node, so a wrapper has to live in the clone) and adds a timer per rendered fiber, so it can only be a third, non-timing profile with its own clones. `attr.mjs` (CPU profile through source maps) already says which files the time went to. Worth adding when a rollout needs per-component cost |
-| Terser `keep_fnames` / `keep_classnames`                                                              | readable component names in fiber walks and profiles                                         | rejected for timing builds (changes the bundle that is parsed and run); source maps already give names to `attr.mjs`. Would ride along with a profiling profile                                                                                                                                                                                                                                                   |
-| Exporting thunks on desktop (`concatenateModules: false`, or an injected entry module)                | desktop scenarios could dispatch `@router/goto` or `fetchAllTransactionsForAccount` like web | rejected: changes code shape and chunking on both sides — scenarios drive the desktop UI instead (`examples/account-switch`)                                                                                                                                                                                                                                                                                      |
-| Switching Sentry or analytics off at build time                                                       | less background work                                                                         | rejected: part of what users run; the rig answers them locally instead                                                                                                                                                                                                                                                                                                                                            |
-| Building the sides in parallel                                                                        | about a minute per run                                                                       | rejected: heavy build steps hold the machine slot anyway, so parallel runs keep their timing clean                                                                                                                                                                                                                                                                                                                |
+| Change                                                                                                | Gives                                                                                        | Verdict                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IS_CODESIGN_BUILD=true` (the `release` profile)                                                      | the build users run; no redux-logger cost per dispatch or retained states                    | **adopted, the default**                                                                                                                                                                                                                                                                                                                                                                                         |
+| CI's prep steps (message system, app assets, transport bridge)                                        | builds that do not depend on when the clone was made                                         | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Shared yarn cache for packages newer than the checkout                                                | the second side and later runs install offline                                               | **adopted**                                                                                                                                                                                                                                                                                                                                                                                                      |
+| React's profiling build (`react-dom` → `react-dom/profiling`): `actualDuration` per fiber, per commit | per-component render time in counting passes — the question a compiler rollout asks          | not built yet: it needs a webpack config wrapped per revision (the app's config is TypeScript loaded through ts-node, so a wrapper has to live in the clone) and adds a timer per rendered fiber, so it can only be a third, non-timing profile with its own clones. `attr.ts` (CPU profile through source maps) already says which files the time went to. Worth adding when a rollout needs per-component cost |
+| Terser `keep_fnames` / `keep_classnames`                                                              | readable component names in fiber walks and profiles                                         | rejected for timing builds (changes the bundle that is parsed and run); source maps already give names to `attr.ts`. Would ride along with a profiling profile                                                                                                                                                                                                                                                   |
+| Exporting thunks on desktop (`concatenateModules: false`, or an injected entry module)                | desktop scenarios could dispatch `@router/goto` or `fetchAllTransactionsForAccount` like web | rejected: changes code shape and chunking on both sides — scenarios drive the desktop UI instead (`examples/account-switch`)                                                                                                                                                                                                                                                                                     |
+| Switching Sentry or analytics off at build time                                                       | less background work                                                                         | rejected: part of what users run; the rig answers them locally instead                                                                                                                                                                                                                                                                                                                                           |
+| Building the sides in parallel                                                                        | about a minute per run                                                                       | rejected: heavy build steps hold the machine slot anyway, so parallel runs keep their timing clean                                                                                                                                                                                                                                                                                                               |
 
 Session overhead (launch, seed, a 10 s idle window and a calibration loop per CPU rate) is ~25-30 s a
 session and does not depend on the build; `--idle-ms` is the knob.
@@ -306,7 +306,7 @@ session and does not depend on the build; `--idle-ms` is the knob.
 ## suite-native later
 
 A target is an entry in `shared/builds.ts`'s `TARGET_STEPS` (its prep and yarn steps) and in
-`build.mjs`'s `TARGET` table (its output and check) — plus a bundle part in `fingerprint.mjs` (`partsOf`) and a launcher in `launch.mjs`. For
+`build.mjs`'s `TARGET` table (its output and check) — plus a bundle part in `fingerprint.ts` (`partsOf`) and a launcher in `launch.ts`. For
 suite-native the JS bundle is Hermes bytecode (strings live in its string table, so the sentinel
 count works on bytes) and the commit is in the Expo config (`extra.commitHash`, read by
 `envUtils.native.ts`), not in the bundle text.

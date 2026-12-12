@@ -17,7 +17,7 @@ reads the renderer (`build/js`) and the main process (`dist/`): both must carry 
 (main only inside its release string); React Compiler coverage is counted in the renderer
 (`references/builds.md`).
 
-## Launch (rig/launch.mjs)
+## Launch (rig/launch.ts)
 
 - **The real app dir**, never a copy or a symlinked wrapper: main validates every IPC sender with
   `relative(__dirname of dist/app.js, page path) === '../build/index.html'`
@@ -46,7 +46,7 @@ does for its own Electron: the app starts at once and may create its window firs
 desktop app lost that race in every emulator session (no `--offline-mode`).
 
 - `rig/desktop-gate.cjs` is preloaded into the main process (`-r`, like Playwright's own loader):
-  it holds `ready` until `launch.mjs` has registered the init script and calls
+  it holds `ready` until `launch.ts` has registered the init script and calls
   `__perfAbRelease()` (20 s safety release). The window is then always created after the script is
   in place, on both sides. Holding only the window's `loadURL` does not work: Playwright never
   reports a window that sat blank while it attached (`firstWindow` times out).
@@ -131,7 +131,7 @@ Gotchas:
 
 The build says it too. After both sides of a target are built, `build.mjs` compares their bundles
 per part — web `build/`, the desktop renderer's `build/`, main's `dist/` with `dist/threads/*`
-(`rig/bundlediff.mjs`, run.json `bundles`) — and the differing files show which part the diff
+(`rig/bundlediff.ts`, run.json `bundles`) — and the differing files show which part the diff
 reached. In `coinjoin-address-stats` the web and renderer bundles were code-identical, and the
 only real difference was `dist/threads/coinjoin-backend.js` (+177 bytes). A code-identical target
 is reported as unaffected instead of timed.

@@ -10,7 +10,7 @@
  *        [--role=timing|control|trial|counts] [--pcore=auto|off] [--pcore-free=2] [--pcore-max-wait-s=900]
  *        [--max-ecore-ms=15] [--max-ecore-pct=2] [--pcore-retries=5]
  *
- * Performance cores (rig/pcore.mjs; macOS arm64, on by default for timing, control and trial
+ * Performance cores (rig/pcore.ts; macOS arm64, on by default for timing, control and trial
  * passes): every measured iteration first waits for free performance cores and a ready check (a
  * short spin of the renderer main thread on a performance core at full clock). If other programs'
  * load (contention) or a demotion of that thread then pushes its work onto efficiency cores, the
@@ -84,9 +84,9 @@ import {
     powerState,
     powerKey,
     bridgePortMismatch,
-} from './lib.mjs';
-import { launch } from './launch.mjs';
-import { Pcore } from './pcore.mjs';
+} from './lib.ts';
+import { launch } from './launch.ts';
+import { Pcore } from './pcore.ts';
 import { LEASES, acquire, holderText, refreshLease, slotOff, cloneOf, useClone } from './locks.mjs';
 import { releaseResources, takeResources } from '../../../shared/suite-env.ts';
 
@@ -145,7 +145,7 @@ const ROLE =
 
         return roleResolver(passes)(m ? m[1] : path.basename(outFile, '.json'), { cfg, altInject: ALT_INJECT });
     })();
-// performance-core gate and watchdog (rig/pcore.mjs). The E limit is on efficiency-core time while
+// performance-core gate and watchdog (rig/pcore.ts). The E limit is on efficiency-core time while
 // busy; quiet runs showed 0-0.8 ms at 4x and up to 12 ms (2 %) at 1x, a real migration 169 ms
 const PCORE = {
     mode: args.pcore === false || args.pcore === 'off' ? 'off' : 'auto',
@@ -626,7 +626,7 @@ const session = async () => {
             return o;
         };
 
-        // performance cores (rig/pcore.mjs): timing, control and trial passes on macOS arm64
+        // performance cores (rig/pcore.ts): timing, control and trial passes on macOS arm64
         pc = new Pcore(Object.assign({ role: ROLE, target, root: process.pid, log: (...a) => sideLog(...a) }, PCORE));
         if (await pc.init()) {
             sideLog(

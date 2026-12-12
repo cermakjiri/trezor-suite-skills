@@ -38,9 +38,9 @@ import {
     passRole,
     verdictMetrics,
     countKeys,
-} from './lib.mjs';
-import { compilerText } from './fingerprint.mjs';
-import { bundlesText } from './bundlediff.mjs';
+} from './lib.ts';
+import { compilerText } from './fingerprint.ts';
+import { bundlesText } from './bundlediff.ts';
 
 const args = parseArgs();
 const run = loadRun(args.run);
