@@ -217,6 +217,18 @@ export const sideOf = (run, key) => {
 
 /** The commit a side's bundle carries: build.mjs's buildSha (a variant's own commit) or sha; null for a preview. */
 export const sideCommit = s => (s && (s.buildSha || s.sha)) || null;
+/**
+ * Desktop sides built with another bridge port than run.json `bridgePort` asks for (build.mjs records it per side):
+ * ["A 21328", …]. Adding or removing bridgePort after building leaves the old builds on disk until build.mjs runs.
+ */
+export const bridgePortMismatch = (run, keys = Object.keys(run.sides || {})) => {
+    const want = Number(run.bridgePort) || null;
+
+    return keys
+        .map(k => [k, run.sides[k]])
+        .filter(([, s]) => s && s.desktop && (Number(s.bridgePort) || null) !== want)
+        .map(([k, s]) => `${k} ${s.bridgePort || 21328}`);
+};
 /** The commit a session ran: what the page reported (env.build), else what the runner was told. */
 export const sessionCommit = d =>
     (d && d.env && d.env.build && d.env.build.commit) || (d && d.meta && (d.meta.buildSha || d.meta.sha)) || null;

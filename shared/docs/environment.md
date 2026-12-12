@@ -125,8 +125,9 @@ under a lock, so sessions starting at once get one container.
   (it flipped the sign of a boot A/B's "loader gone" on 2026-12-11). So each such app runs its own
   bridge elsewhere:
   - **builds with Suite's `--bridge-port` switch** (trezor-suite 46181c7f25; e2e and plain profiles,
-    launched with `--automation-tools`): `suite-env launch` without `--device` (and so suite-states'
-    seed mode) and `rc.sh run` with `RC_DEVICE=none` pass `--bridge-port=21338` (`E2E_BRIDGE_PORT` to
+    launched with `--automation-tools`): an isolated `suite-env` launch (suite-states' seed mode; a
+    plain `suite-env launch` without `--device` is not isolated and stays on 21328) and `rc.sh run` with
+    `RC_DEVICE=none` pass `--bridge-port=21338` (`E2E_BRIDGE_PORT` to
     `desktop-e2e.sh run`) and check the main log for `Starting (Test: No, port: 21338)`. The switch is
     ignored in codesigned builds and without `--automation-tools`; a build has it when its `dist/`
     names `bridge-port`.

@@ -38,6 +38,7 @@ import {
     loadavg,
     PROFILES,
     sideCommit,
+    bridgePortMismatch,
     powerState,
 } from './lib.mjs';
 import { bridgedQueue, busyWith, holderText } from './locks.mjs';
@@ -290,6 +291,15 @@ const main = async () => {
                       : 'free: the sides start their own bridge',
             );
         }
+    }
+    if (run && target.split(',').includes('desktop')) {
+        const off = bridgePortMismatch(run);
+        if (off.length)
+            add(
+                'bridge builds',
+                'fail',
+                `desktop sides built with another bridge port than run.json's ${bridgePort || '21328 (no bridgePort)'}: ${off.join(', ')} — node build.mjs --run=${run.id || path.basename(run.dir)} --targets=desktop`,
+            );
     }
     if (device === 'emulator' && bridgePort)
         add(

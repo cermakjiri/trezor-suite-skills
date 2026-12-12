@@ -83,6 +83,7 @@ import {
     PROFILES,
     powerState,
     powerKey,
+    bridgePortMismatch,
 } from './lib.mjs';
 import { launch } from './launch.mjs';
 import { Pcore } from './pcore.mjs';
@@ -100,6 +101,10 @@ const scenarioFile = resolveIn(run.dir, run.scenario);
 const scenario = await importScenario(scenarioFile);
 const target = args.target || run.target || 'web';
 const device = run.device || 'synthetic';
+if (target === 'desktop' && bridgePortMismatch(run, [side.key]).length)
+    throw new Error(
+        `side ${side.key} was built with the bridge on ${side.bridgePort || 21328}, run.json bridgePort says ${run.bridgePort || '21328 (none)'}: node build.mjs --run=${run.id || path.basename(run.dir)} --targets=desktop`,
+    );
 const network = run.network || (device === 'synthetic' ? 'none' : 'live');
 const cfg = Object.assign({}, scenario.cfg, run.cfg, args.cfg);
 const K = Number(args.k ?? scenario.k ?? 8);
@@ -506,7 +511,8 @@ const session = async () => {
                 const tr = (s.suite && s.suite.transport && s.suite.transport.transports) || [];
 
                 return {
-                    devices: ((s.device && s.device.devices) || []).length,
+                    // connected only: the examples seed a remembered, disconnected device
+                    devices: ((s.device && s.device.devices) || []).filter(d => d.connected).length,
                     transports: tr.map(x => ({
                         type: x.type || x.apiType || '?',
                         initialDeviceCount: x.initialDeviceCount ?? null,
@@ -516,12 +522,12 @@ const session = async () => {
             out.bridge = seen;
             if (seen && !(seen.devices > 0 || seen.transports.some(x => x.initialDeviceCount > 0)))
                 sideLog(
-                    `bridge: ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount ?? '?'}`).join(', ') || 'no transport yet'}, 0 devices${run.bridgePort ? ` (sides built with the bridge on :${run.bridgePort})` : ''}`,
+                    `bridge: ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount ?? '?'}`).join(', ') || 'no transport yet'}, 0 connected devices${run.bridgePort ? ` (sides built with the bridge on :${run.bridgePort})` : ''}`,
                 );
             if (seen && (seen.devices > 0 || seen.transports.some(x => x.initialDeviceCount > 0))) {
                 out.syntheticSawDevice = seen;
                 sideLog(
-                    `WARNING: this synthetic session sees ${seen.devices} device(s) (transports ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount}`).join(', ')}): another bridge answers on its port (tenv's :21328?), so its numbers include a device — set run.json "bridgePort": 21338 (preflight.mjs)`,
+                    `WARNING: this synthetic session sees ${seen.devices} connected device(s) (transports ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount}`).join(', ')}): another bridge answers on its port (tenv's :21328?), so its numbers include a device — set run.json "bridgePort": 21338 (preflight.mjs)`,
                 );
             }
         }

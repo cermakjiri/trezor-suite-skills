@@ -407,6 +407,7 @@ const summary = {
                     sha: s.sha,
                     buildSha: s.buildSha || null,
                     variant: s.variant || null,
+                    bridgePort: s.bridgePort || null,
                     url: s.url || null,
                     profile: s.profile || null,
                     fingerprint: (s.fingerprint && s.fingerprint[TARGET]) || null,
