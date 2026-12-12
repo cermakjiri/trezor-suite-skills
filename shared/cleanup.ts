@@ -5,8 +5,7 @@
  *
  * The rule (decided 2026-12-12, docs/plans/boot-ab-skill-fixes.md phase 7): runs stay, clones are cache.
  *   runs/       never removed: the history of every measurement. The only exception is a checkout hidden in a run
- *               (a folder with its own .git, e.g. a script's `cp -cR` of a clone), which follows the clone rule with
- *               its age taken from its newest file.
+ *               (a folder with its own .git, e.g. a script's `cp -cR` of a clone), a copy no build reuses (below).
  *   KEEP        a file `runs/<id>/KEEP` protects the run's apps/ and profiles/ folders, the clones it names and the
  *               checkouts hidden in it (`--keep=<id>` writes one).
  *   clones/     removed unless one of these holds (in this order; the first one named is the reason shown):
@@ -19,6 +18,13 @@
  *                   tip of a branch on origin that has no closed or merged PR at that tip (develop's tip counts as
  *                   alive until develop moves; a closed PR's branch left on origin does not)
  *                 the branch state is unknown (gh or the network failed): unknown means keep
+ *   copies no build reuses (checkouts hidden in runs, suite-bundle-ab's clones from before the shared cache): the
+ *               clone rule up to the use within a day (age from their newest file), then kept only for work found
+ *               nowhere else: uncommitted changes, another repository, or a commit any of their refs or reflogs
+ *               reaches (stashes too) that neither a remote branch nor the main checkout has (variants live in the
+ *               main checkout), GitHub does not have, and that is no replay of a commit on a remote branch (the same
+ *               change, author, author time and subject). Their branch keeps nothing: a live branch's commits are on
+ *               origin.
  *   apps/, profiles/  desktop user-data and browser profile folders (`<run>-…`): removed when unused for a day, not
  *               in use (a live process has the folder on its command line, or its run is live) and their run has no
  *               KEEP.
@@ -26,7 +32,7 @@
  *               checkouts.
  *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
  *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
- *               clones/ from before the shared cache follow the clone rule; electron/ and logs/ stay.
+ *               clones/ are copies no build reuses (above); electron/ and logs/ stay.
  * Every removal goes to $PERF_AB_HOME/cleanup.log: time, kind, path, the free space it gave back, the reason.
  *
  * CLI:
@@ -67,6 +73,14 @@ import { mainCheckout } from './worktree.ts';
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
+/** The path with links resolved (macOS /tmp is /private/tmp), or as given when it does not exist. */
+const realPath = (p: string): string => {
+    try {
+        return fs.realpathSync(p);
+    } catch {
+        return path.resolve(p);
+    }
+};
 export const DAY_MS = 86400000;
 const RIG = path.join(import.meta.dirname, '..', 'skills', 'suite-perf-ab');
 /** suite-perf-ab's build profiles by the shared cache's name for them (rig/lib.mjs PROFILES). */
@@ -89,13 +103,14 @@ export interface CloneFacts {
     /** asked only when nothing cheaper keeps the clone (it may call gh) */
     branch: () => BranchState;
     /**
-     * For a checkout hidden in a run: what it holds that exists nowhere else (uncommitted changes, commits on no
-     * remote branch, another repository), or null. Asked only once its branch reads dead.
+     * Set for a copy no build reuses (a checkout hidden in a run, a suite-bundle-ab clone from before the shared
+     * cache): what it holds that exists nowhere else (uncommitted changes, commits only it has, another repository),
+     * or null. Such a copy is kept for that alone, not for its branch: a live branch's commits are on origin already.
      */
     unique?: () => string | null;
 }
 const ago = (ms: number): string => (ms < DAY_MS ? `${(ms / 3600000).toFixed(1)} h` : `${(ms / DAY_MS).toFixed(1)} d`);
-/** The clone rule; a checkout hidden in a run follows it too. */
+/** The clone rule; a copy no build reuses follows it too, with its own work in place of its branch. */
 export const decideClone = (f: CloneFacts, now: number): Decision => {
     if (f.inUse) return { keep: true, why: `in use: ${f.inUse}` };
     if (f.keptBy.length) return { keep: true, why: `KEEP in ${f.keptBy.join(', ')}` };
@@ -103,11 +118,16 @@ export const decideClone = (f: CloneFacts, now: number): Decision => {
         return { keep: true, why: `named by ${f.namedByActive.join(', ')}, active within a day` };
     const age = now - f.lastUsedMs;
     if (age < DAY_MS) return { keep: true, why: `used ${ago(age)} ago` };
+    if (f.unique) {
+        const u = f.unique();
+
+        return u
+            ? { keep: true, why: `kept: ${u}` }
+            : { keep: false, why: `last used ${ago(age)} ago; nothing in it exists only here` };
+    }
     const b = f.branch();
     if (b.state === 'alive') return { keep: true, why: b.why };
     if (b.state === 'unknown') return { keep: true, why: `branch state unknown (${b.why}): kept` };
-    const u = f.unique?.();
-    if (u) return { keep: true, why: `holds work found nowhere else (${u}): kept` };
 
     return { keep: false, why: `last used ${ago(age)} ago; ${b.why}` };
 };
@@ -133,7 +153,10 @@ export interface Remote {
     /** commit → open PR numbers whose head it is; null when gh failed */
     openHeads: Map<string, number[]> | null;
     prsOf: (branch: string) => { number: number; state: string; headRefOid: string }[] | null;
+    /** whether GitHub has the commit (a PR head force-pushed since included); null when gh failed */
+    onGitHub: OnGitHub;
 }
+export type OnGitHub = (sha: string) => boolean | null;
 /**
  * Whether a commit's branch is alive: the head of an open PR (a fork's too), or the tip of a branch on origin with no
  * closed or merged PR at that very tip. PR state comes before the branch: closed PRs often leave their branch on origin.
@@ -330,8 +353,6 @@ export interface CloneInfo {
     name: string;
     path: string;
     record: BuildRecord | null;
-    /** a hidden checkout's work found nowhere else (CloneFacts.unique) */
-    unique?: () => string | null;
     /** the commit whose branch decides: a replay's or variant's head, else the build's */
     head: string | null;
     lastUsedMs: number;
@@ -385,10 +406,103 @@ export const clones = (repo: string | null): CloneInfo[] =>
             };
         });
 /**
- * What a checkout hidden in a run holds that exists nowhere else, or null: an agent's copy, unlike a clone, may have
- * uncommitted changes, commits never pushed, or be another repository altogether.
+ * A commit's change as `git patch-id --verbatim` sums it (line numbers ignored, whitespace not: an amend may change only
+ * whitespace); null for a merge, whose resolution a patch id does not see (diff-tree prints nothing for it), and for an
+ * empty commit.
  */
-const uniqueWork = (p: string, repo: string | null): string | null => {
+const patchId = (cwd: string, sha: string): string | null => {
+    const diff = spawnSync(
+        'git',
+        [
+            '-c',
+            'core.fsmonitor=false',
+            'diff-tree',
+            '-p',
+            '--no-commit-id',
+            '--root',
+            '--full-index',
+            '--no-color',
+            '--no-ext-diff',
+            sha,
+        ],
+        { cwd, encoding: 'utf8', timeout: 120000, maxBuffer: 1 << 28 },
+    );
+    if (diff.status !== 0 || !diff.stdout) return null;
+    const r = spawnSync('git', ['patch-id', '--verbatim'], {
+        cwd,
+        input: diff.stdout,
+        encoding: 'utf8',
+        timeout: 60000,
+    });
+
+    return r.status === 0 ? r.stdout.split(' ')[0] || null : null;
+};
+/**
+ * Whether a remote branch holds a copy of a commit made elsewhere: a commit with the same author, author time and
+ * subject (a rebase, cherry-pick or `git replay` keeps them), and the same change. The change matters: an amend or a
+ * fixup keeps the other three too.
+ */
+const copyOnRemote = (cwd: string, c: { email: string; time: string; subject: string; patch: string }): boolean => {
+    const out = gitIn(
+        cwd,
+        [
+            'log',
+            '--remotes',
+            '--fixed-strings',
+            `--author=<${c.email}>`,
+            `--grep=${c.subject}`,
+            '--format=%H%x00%at%x00%s',
+        ],
+        120000,
+    );
+
+    return (out ?? '')
+        .split('\n')
+        .map(line => line.split('\0'))
+        .some(
+            ([sha, time, subject]) =>
+                !!sha && time === c.time && subject === c.subject && patchId(cwd, sha) === c.patch,
+        );
+};
+const MAX_OWN_COMMITS = 50;
+/** The commits of `shas` that none of the checkouts' object stores has. */
+const missingFrom = (checkouts: readonly string[], shas: string[]): string[] | null => {
+    let left = shas;
+    for (const c of checkouts) {
+        if (!left.length) break;
+        const r = spawnSync('git', ['cat-file', '--batch-check=%(objectname) %(objecttype)'], {
+            cwd: c,
+            input: `${left.join('\n')}\n`,
+            encoding: 'utf8',
+            timeout: 120000,
+            maxBuffer: 1 << 28,
+        });
+        if (r.status !== 0) return null;
+        const has = new Set(
+            r.stdout
+                .split('\n')
+                .filter(l => l.endsWith(' commit'))
+                .map(l => l.split(' ')[0]),
+        );
+        left = left.filter(s => !has.has(s));
+    }
+
+    return left;
+};
+/**
+ * What a copy no build reuses holds that exists nowhere else, or null: an agent's copy, unlike a clone, may have
+ * uncommitted changes, commits never pushed, or be another repository altogether. Its own commits are the ones any of
+ * its refs or reflogs reaches (other branches, stashes, a detached HEAD's past) that neither origin's branches nor a
+ * main checkout has (`checkouts`: a copy carries its checkout's refs, variants included). Such a commit is still
+ * elsewhere when GitHub has it (a PR head force-pushed since) or when a remote branch has a replay of it (the same
+ * change, author, author time and subject). A commit amended or reset away keeps the copy too: that is the price of
+ * seeing a detached HEAD's past.
+ */
+export const uniqueWork = (p: string, given: readonly string[], onGitHub: OnGitHub): string | null => {
+    // a linked worktree's commits live in its checkout's object store, which outlives the folder only until a prune
+    if (fs.statSync(path.join(p, '.git')).isFile()) return 'a linked worktree of another checkout';
+    const self = realPath(p);
+    const checkouts = given.filter(c => realPath(c) !== self);
     const url = gitIn(p, ['remote', 'get-url', 'origin']);
     if (!url || !/[/:]trezor\/trezor-suite(\.git)?$/.test(url))
         return `its origin is ${url || 'none'}, not trezor-suite`;
@@ -397,15 +511,30 @@ const uniqueWork = (p: string, repo: string | null): string | null => {
     const dirty = gitIn(p, ['--no-optional-locks', 'status', '--porcelain', '--ignore-submodules=all'], 120000);
     if (dirty === null) return 'git status failed';
     if (dirty) return `uncommitted changes in ${dirty.split('\n').length} paths`;
-    const onRemote = (cwd: string): boolean =>
-        !!gitIn(cwd, ['for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/remotes']);
-    const head = gitIn(p, ['rev-parse', 'HEAD']);
-    const inRepo =
-        !!repo &&
-        !!head &&
-        !!gitIn(repo, ['for-each-ref', '--contains', head, '--count=1', '--format=%(refname)', 'refs/remotes']);
+    const reached = spawnSync(
+        'git',
+        ['-c', 'core.fsmonitor=false', 'rev-list', '--all', '--reflog', '--not', '--remotes'],
+        { cwd: p, encoding: 'utf8', timeout: 300000, maxBuffer: 1 << 28 },
+    );
+    if (reached.status !== 0) return 'git rev-list failed';
+    const out = reached.stdout.trim();
+    const shas = missingFrom(checkouts, out ? out.split('\n') : []);
+    if (shas === null) return 'git cat-file failed in a main checkout';
+    if (shas.length > MAX_OWN_COMMITS) return `${shas.length} commits found nowhere else`;
+    for (const sha of shas) {
+        const [subject = '', email = '', time = ''] = (
+            gitIn(p, ['log', '-1', '--format=%s%x00%ae%x00%at', sha]) ?? ''
+        ).split('\0');
+        const patch = patchId(p, sha);
+        if (patch && [p, ...checkouts].some(c => copyOnRemote(c, { email, time, subject, patch }))) continue;
+        const gh = onGitHub(sha);
+        if (gh === true) continue;
+        if (gh === null) return `GitHub could not be asked whether it has ${sha.slice(0, 10)}`;
 
-    return onRemote(p) || inRepo ? null : 'HEAD is on no remote branch: commits only it has';
+        return `commit ${sha.slice(0, 10)} ("${subject}") is on no remote branch and not on GitHub`;
+    }
+
+    return null;
 };
 /** Folders with their own .git inside run folders (not under node_modules), three levels deep at most. */
 export const hiddenCheckouts = (rs: readonly RunInfo[], lines: string[], repo: string | null): CloneInfo[] => {
@@ -434,7 +563,6 @@ export const hiddenCheckouts = (rs: readonly RunInfo[], lines: string[], repo: s
                     path: p,
                     record,
                     head,
-                    unique: () => uniqueWork(p, repo),
                     lastUsedMs,
                     inUse: run.live ?? (usedOnCommandLine(p, lines) ? 'a process runs in it' : null),
                     hiddenIn: run.id,
@@ -489,9 +617,23 @@ const ghJson = (repo: string, args: string[]): unknown => {
         return null;
     }
 };
+/**
+ * Whether GitHub has a commit of the repository `repo` pushes to; null when gh failed for another reason than "no
+ * such commit" (HTTP 422).
+ */
+const commitOnGitHub = (repo: string, sha: string): boolean | null => {
+    const r = spawnSync('gh', ['api', `repos/{owner}/{repo}/commits/${sha}`, '--jq', '.sha'], {
+        cwd: repo,
+        encoding: 'utf8',
+        timeout: 60000,
+    });
+    if (r.status === 0) return r.stdout.trim() === sha;
+
+    return /\(HTTP 422\)/.test(r.stderr) ? false : null;
+};
 /** origin's branch tips and open PRs, each asked once (memoised); a failure leaves its part null. */
 export const remoteOf = (repo: string | null): Remote => {
-    if (!repo) return { tips: null, openHeads: null, prsOf: () => null };
+    if (!repo) return { tips: null, openHeads: null, prsOf: () => null, onGitHub: () => null };
     const tips = (() => {
         const out = gitIn(repo, ['ls-remote', '--heads', 'origin'], 60000);
         if (out === null) return null;
@@ -513,10 +655,16 @@ export const remoteOf = (repo: string | null): Remote => {
           }, new Map<string, number[]>())
         : null;
     const prs = new Map<string, ReturnType<Remote['prsOf']>>();
+    const commits = new Map<string, boolean | null>();
 
     return {
         tips,
         openHeads,
+        onGitHub: sha => {
+            if (!commits.has(sha)) commits.set(sha, commitOnGitHub(repo, sha));
+
+            return commits.get(sha) ?? null;
+        },
         prsOf: branch => {
             if (!prs.has(branch)) {
                 const r = ghJson(repo, [
@@ -586,9 +734,28 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
     const lines = commandLines();
     let remote: Remote | null = o.remote ?? null;
     const branch = (head: string | null) => (): BranchState => branchState(head, (remote ??= remoteOf(repo)));
+    const cs = clones(repo);
+    const hidden = hiddenCheckouts(rs, lines, repo);
+    // every main checkout a copy may come from: the one asked about, $SUITE_REPO, and the builds' own. A build's repo
+    // may be a copy itself (an unpushed commit is built from the copy that has it): nothing under the homes counts
+    const homes = [home(), bundleHome()].map(realPath);
+    const checkouts = [
+        ...new Set(
+            [
+                repo,
+                process.env.SUITE_REPO && path.resolve(process.env.SUITE_REPO),
+                ...[...cs, ...hidden].map(c => c.record?.repo),
+            ]
+                .filter((r): r is string => !!r && exists(path.join(r, '.git')))
+                .map(realPath)
+                .filter(r => !homes.some(h => r === h || r.startsWith(h + path.sep))),
+        ),
+    ];
+    const unique = (p: string) => (): string | null =>
+        uniqueWork(p, checkouts, sha => (remote ??= remoteOf(repo)).onGitHub(sha));
     const active = (r: RunInfo): boolean => !!r.live || now - r.lastActiveMs < DAY_MS;
     const items: Item[] = [];
-    for (const c of clones(repo)) {
+    for (const c of cs) {
         const named = rs.filter(r => r.clones.has(c.name));
         items.push({
             kind: 'clone',
@@ -608,7 +775,7 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
         });
     }
     const byId = new Map(rs.map(r => [r.id, r]));
-    for (const h of hiddenCheckouts(rs, lines, repo)) {
+    for (const h of hidden) {
         const run = h.hiddenIn ? byId.get(h.hiddenIn) : undefined;
         items.push({
             kind: 'hidden checkout',
@@ -622,7 +789,7 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
                     keptBy: run?.keep ? [run.id] : [],
                     namedByActive: [],
                     branch: branch(h.head),
-                    unique: h.unique,
+                    unique: unique(h.path),
                 },
                 now,
             ),
@@ -640,7 +807,7 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
             ),
         });
     }
-    items.push(...bundleItems(lines, repo, branch, now));
+    items.push(...bundleItems(lines, branch, unique, now));
 
     return items;
 };
@@ -664,8 +831,8 @@ const BUNDLE_SCRATCH = [
  */
 const bundleItems = (
     lines: string[],
-    repo: string | null,
     branch: (head: string | null) => () => BranchState,
+    unique: (p: string) => () => string | null,
     now: number,
 ): Item[] => {
     const root = bundleHome();
@@ -710,7 +877,7 @@ const bundleItems = (
                     keptBy: [],
                     namedByActive: [],
                     branch: branch(head && /^[0-9a-f]{40}$/.test(head) ? head : null),
-                    unique: () => uniqueWork(p, repo),
+                    unique: unique(p),
                 },
                 now,
             ),

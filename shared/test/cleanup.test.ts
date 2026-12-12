@@ -16,6 +16,7 @@ import {
     decideClone,
     decideFolder,
     runOfFolder,
+    uniqueWork,
 } from '../cleanup.ts';
 
 const NOW = Date.parse('2026-12-12T12:00:00Z');
@@ -28,7 +29,13 @@ const facts = (f: Partial<CloneFacts>): CloneFacts => ({
     branch: () => ({ state: 'dead', why: 'gone' }),
     ...f,
 });
-const remote = (r: Partial<Remote>): Remote => ({ tips: new Map(), openHeads: new Map(), prsOf: () => [], ...r });
+const remote = (r: Partial<Remote>): Remote => ({
+    tips: new Map(),
+    openHeads: new Map(),
+    prsOf: () => [],
+    onGitHub: () => false,
+    ...r,
+});
 
 describe('decideClone', () => {
     test('in use, KEEP, a run active within a day and a use within a day keep it, without asking origin', () => {
@@ -50,6 +57,140 @@ describe('decideClone', () => {
         const gone = decideClone(facts({}), NOW);
         assert.equal(gone.keep, false);
         assert.match(gone.why, /last used 3\.0 d ago; gone/);
+    });
+    test('a copy no build reuses: its own work keeps it, its branch does not', () => {
+        const alive = (): never => assert.fail('branch asked');
+        const copy = decideClone(facts({ branch: alive, unique: () => null }), NOW);
+        assert.deepEqual(copy, { keep: false, why: 'last used 3.0 d ago; nothing in it exists only here' });
+        assert.deepEqual(decideClone(facts({ branch: alive, unique: () => 'uncommitted changes in 2 paths' }), NOW), {
+            keep: true,
+            why: 'kept: uncommitted changes in 2 paths',
+        });
+        assert.equal(decideClone(facts({ lastUsedMs: NOW - 3600000, unique: () => null }), NOW).keep, true);
+    });
+});
+
+describe('uniqueWork', () => {
+    let root = '';
+    before(() => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'unique-work-'));
+    });
+    after(() => fs.rmSync(root, { recursive: true, force: true }));
+    type Git = (...a: string[]) => string;
+    const gitAt =
+        (p: string): Git =>
+        (...a) => {
+            const r = spawnSync(
+                'git',
+                ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...a],
+                { cwd: p, encoding: 'utf8' },
+            );
+            assert.equal(r.status, 0, r.stderr);
+
+            return r.stdout.trim();
+        };
+    const commit = (git: Git, p: string, file: string, text: string, subject: string): void => {
+        fs.writeFileSync(path.join(p, file), text);
+        git('add', '-A');
+        git('commit', '-qm', subject);
+    };
+    /** A trezor-suite checkout whose `develop` commit is on origin; returns it and a git runner in it. */
+    const checkout = (name: string): { p: string; git: Git } => {
+        const p = path.join(root, name);
+        fs.mkdirSync(p);
+        const git = gitAt(p);
+        git('init', '-q', '-b', 'develop');
+        git('remote', 'add', 'origin', 'https://github.com/trezor/trezor-suite.git');
+        commit(git, p, 'f', 'base', 'base');
+        git('update-ref', 'refs/remotes/origin/develop', 'HEAD');
+
+        return { p, git };
+    };
+    const notAsked = (): never => assert.fail('GitHub asked');
+    const ownCommit = /^commit \w{10} \("(.*)"\) is on no remote branch and not on GitHub$/;
+    test('a commit only it has: GitHub decides, and a failed gh keeps it', () => {
+        const { p, git } = checkout('own');
+        commit(git, p, 'g', 'mine', 'feat: mine');
+        assert.equal(
+            uniqueWork(p, [], () => true),
+            null,
+        );
+        assert.match(uniqueWork(p, [], () => false) ?? '', ownCommit);
+        // a build of that commit may name the copy itself as its checkout
+        assert.match(uniqueWork(p, [p, path.join(p, '.')], () => false) ?? '', ownCommit);
+        assert.match(uniqueWork(p, [], () => null) ?? '', /^GitHub could not be asked whether it has \w{10}$/);
+    });
+    test('a replay of a commit on a remote branch is found elsewhere; an amend of it is not', () => {
+        const { p, git } = checkout('replay');
+        git('checkout', '-qb', 'pr');
+        commit(git, p, 'g', 'the change', 'perf: the PR');
+        git('update-ref', 'refs/remotes/origin/pr', 'HEAD');
+        git('checkout', '-q', 'develop');
+        commit(git, p, 'h', 'other', 'chore: develop moved on');
+        git('update-ref', 'refs/remotes/origin/develop', 'HEAD');
+        git('cherry-pick', 'pr');
+        assert.equal(uniqueWork(p, [], notAsked), null);
+        // same author, author time and subject; whitespace only, then another change
+        fs.writeFileSync(path.join(p, 'g'), 'the  change');
+        git('commit', '-qa', '--amend', '--no-edit');
+        assert.equal(ownCommit.exec(uniqueWork(p, [], () => false) ?? '')?.[1], 'perf: the PR');
+        fs.writeFileSync(path.join(p, 'g'), 'the change, fixed');
+        git('commit', '-qa', '--amend', '--no-edit');
+        assert.equal(ownCommit.exec(uniqueWork(p, [], () => false) ?? '')?.[1], 'perf: the PR');
+    });
+    test('an amended merge is no replay of the merge it amends, though both resolved the same conflict', () => {
+        const { p, git } = checkout('merge');
+        git('checkout', '-qb', 'pr');
+        commit(git, p, 'f', 'pr', 'feat: pr');
+        git('checkout', '-q', 'develop');
+        commit(git, p, 'f', 'dev', 'chore: dev');
+        git('update-ref', 'refs/remotes/origin/develop', 'HEAD');
+        git('checkout', '-q', 'pr');
+        spawnSync('git', ['merge', '-q', 'develop'], { cwd: p });
+        commit(git, p, 'f', 'resolved one way', 'Merge develop into pr');
+        git('update-ref', 'refs/remotes/origin/pr', 'HEAD');
+        assert.equal(uniqueWork(p, [], notAsked), null);
+        fs.writeFileSync(path.join(p, 'f'), 'resolved another way');
+        git('commit', '-qa', '--amend', '--no-edit');
+        assert.equal(ownCommit.exec(uniqueWork(p, [], () => false) ?? '')?.[1], 'Merge develop into pr');
+    });
+    test('a linked worktree is kept: its commits live in its checkout', () => {
+        const { git } = checkout('linked-main');
+        const p = path.join(root, 'linked');
+        git('worktree', 'add', '-q', '--detach', p);
+        assert.equal(uniqueWork(p, [], notAsked), 'a linked worktree of another checkout');
+    });
+    test('a variant the main checkout has is found elsewhere', () => {
+        const main = checkout('main');
+        const variant = main.git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'variant of 0123456789ab');
+        main.git('update-ref', 'refs/suite-env/variants/0123456789ab-x', variant);
+        const p = path.join(root, 'variant-copy');
+        fs.cpSync(main.p, p, { recursive: true });
+        gitAt(p)('reset', '-q', '--hard', variant);
+        assert.equal(uniqueWork(p, [main.p], notAsked), null);
+        // one of several main checkouts having it is enough
+        assert.equal(uniqueWork(p, [checkout('other').p, main.p], notAsked), null);
+        assert.match(uniqueWork(p, [], () => false) ?? '', ownCommit);
+    });
+    test('a stash and a commit on another branch keep it, though HEAD is on origin', () => {
+        const { p, git } = checkout('stash');
+        fs.writeFileSync(path.join(p, 'f'), 'changed');
+        git('stash', '-q');
+        assert.match(uniqueWork(p, [], () => false) ?? '', ownCommit);
+        git('stash', 'drop', '-q');
+        git('reflog', 'expire', '--expire=now', '--all');
+        assert.equal(uniqueWork(p, [], notAsked), null);
+        git('checkout', '-qb', 'try');
+        commit(git, p, 'g', 'tried', 'feat: tried');
+        git('checkout', '-q', 'develop');
+        assert.equal(ownCommit.exec(uniqueWork(p, [], () => false) ?? '')?.[1], 'feat: tried');
+    });
+    test('uncommitted changes and another repository keep it, without asking GitHub', () => {
+        const { p, git } = checkout('dirty');
+        fs.writeFileSync(path.join(p, 'f'), 'changed');
+        assert.equal(uniqueWork(p, [], notAsked), 'uncommitted changes in 1 paths');
+        git('remote', 'set-url', 'origin', 'https://github.com/someone/else.git');
+        assert.match(uniqueWork(p, [], notAsked) ?? '', /^its origin is .*someone\/else\.git, not trezor-suite$/);
     });
 });
 
@@ -118,7 +259,7 @@ describe('--auto --yes on a home', () => {
         }
         fs.utimesSync(p, t, t);
     };
-    const clone = (name: string, sha: string): string => {
+    const clone = (name: string, sha: string, repo = '/nonexistent'): string => {
         const dir = path.join(home, 'clones', name);
         fs.mkdirSync(path.join(dir, '.suite-build'), { recursive: true });
         fs.writeFileSync(
@@ -129,7 +270,7 @@ describe('--auto --yes on a home', () => {
                 sha,
                 profile: name.split('.')[1],
                 env: { web: {}, desktop: {} },
-                repo: '/nonexistent',
+                repo,
                 clone: dir,
                 node: null,
                 targets: {},
@@ -211,6 +352,8 @@ describe('--auto --yes on a home', () => {
         const hidden = checkout('copy', true);
         const unpushed = checkout('local', false);
         age(oldRun);
+        // built from the copy that has the commit: the build names the copy as its checkout
+        clone(`${'5'.repeat(12)}.e2e`, '5'.repeat(40), unpushed);
         // suite-bundle-ab's home: a run's scratch, a KEEP run's, and a clone from before the shared cache
         const bundle = path.join(home, 'bundle');
         const scratch = path.join(bundle, 'runs', 'old-ab', 'babel-cache');
@@ -235,6 +378,7 @@ describe('--auto --yes on a home', () => {
         const gone = r.removed.map(i => i.name).sort();
         assert.deepEqual(gone, [
             '111111111111.e2e',
+            '555555555555.e2e',
             'apps/old-A',
             'profiles/old-web-B',
             'runs/old/verify/copy',
@@ -258,9 +402,12 @@ describe('--auto --yes on a home', () => {
         assert.match(why('222222222222.release'), /KEEP in retro/);
         assert.match(why('333333333333.e2e'), /in use/);
         assert.match(why('444444444444.release'), /named by busy/);
-        assert.match(why('runs/old/verify/local'), /holds work found nowhere else \(HEAD is on no remote branch/);
+        assert.match(
+            why('runs/old/verify/local'),
+            /^kept: commit \w{10} \("c"\) is on no remote branch and not on GitHub$/,
+        );
         const log = fs.readFileSync(path.join(home, 'cleanup.log'), 'utf8').trim().split('\n');
-        assert.equal(log.length, 6);
+        assert.equal(log.length, 7);
         assert.match(
             log.find(l => l.includes('111111111111.e2e')) ?? '',
             /^\S+\tclone\t\S+\t-?\d+\tlast used 3\.0 d ago/,
