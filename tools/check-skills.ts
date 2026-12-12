@@ -8,7 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ROOT = path.resolve(import.meta.dirname, '..');
+import { parseRoot } from './root.ts';
+
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 1024;
 const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -121,22 +122,32 @@ export const checkSkill = (dir: string, text: string): string[] => {
     return problems;
 };
 
-if (import.meta.main) {
+export const main = (argv: string[]): number => {
+    const root = parseRoot(argv);
+    if (!root) return 2;
+    const skillsDir = path.join(root, 'skills');
+    if (!fs.existsSync(skillsDir)) {
+        console.error(`check:skills: missing skills directory at ${skillsDir}`);
+        return 1;
+    }
     const skills = fs
-        .readdirSync(path.join(ROOT, 'skills'), { withFileTypes: true })
+        .readdirSync(skillsDir, { withFileTypes: true })
         .filter(d => d.isDirectory())
         .map(d => d.name)
         .sort();
     let failed = 0;
     for (const dir of skills) {
-        const file = path.join(ROOT, 'skills', dir, 'SKILL.md');
+        const file = path.join(skillsDir, dir, 'SKILL.md');
         const problems = fs.existsSync(file) ? checkSkill(dir, fs.readFileSync(file, 'utf8')) : ['SKILL.md is missing'];
         for (const p of problems) console.error(`skills/${dir}/SKILL.md: ${p}`);
         if (problems.length) failed += 1;
     }
     if (failed) {
         console.error(`check:skills: ${failed} of ${skills.length} skills break the Agent Skills spec`);
-        process.exit(1);
+        return 1;
     }
     console.log(`check:skills: ${skills.length} skills OK`);
-}
+    return 0;
+};
+
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));

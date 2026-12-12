@@ -33,7 +33,7 @@ skills/
   suite-bundle-ab/       bundle size and load-time A/B (scripts/, references/)
   record-changes/        before/after UI clips of a change (scripts/rc.sh, references/)
   perf-code-splitting/   lazy-loading PR workflow (scripts/ are thin wrappers around shared/)
-  suite-env/             builds of a PR's sides, an app with the automation tools on, a device, a backend
+  suite-env/             builds of a PR's sides, an app with the automation tools on, a device (`scripts/tenv.sh`, the stable CLI for other skills needing `suite-tenv` and the `emulator` lease), a backend
   suite-states/          named starting states (trezor-suite's e2e states) applied by seed or on the emulator
   suite-drive/           driving and observing a running app: MCP roles, the suite.* tools, an action/call observer
   pr-scenarios/          a PR's user scenarios from its diff, each confirmed on base and PR builds by counts
@@ -67,7 +67,7 @@ shared/
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
-tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check, SKILL.md front matter)
+tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check, SKILL.md front matter; `--root <dir>` and `tools/run.mjs` let other skill repos reuse them as a devDependency)
 docs/plans/              plans for larger changes across skills, with the decisions taken
 ```
 

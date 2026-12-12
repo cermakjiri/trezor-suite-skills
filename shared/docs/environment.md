@@ -33,11 +33,12 @@ whatever container already publishes the controller port 9001: another session's
 `qa-trezor-user-env`, the user's own `trezor-user-env.mac`. Only with none does it start `suite-tenv`,
 under a lock, so sessions starting at once get one container.
 
-| Skill                          | Start                                                       | Remove           |
-| ------------------------------ | ----------------------------------------------------------- | ---------------- |
-| record-changes                 | `rc.sh env up [--pull]` (`rc.sh run` does it when needed)   | `rc.sh env down` |
-| perf-code-splitting            | `tenv.sh up [--pull]`                                       | `tenv.sh down`   |
-| suite-perf-ab, suite-bundle-ab | `node <suite-perf-ab>/rig/tenv.mjs up [--regtest] [--pull]` | `tenv.mjs down`  |
+| Skill                           | Start                                                       | Remove           |
+| ------------------------------- | ----------------------------------------------------------- | ---------------- |
+| suite-env (and external skills) | `suite-env/scripts/tenv.sh up [--repo <dir>] [--pull]`      | `tenv.sh down`   |
+| record-changes                  | `rc.sh env up [--pull]` (`rc.sh run` does it when needed)   | `rc.sh env down` |
+| perf-code-splitting             | `tenv.sh up [--pull]`                                       | `tenv.sh down`   |
+| suite-perf-ab, suite-bundle-ab  | `node <suite-perf-ab>/rig/tenv.mjs up [--regtest] [--pull]` | `tenv.mjs down`  |
 
 - **Ports.** macOS has no host networking (the repo's compose files use `network_mode: host`, which
   Docker Desktop on macOS lacks), and a port cannot be added to a running container, so `suite-tenv`

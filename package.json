@@ -3,6 +3,9 @@
   "private": true,
   "description": "Agent skills for Trezor Suite work and the scripts they share. Dev tooling only: the skills run on Node built-ins.",
   "license": "UNLICENSED",
+  "bin": {
+    "suite-skills-check": "tools/run.mjs"
+  },
   "scripts": {
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run check:scripts && pnpm run check:links && pnpm run check:skills && pnpm run test",
     "typecheck": "tsc --noEmit -p .",

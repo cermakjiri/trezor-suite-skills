@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # trezor-user-env (tenv) for the app checks: an emulated Trezor that the production apps reach through tenv's bridge
 # on 127.0.0.1:21328, plus the `trezor-emulator` MCP that the same container serves on :9003/sse. Run from inside a
-# trezor-suite worktree, as ONE plain command with the sandbox OFF (Docker socket, host → localhost websocket):
-# `bash <skill>/scripts/…/tenv.sh <cmd> …` (record-changes: scripts/e2e/, perf-code-splitting: scripts/; both run this file
-# in shared/e2e/, which drives shared/tenv.ts).
+# git worktree, as ONE plain command with the sandbox OFF (Docker socket, host → localhost websocket):
+# `bash <skill>/scripts/…/tenv.sh <cmd> …` (suite-env: scripts/, perf-code-splitting: scripts/, record-changes:
+# scripts/e2e/; all run this file in shared/e2e/, which drives shared/tenv.ts).
 #
-#   tenv.sh up [--pull]               Docker Desktop + the machine's one tenv container, suite-tenv (every suite skill
-#                                     starts the same one, with every port they need; the image the repo's suite e2e
-#                                     compose pins when it is pulled, else the newest local one with a warning;
-#                                     --pull fetches the pin, ~5.5 GB); reuses a container that already publishes
-#                                     9001. Idempotent. Sessions started AFTER this connect to the trezor-emulator MCP;
-#                                     earlier ones never do.
+#   tenv.sh up [--repo <dir>] [--pull]
+#                                     Docker Desktop + the machine's one tenv container, suite-tenv (every suite skill
+#                                     starts the same one, with every port they need; the image the trezor-suite repo's
+#                                     e2e compose pins when it is pulled, else the newest local one with a warning;
+#                                     --pull fetches the pin, ~5.5 GB; --repo or TENV_SUITE_REPO points at the
+#                                     trezor-suite checkout when called from another repo, defaulting to this worktree);
+#                                     reuses a container that already publishes 9001. Idempotent. Sessions started AFTER
+#                                     this connect to the trezor-emulator MCP; earlier ones never do.
 #   tenv.sh device [MODEL] [VERSION]  emulator-start MODEL (default T3T1) on VERSION (default 2-latest, 1-latest for
 #                                     T1B1; `2-main` = firmware main, for features newer than the release), wiped,
 #                                     screenshots on → bridge-stop → emulator-setup with the all-all test seed (no PIN
@@ -32,7 +34,7 @@
 #
 # Never call docker or curl by hand for the device: those commands stop the session for an approval, the
 # subcommands here do not. Env: TENV_NAME (container name, default suite-tenv; PERF_TENV_NAME too), TENV_PULL=1
-# (as --pull), PERF_TENV_SEED,
+# (as --pull), TENV_SUITE_REPO (default: this worktree, as --repo on `up`), PERF_TENV_SEED,
 # TENV_EMULATOR_KEY (the emulator lease key; default tenv:<worktree>), the lock variables of shared/heavy-lock.sh.
 set -uo pipefail
 
@@ -52,8 +54,32 @@ ws() { shared_node tenv ws "$@"; }
 
 case "$CMD" in
   up)
-    case "${2:-}" in "" | --pull) ;; *) echo "usage: tenv.sh up [--pull]" >&2; exit 2 ;; esac
-    shared_node tenv up --profile e2e --repo "$WT" ${2:+"$2"} || exit $?
+    shift
+    SUITE_REPO="${TENV_SUITE_REPO:-$WT}"
+    PULL_FLAG=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --pull)
+          PULL_FLAG="--pull"
+          shift
+          ;;
+        --repo)
+          case "${2:-}" in ""|-*) echo "usage: tenv.sh up [--repo <dir>] [--pull]" >&2; exit 2 ;; esac
+          SUITE_REPO="$2"
+          shift 2
+          ;;
+        --repo=*)
+          SUITE_REPO="${1#--repo=}"
+          [ -n "$SUITE_REPO" ] || { echo "usage: tenv.sh up [--repo <dir>] [--pull]" >&2; exit 2; }
+          shift
+          ;;
+        *)
+          echo "usage: tenv.sh up [--repo <dir>] [--pull]" >&2
+          exit 2
+          ;;
+      esac
+    done
+    shared_node tenv up --profile e2e --repo "$SUITE_REPO" ${PULL_FLAG:+"$PULL_FLAG"} || exit $?
     ws || exit 1
     echo "tenv ready: dashboard http://127.0.0.1:9002, MCP http://127.0.0.1:9003/sse"
     ;;

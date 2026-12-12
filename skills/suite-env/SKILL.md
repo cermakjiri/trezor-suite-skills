@@ -85,6 +85,21 @@ bash $E backend block --work $W           # the mock pushes a new block (its Blo
   process, which CDP does not show, so the mock is the only place that counts calls on both targets.
 - Use the mock for anything you count or compare; real backends push new blocks and change the counts between runs.
 
+## 4. Shared emulator CLI for external skills
+
+Other skills (including ones in external skill repositories) that need the shared `suite-tenv` container and
+machine-wide `emulator` lease without launching a Suite build through `suite-env.sh` use `scripts/tenv.sh`:
+
+```bash
+T=~/.claude/skills/suite-env/scripts/tenv.sh   # or ~/.copilot/skills/…
+bash "$T" up --repo ../trezor-suite            # --repo (or TENV_SUITE_REPO) points at trezor-suite when called outside it
+bash "$T" device T3T1 2-latest                 # acquires and holds the `emulator` lease for the caller's worktree
+bash "$T" device-off                           # stops the emulator and frees the `emulator` lease
+bash "$T" status                               # container, ports, lease and firmware summary
+```
+
+Do not call `tenv.sh device` ahead of `suite-env.sh launch --device` (section 2).
+
 ## When something fails
 
 [references/traps.md](references/traps.md) lists the known failures by their symptom. Look there before working

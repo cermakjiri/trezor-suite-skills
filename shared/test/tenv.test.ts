@@ -30,6 +30,7 @@ const SHARED = path.resolve(import.meta.dirname, '..');
 const TENV_TS = path.join(SHARED, 'tenv.ts');
 const LOCK_TS = path.join(SHARED, 'lock.ts');
 const TENV_SH = path.join(SHARED, 'e2e', 'tenv.sh');
+const SUITE_ENV_TENV_SH = path.join(SHARED, '..', 'skills', 'suite-env', 'scripts', 'tenv.sh');
 const PIN = 'a'.repeat(40);
 
 // ------------------------------------------------------------------ a fake controller and bridge
@@ -460,5 +461,57 @@ describe('the emulator between sessions', () => {
             r.out,
             'newest firmware releases (2-latest): T3T1 2.13.1\nemulator-press-yes ok "emulator-press-yes"\n',
         );
+    });
+
+    test('tenv.sh up accepts --repo (and TENV_SUITE_REPO) from a non-suite repo while binding the lease to cwd', async () => {
+        const b = box();
+        const suite = b.repo('trezor-suite');
+        // A caller repo without Suite's e2e compose file (e.g. trezor/cloudflare-workers).
+        const workers = path.join(b.dir, 'cloudflare-workers');
+        fs.mkdirSync(workers, { recursive: true });
+        spawnSync('git', ['init', '-q', workers]);
+        const workersReal = fs.realpathSync(workers);
+
+        // Without --repo, up fails because workers has no Suite compose pin.
+        let r = await finished('bash', [SUITE_ENV_TENV_SH, 'up'], { env: b.env, cwd: workersReal });
+        assert.equal(r.code, 2, r.out);
+
+        // With --repo ../trezor-suite --pull (and via suite-env's official wrapper), up succeeds and pulls the pin.
+        r = await finished('bash', [SUITE_ENV_TENV_SH, 'up', '--repo', '../trezor-suite', '--pull'], {
+            env: { ...b.env, STUB_NO_IMAGES: '1' },
+            cwd: workersReal,
+        });
+        assert.equal(r.code, 0, r.out);
+        assert.ok(b.calls().includes(`pull ghcr.io/trezor/trezor-user-env:${PIN}`), b.calls().join('\n'));
+        assert.match(r.out, /tenv ready:/);
+
+        // --pull --repo=<dir> and TENV_SUITE_REPO also work.
+        r = await finished('bash', [TENV_SH, 'up', '--pull', `--repo=${suite}`], { env: b.env, cwd: workersReal });
+        assert.equal(r.code, 0, r.out);
+        r = await finished('bash', [TENV_SH, 'up'], {
+            env: { ...b.env, TENV_SUITE_REPO: suite },
+            cwd: workersReal,
+        });
+        assert.equal(r.code, 0, r.out);
+
+        // Invalid up arguments fail with exit 2.
+        for (const badArgs of [
+            ['up', '--bogus'],
+            ['up', '--repo'],
+            ['up', '--repo', '--pull'],
+            ['up', '--repo='],
+        ]) {
+            const bad = await finished('bash', [TENV_SH, ...badArgs], { env: b.env, cwd: workersReal });
+            assert.equal(bad.code, 2, `${badArgs.join(' ')}: ${bad.out}`);
+        }
+
+        // The emulator lease key stays bound to the caller's worktree (workersReal), not --repo.
+        b.env.TENV_BRIDGE_PORT = String(port);
+        r = await finished('bash', [SUITE_ENV_TENV_SH, 'device', 'T3T1'], { env: b.env, cwd: workersReal });
+        assert.equal(r.code, 0, r.out);
+        const owner = fs.readFileSync(path.join(b.env.TENV_EMULATOR_LOCK ?? '', 'owner'), 'utf8');
+        assert.match(owner, new RegExp(`^tenv:${workersReal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`));
+        r = await finished('bash', [SUITE_ENV_TENV_SH, 'device-off'], { env: b.env, cwd: workersReal });
+        assert.equal(r.code, 0, r.out);
     });
 });

@@ -16,5 +16,12 @@
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true
   },
-  "include": ["shared/**/*.ts", "shared/**/*.mjs", "tools/**/*.ts", "skills/**/*.mjs", "skills/**/*.cjs"]
+  "include": [
+    "shared/**/*.ts",
+    "shared/**/*.mjs",
+    "tools/**/*.ts",
+    "tools/**/*.mjs",
+    "skills/**/*.mjs",
+    "skills/**/*.cjs"
+  ]
 }
