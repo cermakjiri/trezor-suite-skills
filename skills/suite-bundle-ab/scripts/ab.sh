@@ -278,9 +278,10 @@ yarn_install() { # why
   fi
   # The repo keeps its zips in a project cache (enableGlobalCache: false). A linked worktree whose
   # node_modules was cloned rather than installed has a nearly empty .yarn/cache, so the fetch step
-  # would download every package again. The install seeds it with the main checkout's zips (clonefile
-  # copies, no extra space; yarn drops the ones this lockfile does not use); what is still missing is
-  # fetched into this worktree's cache, which is writable even inside the Claude sandbox.
+  # would download every package again. The install seeds the cache it uses with the main checkout's
+  # zips (clonefile copies, no extra space): this worktree's, where yarn drops the ones this lockfile
+  # does not use, or with --link the shared zips folder, which yarn never cleans; what is still
+  # missing is fetched into it, which is writable even inside the Claude sandbox.
   local -a seed
   seed=()
   if [ -z "${YARN_CACHE_FOLDER:-}" ]; then

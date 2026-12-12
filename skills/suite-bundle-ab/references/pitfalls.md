@@ -52,7 +52,9 @@ yarn fetch the remainder into the worktree. Do not point `YARN_CACHE_FOLDER` at 
 cache instead: yarn writes every newly fetched zip into the cache folder, and inside the sandbox that
 write is denied (`EPERM: copyfile … .yarn/cache/electron-builder-…zip`), which is how the first
 attempt failed. `yarn install` also removes zips the lockfile does not use (`YN0019`), so a seed
-larger than needed cleans itself up.
+larger than needed cleans itself up. A worktree whose node_modules link to the worktrees' store
+(`shared/worktree.ts install --link`) uses the shared zips folder instead (`~/.local/share/yarn-worktrees/zips`):
+the seed goes there, and yarn never cleans a cache folder outside the project.
 
 **babel-loader's cache key never sees a plugin's version.**
 `createBaseConfig.ts` restates the default cache identifier and adds the React Compiler's version, but

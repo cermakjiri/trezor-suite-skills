@@ -141,9 +141,10 @@ re-run on the saved summaries at any time.
    the desktop app has a nearly empty `.yarn/cache` next to a cloned `node_modules`, so the first
    install there seeds the worktree's cache from the main checkout's with clonefile copies (no extra
    space) and only fetches what is still missing. A worktree whose node_modules files link to the
-   worktrees' yarn store (`shared/worktree.ts install --link`) is installed linked again. Inside the
-   Claude sandbox the command needs `registry.npmjs.org` and `registry.yarnpkg.com` among its allowed
-   domains; the proxy can still abort tarball downloads (`ReadError: The server aborted pending request`) and the sandbox denies
+   worktrees' yarn store (`shared/worktree.ts install --link`) is installed linked again, its seed going to
+   the shared zips folder that install uses. Inside the Claude sandbox the command needs
+   `registry.npmjs.org` and `registry.yarnpkg.com` among its allowed domains; the proxy can still abort
+   tarball downloads (`ReadError: The server aborted pending request`) and the sandbox denies
    writes to `.idea` dirs inside `node_modules`, so a run whose sides pull different packages may have
    to happen outside the sandbox (an install takes ~10 s there). `skip-build` leaves the allowlisted
    install scripts (Playwright browsers, native rebuilds of `usb`, `sharp`, `better-sqlite3`, …)

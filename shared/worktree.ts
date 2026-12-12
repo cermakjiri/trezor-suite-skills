@@ -159,8 +159,9 @@ const python = (args: string[], log: Log): void => {
 /** An APFS clone of a whole checkout (minus peer worktrees and .env files). */
 export const cloneCheckout = (src: string, dst: string, log: Log = say): void => python([src, dst], log);
 /**
- * clonefile the gitignored build inputs a worktree lacks from the main checkout, and its cache zips. Not node_modules:
- * `install --link` would relink every cloned file (a seeded worktree took 73 s to link, a bare one 56 s; 2026-12-12).
+ * clonefile the gitignored build inputs a worktree lacks from the main checkout. Not node_modules: `install --link`
+ * would relink every cloned file (a seeded worktree took 73 s to link, a bare one 56 s; 2026-12-12). Nor the zips: a
+ * linked install reads the shared zips folder, which `install --seed` fills.
  */
 export const SEED_PATHS = [
     'suite/app-assets/files/browser-detection',
@@ -173,12 +174,10 @@ export const seedWorktree = (main: string, wt: string, log: Log = say, dryRun = 
         for (const rel of SEED_PATHS) {
             if (exists(path.join(main, rel)) && !exists(path.join(wt, rel))) log(`would clone ${rel}`);
         }
-        log(`would seed the missing yarn cache zips from ${path.join(main, '.yarn', 'cache')}`);
 
         return;
     }
     python(['--missing', main, wt, ...SEED_PATHS], log);
-    log(`seeded ${seedCache(wt, path.join(main, '.yarn', 'cache'))} yarn cache zips`);
 };
 
 // ------------------------------------------------------------------ yarn cache zips
@@ -201,9 +200,13 @@ export const cloneFiles = (from: string, to: string, names: readonly string[]): 
         for (const f of batch) fs.copyFileSync(path.join(from, f), path.join(to, f), fs.constants.COPYFILE_FICLONE);
     }
 };
-/** Copy (APFS clone) the zips `from` has and the checkout's cache lacks; yarn's cache files are content-addressed. */
-export const seedCache = (repo: string, from: string): number => {
-    const own = path.join(repo, '.yarn', 'cache');
+/** A checkout's own yarn cache folder (trezor-suite: `enableGlobalCache: false`). */
+export const projectCache = (repo: string): string => path.join(repo, '.yarn', 'cache');
+/**
+ * Copy (APFS clone) the zips `from` has and the cache folder an install uses (`own`, the checkout's unless a linked
+ * install's shared one) lacks; yarn's cache files are content-addressed.
+ */
+export const seedCache = (repo: string, from: string, own = projectCache(repo)): number => {
     // a checkout without an offline cache (fresh clone, cache cleaned) has no .yarn/cache: a copy into it would throw
     fs.mkdirSync(own, { recursive: true });
     const have = zipsIn(own);
@@ -212,11 +215,10 @@ export const seedCache = (repo: string, from: string): number => {
 
     return missing.length;
 };
-/** Keep the zips an install fetched (not in `except`, not yet in `to`) for the next clones. */
-export const keepFetched = (repo: string, to: string, except: Set<string>): number => {
+/** Keep the zips an install fetched into `own` (not in `except`, not yet in `to`) for the next clones. */
+export const keepFetched = (repo: string, to: string, except: Set<string>, own = projectCache(repo)): number => {
     fs.mkdirSync(to, { recursive: true });
     const there = zipsIn(to);
-    const own = path.join(repo, '.yarn', 'cache');
     const fetched = [...zipsIn(own)].filter(f => !except.has(f) && !there.has(f));
     cloneFiles(own, to, fetched);
 
@@ -297,6 +299,8 @@ export interface InstallOptions {
     online?: Record<string, string>;
     /** caches whose zips seed the checkout's before installing */
     seedFrom?: string[];
+    /** the cache folder yarn uses, which seedFrom and keepFetchedIn act on (default: the checkout's, projectCache) */
+    cacheDir?: string;
     /** where zips an install added to the project's cache are kept (fetched, or written from yarn's mirror) */
     keepFetchedIn?: string | null;
     /** put back the package.json files yarn only reformatted (tracked changes would fail a build's clean-tree check) */
@@ -433,14 +437,15 @@ export const yarnInstall = async (o: InstallOptions): Promise<InstallResult> => 
         log(
             `would run: ${o.offlineFirst ? `YARN_ENABLE_NETWORK=0 yarn ${argv.join(' ')}, then online on ${o.fallback ?? 'yn0080'}` : `yarn ${argv.join(' ')}`}` +
                 ` (${attempts} online attempt${attempts > 1 ? 's' : ''}, retrying ${o.retry ?? 'transient'} failures)` +
-                `${o.seedFrom?.length ? `; seed zips from ${o.seedFrom.join(', ')}` : ''}${o.keepFetchedIn ? `; keep fetched zips in ${o.keepFetchedIn}` : ''}` +
+                `${o.seedFrom?.length ? `; seed zips from ${o.seedFrom.join(', ')} into ${o.cacheDir ?? projectCache(o.repo)}` : ''}${o.keepFetchedIn ? `; keep fetched zips in ${o.keepFetchedIn}` : ''}` +
                 `${o.repairManifests ? '; put back manifests yarn only reformats' : ''}`,
         );
 
         return { ...res, ok: true };
     }
-    for (const from of o.seedFrom ?? []) res.seeded += seedCache(o.repo, from);
-    const before = zipsIn(path.join(o.repo, '.yarn', 'cache'));
+    const cache = o.cacheDir ?? projectCache(o.repo);
+    for (const from of o.seedFrom ?? []) res.seeded += seedCache(o.repo, from, cache);
+    const before = zipsIn(cache);
     let r = { code: -1, out: '' };
     let goOnline = !o.offlineFirst;
     if (o.offlineFirst) {
@@ -471,7 +476,7 @@ export const yarnInstall = async (o: InstallOptions): Promise<InstallResult> => 
     }
     // offline too: zips yarn took from its mirror are named otherwise there, so it wrote them into the project's cache;
     // kept, the next clone gets them as clones (1.3 GiB a clone of the main checkout, 2026-12-12)
-    if (o.keepFetchedIn && (goOnline || r.code === 0)) res.kept = keepFetched(o.repo, o.keepFetchedIn, before);
+    if (o.keepFetchedIn && (goOnline || r.code === 0)) res.kept = keepFetched(o.repo, o.keepFetchedIn, before, cache);
     res.out = r.out;
     res.ok = r.code === 0;
     if (res.ok && o.repairManifests) res.repaired = repairManifests(o.repo);
@@ -688,6 +693,8 @@ export const main = async (argv: string[]): Promise<number> => {
                 const r = await yarnInstall({
                     repo,
                     env: linkFolder ? linkEnv(linkFolder, worktreesZips()) : undefined,
+                    // linked, yarn reads and writes the shared zips folder: --seed fills that one
+                    cacheDir: linkFolder ? worktreesZips() : undefined,
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
                     attempts,

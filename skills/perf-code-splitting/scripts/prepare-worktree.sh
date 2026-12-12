@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Prepare THIS session worktree for one code-splitting issue, ready for builds, lint and jest.
 # Usage (from inside the worktree): prepare-worktree.sh <issue> <label>
-# Switches to branch perf/<label>-<issue> (created from origin/develop, or reused), clonefiles the yarn cache and the
-# gitignored build inputs from the main checkout where missing, installs with node_modules files linked to the
-# worktrees' store (shared/worktree.ts install --link: ~0.1 GiB of its own instead of ~5 GiB), and builds the
-# message-system config. Prints `BRANCH=<name>` and `BASE=<sha>` on success. Not under the machine-wide heavy-work
-# lock, on purpose: a session's setup (copy-on-write seeding and a linked install) must not wait behind another
-# session's long build, A/B run or recording.
+# Switches to branch perf/<label>-<issue> (created from origin/develop, or reused), clonefiles the gitignored build
+# inputs from the main checkout where missing, installs with node_modules files linked to the worktrees' store and the
+# main checkout's zips cloned into the shared ones (shared/worktree.ts install --link: ~0.1 GiB of its own instead of
+# ~5 GiB), and builds the message-system config. Prints `BRANCH=<name>` and `BASE=<sha>` on success. Not under the
+# machine-wide heavy-work lock, on purpose: a session's setup (copy-on-write seeding and a linked install) must not
+# wait behind another session's long build, A/B run or recording.
 # Bash allowed_domains: github.com, registry.npmjs.org, registry.yarnpkg.com.
 set -euo pipefail
 # shellcheck source=../../../shared/lib.sh
@@ -50,8 +50,8 @@ LOG="${TMPDIR:-/tmp}/prepare-worktree-${ISSUE}.log"
 # attempts gets further. yarn sometimes only reformats a manifest; the ones whose JSON is unchanged are put back.
 # A later plain `yarn` here writes node_modules again (~5 GiB) unless a parent .yarnrc.yml links them
 # (shared/docs/environment.md): rerun this install line instead.
-shared_node worktree install --repo "$WT" --link --offline-first --fallback any --attempts 6 --retry any --proxy always \
-  --registry https://registry.npmjs.org --repair-manifests --log "$LOG" ||
+shared_node worktree install --repo "$WT" --link --seed "$MAIN/.yarn/cache" --offline-first --fallback any \
+  --attempts 6 --retry any --proxy always --registry https://registry.npmjs.org --repair-manifests --log "$LOG" ||
   exit 3
 shared_node worktree message-system --repo "$WT" --script build:lib --log "$LOG" || exit 3
 

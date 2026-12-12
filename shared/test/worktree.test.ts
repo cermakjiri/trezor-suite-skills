@@ -31,4 +31,21 @@ describe('yarn cache zips', () => {
         assert.equal(keepFetched(repo, shared, before), 1);
         assert.equal(fs.readFileSync(path.join(shared, 'fetched.zip'), 'utf8'), 'new');
     });
+    test("a linked install's seed and keep act on the cache folder it uses, not the checkout's", () => {
+        const from = path.join(root, 'from');
+        const repo = path.join(root, 'linked');
+        const zips = path.join(root, 'zips');
+        const kept = path.join(root, 'kept');
+        fs.mkdirSync(from);
+        fs.mkdirSync(repo);
+        fs.writeFileSync(path.join(from, 'a.zip'), 'a');
+        assert.equal(seedCache(repo, from, zips), 1);
+        assert.ok(
+            fs.existsSync(path.join(zips, 'a.zip')) && !fs.existsSync(path.join(repo, '.yarn', 'cache', 'a.zip')),
+        );
+        const before = zipsIn(zips);
+        fs.writeFileSync(path.join(zips, 'b.zip'), 'b');
+        assert.equal(keepFetched(repo, kept, before, zips), 1);
+        assert.equal(fs.readFileSync(path.join(kept, 'b.zip'), 'utf8'), 'b');
+    });
 });

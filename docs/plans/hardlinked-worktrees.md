@@ -80,8 +80,9 @@ What writes node_modules files, of what the trial ran:
 
 - `shared/worktree.ts`: `install --link` sets what the parent `.yarnrc.yml` sets, in every attempt (nmMode
   `hardlinks-global`, global folder `worktreesYarnGlobal()` or `--global-folder`, its mirror seeded from
-  `~/.yarn/berry/cache`, cache folder `worktreesZips()`); `seedMirror` and `sharedYarnCache` moved here from builds.ts;
-  `SEED_PATHS` without node_modules.
+  `~/.yarn/berry/cache`, cache folder `worktreesZips()`, which `--seed` fills); `seedMirror` and `sharedYarnCache`
+  moved here from builds.ts; `seed-worktree` clones the gitignored build inputs only (`SEED_PATHS` without
+  node_modules, no zips).
 - `perf-code-splitting/scripts/prepare-worktree.sh`: `install --link`, no FATAL when the main checkout has no
   node_modules, no store in `$TMPDIR`.
 - `suite-bundle-ab/scripts/ab.sh`: a checkout-mode run installs a linked worktree with `--link`, so perf-code-splitting's
