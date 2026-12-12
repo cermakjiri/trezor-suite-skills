@@ -1,31 +1,38 @@
 /**
- * pr-deliver: a PR's branch pushed and reported on, safely. GitHub writes (push, comment) happen only when the user
- * asked for them; the commands refuse what would lose work or push unchecked code.
+ * pr-deliver: a PR's branch pushed and reported on, safely. GitHub writes (push, comment, patch-body) happen only when
+ * the user asked for them; the commands refuse what would lose work or push unchecked code.
  *
- *   pr-deliver check   --work W [--from <checkout>] (--pr N | --branch NAME [--base develop])
- *   pr-deliver push    --work W [--from …] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
- *   pr-deliver comment --work W --pr N --agent "<Model> <Version>" [--body-file F] [--dry-run]
- *   pr-deliver ci      --work W --pr N [--wait] [--minutes N]
- *   pr-deliver status  --work W
+ *   pr-deliver check      --work W [--from <checkout>] (--pr N | --branch NAME [--base develop])
+ *   pr-deliver push       --work W [--from …] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
+ *   pr-deliver comment    --work W --pr N --agent "<Model> <Version>" [--key ID] [--body-file F] [--dry-run]
+ *   pr-deliver patch-body --work W --pr N --heading "## Description" --body-file F [--agent "<Model> <Version>"] [--dry-run]
+ *   pr-deliver ci         --work W --pr N [--wait] [--minutes N]
+ *   pr-deliver status     --work W
  *
- * check    The checkout's HEAD, committed (a tree with changes is refused: they would not be pushed), against the
- *          base branch's tip now. When the base moved on, HEAD is replayed onto its tip (merged into it, as CI does,
- *          when HEAD has merge commits; a conflict stops here) and the checks run on that commit. In a clone of it
- *          (shared/builds.ts: installed, no app build): the prerequisites (message-system's build:lib, app-assets
- *          and transport-bridge as builds.ts prepares them; the guide only when the clone has none), then per changed
- *          package its type-check and the unit tests related to its changed files, then ESLint with
- *          ESLINT_RULE_SET=all on the changed files. Every check runs even after one failed, so one run lists all
- *          failures; changed files under no package (the lockfile, root configs) are listed as not covered.
- * push     HEAD to the branch, after a passing check of this HEAD and while the branch is where the check saw it:
- *          fast-forward only. --force-with-lease (only when the user asked) for a branch HEAD does not contain,
- *          leased on the commit the check saw. --rebase first rebases HEAD onto the tip the check ran against and
- *          pushes only when the result is the tree the check passed; a push it would refuse is refused before the
- *          rebase, and a push that fails after it puts HEAD back.
- * comment  The PR comment, starting with the agent's prefix (`🤖 Agent <Model> <Version>:`), from --body-file or by
- *          default from WORK/abverify/results.md. A marker in it lets a later run edit that comment instead of adding
- *          another.
- * ci       The PR's checks for its current head, once that head contains the last push; --wait polls until none
- *          is pending.
+ * check      The checkout's HEAD, committed (a tree with changes is refused: they would not be pushed), against the
+ *            base branch's tip now. When the base moved on, HEAD is replayed onto its tip (merged into it, as CI does,
+ *            when HEAD has merge commits; a conflict stops here) and the checks run on that commit. In a clone of it
+ *            (shared/builds.ts: installed, no app build): the prerequisites (message-system's build:lib, app-assets
+ *            and transport-bridge as builds.ts prepares them; the guide only when the clone has none), then per changed
+ *            package its type-check and the unit tests related to its changed files, then Prettier on changed files,
+ *            ESLint with ESLINT_RULE_SET=all on changed code, and yarn react-compiler:check when changed files touch
+ *            React (.tsx/.jsx or a directory in REACT_COMPILER_PATHS). Every check runs even after one failed, so one
+ *            run lists all failures; changed files under no package (the lockfile, root configs) are listed as not
+ *            covered.
+ * push       HEAD to the branch, after a passing check of this HEAD and while the branch is where the check saw it:
+ *            fast-forward only. --force-with-lease (only when the user asked) for a branch HEAD does not contain,
+ *            leased on the commit the check saw. --rebase first rebases HEAD onto the tip the check ran against and
+ *            pushes only when the result is the tree the check passed; a push it would refuse is refused before the
+ *            rebase, and a push that fails after it puts HEAD back.
+ * comment    The PR comment, starting with the agent's prefix (`🤖 Agent <Model> <Version>:`), from --body-file or by
+ *            default (for the default key `pr-deliver`) from WORK/abverify/results.md. A keyed marker
+ *            (`<!-- suite-skills:<key> -->`) lets one PR maintain separate auto-updated comments (e.g. `profiling`,
+ *            `ui-check`, `pr-deliver`) without overwriting each other.
+ * patch-body Fetch the live PR description, replace one exact heading section (matching once outside fenced code
+ *            blocks), keep CRLF and every `<!-- ...:START -->` bot section onward untouched, edit, and re-fetch to
+ *            verify.
+ * ci         The PR's checks for its current head, once that head contains the last push; --wait polls until none
+ *            is pending.
  *
  * State: WORK/deliver/state.json; logs: WORK/deliver/*.log. Exit codes: 0 ok, 1 failed (a check, the push, a CI job),
  * 2 usage or a refusal, 3 CI still pending when --wait ran out.
@@ -91,11 +98,19 @@ export interface CheckState {
     ok: boolean;
     problem?: string;
 }
+export interface CommentState {
+    at: string;
+    id: number;
+    url: string;
+    action: 'created' | 'updated';
+}
 export interface DeliverState {
     v: 1;
     check?: CheckState;
     push?: { at: string; branch: string; sha: string; before: string | null; forced: boolean; rebased: boolean };
-    comment?: { at: string; id: number; url: string; action: 'created' | 'updated' };
+    comment?: CommentState;
+    comments?: Record<string, CommentState>;
+    bodyPatch?: { at: string; pr: number; heading: string };
     ci?: { at: string; head: string; state: CiState; failed: string[] };
 }
 
@@ -179,6 +194,36 @@ export const groupByPackage = (files: string[], packageDirs: string[]): Map<stri
     return groups;
 };
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+export const PRETTIER_FILES = /\.(ts|tsx|js|jsx|mjs|cjs|json|md)$/;
+const REACT_COMPILER_CONFIG = 'suite-app/app/webpack/reactCompiler.ts';
+/**
+ * Extract the string entries of `REACT_COMPILER_PATHS` from suite-app/app/webpack/reactCompiler.ts without executing it
+ * (importing the file pulls babel-plugin-react-compiler and asserts paths against process.cwd()).
+ */
+export const parseReactCompilerPaths = (source: string): string[] => {
+    const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const m = /REACT_COMPILER_PATHS\b[^=]*=\s*\[([\s\S]*?)\]/.exec(stripped);
+    if (!m?.[1]) return [];
+    const out: string[] = [];
+    for (const s of m[1].matchAll(/['"]([^'"]+)['"]/g)) {
+        if (s[1]) out.push(s[1]);
+    }
+
+    return out;
+};
+/** True when any changed file is JSX/TSX, changes the React Compiler config itself, or is code inside a compiled dir. */
+export const needsReactCompilerCheck = (files: readonly string[], compilerPaths: readonly string[]): boolean =>
+    files.some(
+        f =>
+            /\.(tsx|jsx)$/.test(f) ||
+            f === REACT_COMPILER_CONFIG ||
+            (CODE.test(f) && compilerPaths.some(dir => f.startsWith(`${dir}/`))),
+    );
+const readReactCompilerPaths = (clone: string): string[] => {
+    const file = path.join(clone, REACT_COMPILER_CONFIG);
+
+    return fs.existsSync(file) ? parseReactCompilerPaths(fs.readFileSync(file, 'utf8')) : [];
+};
 const slug = (s: string): string => s.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|-+$/g, '');
 const readyClone = (r: BuildRecord | null): BuildRecord | null =>
     r && (r.installedAt || Object.keys(r.targets).length) ? r : null;
@@ -397,10 +442,25 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
                     : [];
                 await step(`${pkg.name} test:unit`, [yarn, 'workspace', pkg.name, 'test:unit', ...related]);
             }
+            const formattable = changed.filter(f => present.has(f) && PRETTIER_FILES.test(f));
+            if (formattable.length && fs.existsSync(path.join(clone, 'node_modules', '.bin', 'prettier')))
+                await step('prettier --check', [
+                    yarn,
+                    'prettier',
+                    '--check',
+                    '--no-error-on-unmatched-pattern',
+                    ...formattable,
+                ]);
             const lintable = changed.filter(f => present.has(f) && CODE.test(f));
             const eslint = path.join(clone, 'packages', 'eslint', 'bin', 'eslint.mjs');
             if (lintable.length && fs.existsSync(eslint))
                 await step('eslint (ESLINT_RULE_SET=all)', [eslint, ...lintable], { ESLINT_RULE_SET: 'all' });
+            const presentChanged = changed.filter(f => present.has(f));
+            if (
+                hasScript(clone, '.', 'react-compiler:check') &&
+                needsReactCompilerCheck(presentChanged, readReactCompilerPaths(clone))
+            )
+                await step('react-compiler:check', [yarn, 'react-compiler:check']);
             state.ok = state.steps.every(s => s.code === 0);
             log(state.ok ? 'CHECK PASSED' : 'CHECK FAILED');
 
@@ -530,14 +590,35 @@ export const push = async (o: {
 };
 
 // ------------------------------------------------------------------ comment
-export const MARKER = '<!-- suite-skills:pr-deliver -->';
+export const DEFAULT_COMMENT_KEY = 'pr-deliver';
+export const COMMENT_KEY = /^[a-z0-9][a-z0-9-]*$/;
+/** Marker for one auto-updated PR comment slot (`--key <id>`). */
+export const markerFor = (key = DEFAULT_COMMENT_KEY): string => {
+    if (!COMMENT_KEY.test(key))
+        throw new PrepError(`--key must match ${COMMENT_KEY.source} (e.g. profiling, ui-check), not ${key}`, 2);
+
+    return `<!-- suite-skills:${key} -->`;
+};
+export const MARKER = markerFor(DEFAULT_COMMENT_KEY);
 /** A model name and version as people write it ("Claude Opus 5.5", "GPT-5.3-Codex"), not a model id ("claude-opus-5.5"). */
 export const isAgentName = (s: string): boolean => /^[A-Z][\w.-]*( [\w.-]+)*$/.test(s) && /\d/.test(s);
-/** The comment: the agent's prefix on its first line (unless the text has one), and the marker at the end. */
-export const commentBody = (agent: string, text: string): string => {
-    const body = text.trim().replace(MARKER, '').trim();
+/** The comment: the agent's prefix on its first line (unless the text has one), and the keyed marker at the end. */
+export const commentBody = (agent: string, text: string, key = DEFAULT_COMMENT_KEY): string => {
+    const marker = markerFor(key);
+    const body = text.trim().replaceAll(marker, '').trim();
+    const prefixed = body.startsWith('🤖 Agent ')
+        ? body
+        : /^#{1,6}\s/.test(body)
+          ? `🤖 Agent ${agent}:\n\n${body}`
+          : `🤖 Agent ${agent}: ${body}`;
 
-    return `${body.startsWith('🤖 Agent ') ? body : `🤖 Agent ${agent}: ${body}`}\n\n${MARKER}\n`;
+    return `${prefixed}\n\n${marker}\n`;
+};
+/** Update `s.comments[key]` (migrating legacy `s.comment` into `pr-deliver`) and keep `s.comment` current. */
+export const recordComment = (s: DeliverState, key: string, entry: CommentState): void => {
+    const prev = s.comments ?? (s.comment ? { [DEFAULT_COMMENT_KEY]: s.comment } : {});
+    s.comments = { ...prev, [key]: entry };
+    if (key === DEFAULT_COMMENT_KEY || !s.comment) s.comment = entry;
 };
 const resultsText = (work: string): string => {
     const f = path.join(work, 'abverify', 'results.md');
@@ -551,32 +632,39 @@ export const comment = (o: {
     from: string;
     pr: number;
     agent: string;
+    key?: string;
     bodyFile?: string;
     dryRun: boolean;
     log?: Log;
 }): number => {
     const log = o.log ?? say;
+    const key = o.key ?? DEFAULT_COMMENT_KEY;
+    const marker = markerFor(key);
     if (!isAgentName(o.agent))
         throw new PrepError(`--agent is the model's name and version ("Claude Opus 5.5"), not ${o.agent}`, 2);
-    const body = commentBody(o.agent, o.bodyFile ? fs.readFileSync(o.bodyFile, 'utf8') : resultsText(o.work));
+    if (!o.bodyFile && key !== DEFAULT_COMMENT_KEY)
+        throw new PrepError(`--body-file is required when --key is ${key}`, 2);
+    const body = commentBody(o.agent, o.bodyFile ? fs.readFileSync(o.bodyFile, 'utf8') : resultsText(o.work), key);
     const me = gh(o.from, ['api', 'user', '--jq', '.login']).trim();
     const mine = gh(o.from, [
         'api',
         '--paginate',
         `repos/{owner}/{repo}/issues/${o.pr}/comments`,
         '--jq',
-        `.[] | select(.user.login == "${me}") | select(.body | contains("${MARKER}")) | {id, url: .html_url}`,
+        `.[] | select(.user.login == "${me}") | select(.body | contains("${marker}")) | {id, url: .html_url}`,
     ])
         .split('\n')
         .filter(Boolean)
         .map(l => JSON.parse(l) as { id: number; url: string });
     const existing = mine.at(-1);
     if (o.dryRun) {
-        log(`${existing ? `would update ${existing.url}` : `would comment on PR ${o.pr}`}:\n\n${body}`);
+        log(
+            `${existing ? `would update [${key}] ${existing.url}` : `would comment [${key}] on PR ${o.pr}`}:\n\n${body}`,
+        );
 
         return 0;
     }
-    const input = path.join(deliverDir(o.work), 'comment.json');
+    const input = path.join(deliverDir(o.work), `comment-${key}.json`);
     fs.mkdirSync(deliverDir(o.work), { recursive: true });
     fs.writeFileSync(input, JSON.stringify({ body }));
     const answer: unknown = JSON.parse(
@@ -595,9 +683,143 @@ export const comment = (o: {
         throw new PrepError('GitHub answered the comment without its id or url', 1);
     const action = existing ? 'updated' : 'created';
     writeState(o.work, s => {
-        s.comment = { at: new Date().toISOString(), id: answer.id as number, url: answer.html_url as string, action };
+        recordComment(s, key, {
+            at: new Date().toISOString(),
+            id: answer.id as number,
+            url: answer.html_url as string,
+            action,
+        });
     });
-    log(`${action} ${answer.html_url}`);
+    log(`${action} [${key}] ${answer.html_url}`);
+
+    return 0;
+};
+
+// ------------------------------------------------------------------ patch-body
+const BOT_MARKER = /^<!--[^\n]*:START\s*-->(?:\n|$)/m;
+const HEADING = /^(#{1,6})\s+\S/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Replace one ATX heading section inside a live PR description while keeping every `<!-- ...:START -->` bot section
+ * onward and the original CRLF/LF line endings intact. Throws when the heading matches zero or multiple times outside
+ * fenced code blocks.
+ */
+export const patchPrBody = (live: string, heading: string, content: string, agent?: string): string => {
+    const target = heading.trim();
+    const hm = HEADING.exec(target);
+    if (!hm?.[1])
+        throw new PrepError(`--heading must be an ATX Markdown heading (e.g. "## Description"), not ${heading}`, 2);
+    if (agent !== undefined && !isAgentName(agent))
+        throw new PrepError(`--agent is the model's name and version ("Claude Opus 5.5"), not ${agent}`, 2);
+    const level = hm[1].length;
+    const eol = live.includes('\r\n') ? '\r\n' : '\n';
+    const norm = live.replaceAll('\r\n', '\n');
+    const botIdx = norm.search(BOT_MARKER);
+    const editable = botIdx === -1 ? norm : norm.slice(0, botIdx);
+    const botTail = botIdx === -1 ? '' : norm.slice(botIdx);
+
+    const lines = editable.split('\n');
+    const matches: number[] = [];
+    const headingLevels = new Map<number, number>();
+    let fence: { ch: string; len: number } | null = null;
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i] ?? '';
+        const fm = FENCE.exec(line);
+        if (fm?.[1]) {
+            const ch = fm[1][0] ?? '';
+            const len = fm[1].length;
+            if (!fence) fence = { ch, len };
+            else if (
+                fence.ch === ch &&
+                len >= fence.len &&
+                new RegExp(`^ {0,3}${ch}{${fence.len},}[ \\t]*$`).test(line)
+            )
+                fence = null;
+            continue;
+        }
+        if (fence) continue;
+        const m = HEADING.exec(line.trim());
+        if (m?.[1]) {
+            headingLevels.set(i, m[1].length);
+            if (line.trim() === target) matches.push(i);
+        }
+    }
+    if (matches.length === 0) throw new PrepError(`heading "${target}" not found in PR body`, 2);
+    if (matches.length > 1)
+        throw new PrepError(
+            `heading "${target}" matched ${matches.length} times in PR body: refusing ambiguous patch`,
+            2,
+        );
+
+    const start = matches[0] as number;
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i += 1) {
+        const lvl = headingLevels.get(i);
+        if (lvl !== undefined && lvl <= level) {
+            end = i;
+            break;
+        }
+    }
+
+    const clean = content.replaceAll('\r\n', '\n').trim();
+    const before = lines.slice(0, start + 1);
+    const after = lines.slice(end);
+    let editableOut: string;
+    if (after.length > 0) {
+        const section = clean ? ['', ...clean.split('\n'), ''] : [''];
+        editableOut = [...before, ...section, ...after].join('\n');
+    } else if (botTail) {
+        const section = clean ? ['', ...clean.split('\n'), '', ''] : ['', ''];
+        editableOut = [...before, ...section].join('\n');
+    } else {
+        const section = clean ? ['', ...clean.split('\n')] : [];
+        editableOut = `${[...before, ...section].join('\n')}\n`;
+    }
+
+    if (agent && !editableOut.startsWith('🤖 Agent ')) editableOut = `🤖 Agent ${agent}:\n\n${editableOut}`;
+    const result = `${editableOut}${botTail}`;
+
+    return eol === '\r\n' ? result.replaceAll('\n', '\r\n') : result;
+};
+
+export const patchBody = (o: {
+    work: string;
+    from: string;
+    pr: number;
+    heading: string;
+    bodyFile: string;
+    agent?: string;
+    dryRun: boolean;
+    log?: Log;
+}): number => {
+    const log = o.log ?? say;
+    const live = gh(o.from, ['pr', 'view', String(o.pr), '--json', 'body', '--jq', '.body']);
+    const next = patchPrBody(live, o.heading, fs.readFileSync(o.bodyFile, 'utf8'), o.agent);
+    if (o.dryRun) {
+        log(
+            `${next === live ? `PR #${o.pr} ${o.heading} already matches` : `would patch PR #${o.pr} ${o.heading}`}:\n\n${next}`,
+        );
+
+        return 0;
+    }
+    if (next === live) {
+        log(`PR #${o.pr} ${o.heading} is already up to date`);
+
+        return 0;
+    }
+    const dir = deliverDir(o.work);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'pr-body.md');
+    fs.writeFileSync(file, next);
+    gh(o.from, ['pr', 'edit', String(o.pr), '--body-file', file]);
+    const verified = gh(o.from, ['pr', 'view', String(o.pr), '--json', 'body', '--jq', '.body']);
+    if (verified.replaceAll('\r\n', '\n').trimEnd() !== next.replaceAll('\r\n', '\n').trimEnd())
+        throw new PrepError(`PR #${o.pr} body after edit did not match the patched text: inspect it on GitHub`, 1);
+    writeState(o.work, s => {
+        s.bodyPatch = { at: new Date().toISOString(), pr: o.pr, heading: o.heading.trim() };
+    });
+    log(`patched PR #${o.pr} ${o.heading.trim()}`);
 
     return 0;
 };
@@ -683,11 +905,12 @@ export const ci = async (o: {
 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: pr-deliver <command> (see the header of shared/deliver.ts)
-  check   --work W [--from DIR] (--pr N | --branch NAME [--base develop])
-  push    --work W [--from DIR] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
-  comment --work W --pr N --agent "<Model> <Version>" [--body-file F] [--dry-run]
-  ci      --work W --pr N [--wait] [--minutes N]
-  status  --work W`;
+  check      --work W [--from DIR] (--pr N | --branch NAME [--base develop])
+  push       --work W [--from DIR] (--pr N | --branch NAME) [--rebase] [--force-with-lease] [--dry-run]
+  comment    --work W --pr N --agent "<Model> <Version>" [--key ID] [--body-file F] [--dry-run]
+  patch-body --work W --pr N --heading "## Description" --body-file F [--agent "<Model> <Version>"] [--dry-run]
+  ci         --work W --pr N [--wait] [--minutes N]
+  status     --work W`;
 
 const statusText = (s: DeliverState): string => {
     const lines: string[] = [];
@@ -704,7 +927,12 @@ const statusText = (s: DeliverState): string => {
         lines.push(
             `push ${s.push.at}: ${s.push.branch} ${short(s.push.before)} → ${short(s.push.sha)}${s.push.forced ? ' (forced)' : ''}${s.push.rebased ? ' (rebased)' : ''}`,
         );
-    if (s.comment) lines.push(`comment ${s.comment.action} ${s.comment.at}: ${s.comment.url}`);
+    const comments = s.comments ?? (s.comment ? { [DEFAULT_COMMENT_KEY]: s.comment } : undefined);
+    if (comments) {
+        for (const [k, cmt] of Object.entries(comments).sort(([a], [b]) => a.localeCompare(b)))
+            lines.push(`comment[${k}] ${cmt.action} ${cmt.at}: ${cmt.url}`);
+    }
+    if (s.bodyPatch) lines.push(`patch-body ${s.bodyPatch.at}: PR #${s.bodyPatch.pr} ${s.bodyPatch.heading}`);
     if (s.ci)
         lines.push(
             `ci ${s.ci.state} ${s.ci.at} for ${short(s.ci.head)}${s.ci.failed.length ? `: ${s.ci.failed.join(', ')}` : ''}`,
@@ -729,6 +957,8 @@ export const main = async (argv: string[]): Promise<number> => {
                 'force-with-lease': { type: 'boolean', default: false },
                 'dry-run': { type: 'boolean', default: false },
                 agent: { type: 'string' },
+                key: { type: 'string' },
+                heading: { type: 'string' },
                 'body-file': { type: 'string' },
                 wait: { type: 'boolean', default: false },
                 minutes: { type: 'string' },
@@ -772,7 +1002,20 @@ export const main = async (argv: string[]): Promise<number> => {
                     from,
                     pr,
                     agent: o.agent,
+                    ...(o.key ? { key: o.key } : {}),
                     ...(o['body-file'] ? { bodyFile: path.resolve(o['body-file']) } : {}),
+                    dryRun: o['dry-run'],
+                });
+            case 'patch-body':
+                if (pr === undefined || !o.heading || !o['body-file']) break;
+
+                return patchBody({
+                    work,
+                    from,
+                    pr,
+                    heading: o.heading,
+                    bodyFile: path.resolve(o['body-file']),
+                    ...(o.agent ? { agent: o.agent } : {}),
                     dryRun: o['dry-run'],
                 });
             case 'ci': {
