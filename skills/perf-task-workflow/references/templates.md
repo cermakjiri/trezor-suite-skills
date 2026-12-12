@@ -23,9 +23,12 @@ issue or PR references.
 - UI check comment
 - Final message
 
-## `STATE.md`
+## `STATE.md` / `perf-task-workflow.sh status --md`
 
-Rewritten at the end of every stage; read first at the start of the next.
+State lives in `<WORK>/work.json` under `perf` (alongside `suite-env` and `pr-deliver` state).
+Run `bash ~/.claude/skills/perf-task-workflow/scripts/perf-task-workflow.sh status --work $W --md`
+at stage boundaries to render the live table, `pr-deliver` comment URLs/CI status, and any stale
+evidence warnings (or redirect it to `<WORK>/STATE.md` if you want a snapshot file):
 
 ```markdown
 # <task> — state after <stage>

@@ -154,6 +154,8 @@ export interface Work {
     };
     /** pr-e2e-workflow's options and checkpoints: shared/workflow.ts owns and checks it */
     workflow?: unknown;
+    /** perf-task-workflow's per-issue state and evidence SHAs: shared/perf-workflow.ts owns and checks it */
+    perf?: unknown;
     /** the checkout suite-states reads the states from, once a command of this WORK was given one (--suite) */
     suite?: string;
 }
