@@ -44,7 +44,6 @@ import {
     PrepError,
     appPackage,
     cloneCheckout,
-    cloneFiles,
     git,
     gitFetch,
     hasScript,
@@ -54,10 +53,11 @@ import {
     proxyEnv,
     resolveAppArgv,
     resolveAppDir,
+    seedMirror,
+    sharedYarnCache,
     spawnStep,
     yarnInstall,
     yarnPathOf,
-    zipsIn,
 } from './worktree.ts';
 
 type Log = (line: string) => void;
@@ -118,11 +118,12 @@ export const cloneName = (sha: string, profile: Profile): string => `${sha.slice
 const META = '.suite-build';
 const recordFile = (clone: string): string => path.join(clone, META, 'build.json');
 const logsDir = (clone: string): string => path.join(clone, META, 'logs');
-/** Packages a revision locks that the main checkout's cache lacks, fetched once for every clone (rig/build.mjs's). */
-const sharedYarnCache = (): string => path.join(perfAbHome(), 'yarn-cache');
 /** yarn's global folder for the clones' installs: its mirror, and the store their node_modules files link to. */
 export const yarnGlobalFolder = (): string => process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global');
-/** The content-addressed store `nmMode: hardlinks-global` links every clone's node_modules files to. */
+/**
+ * The content-addressed store `nmMode: hardlinks-global` links every clone's node_modules files to. Worktrees link to
+ * a store of their own (worktree.ts worktreesYarnGlobal), whose installs run scripts and whose files get edited.
+ */
 export const hardlinksStore = (): string => path.join(yarnGlobalFolder(), 'store');
 /**
  * How a clone's install puts node_modules files in place: hardlinks to one store (yarn's `hardlinks-global`), so a
@@ -135,23 +136,6 @@ export const hardlinksStore = (): string => path.join(yarnGlobalFolder(), 'store
  * $YARN_NM_MODE=classic turns it off.
  */
 const nmMode = (): string => process.env.YARN_NM_MODE || 'hardlinks-global';
-/**
- * yarn's own mirror (`~/.yarn/berry/cache`, every zip any install on this machine fetched) seeds the global folder's: an
- * install, offline attempt included, runs with $PERF_AB_HOME/yarn-global (one store, and writable from an agent's
- * sandbox), whose mirror would otherwise lack the zips a clone of the main checkout (no .yarn/cache) installs from, and
- * go online for ~3,100 packages. Mirror zips are named alike in both; the copies are APFS clones.
- */
-const seedMirror = (): number => {
-    const own = path.join(os.homedir(), '.yarn', 'berry', 'cache');
-    const mirror = path.join(yarnGlobalFolder(), 'cache');
-    if (path.resolve(own) === path.resolve(mirror) || !exists(own)) return 0;
-    fs.mkdirSync(mirror, { recursive: true });
-    const have = zipsIn(mirror);
-    const missing = [...zipsIn(own)].filter(f => !have.has(f));
-    cloneFiles(own, mirror, missing);
-
-    return missing.length;
-};
 
 export interface TargetRecord {
     at: string;
@@ -1117,7 +1101,9 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
             await machine('yarn install', () =>
                 step('yarn install', async () => {
-                    const seeded = seedMirror();
+                    // every install, offline attempt included, runs with $PERF_AB_HOME/yarn-global (one store, and
+                    // writable from an agent's sandbox), whose mirror is seeded from yarn's own
+                    const seeded = seedMirror(yarnGlobalFolder());
                     if (seeded) log(`   ${seeded} zips of ~/.yarn/berry/cache cloned into ${yarnGlobalFolder()}/cache`);
                     const inst = await yarnInstall({
                         repo: clone,

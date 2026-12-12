@@ -1,0 +1,118 @@
+# Linked node_modules for trezor-suite worktrees (2026-12-12)
+
+Question (Jiří): the build cache's clones now link node_modules to one yarn store (eb57509); can the same work for
+git worktrees of trezor-suite, and does it need changes in trezor-suite?
+
+**Verdict: yes, with a store of their own, and no trezor-suite change.** A linked worktree costs 0.03-0.07 GiB of
+its own instead of 6.4 GiB; a developer's `yarn` takes 56-60 s instead of 43 s. The store costs 4.4 GiB once.
+
+## Worktrees before this change (probed 2026-12-12)
+
+| Kind                                                               | node_modules today                                                                               | Used for                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| Copilot app (`~/dev/satoshilabs/copilot-worktrees/trezor-suite/*`) | none in all six; two have 3,483 zips from a past install                                         | code edits; no jest, ESLint or tsc possible |
+| hand-made (`~/dev/satoshilabs/trezor-suite-worktrees/*`)           | t1, t2: a full classic `yarn` (3,483 zips, du 5.0 G); four have none                             | e2e authoring, PR work                      |
+| perf-code-splitting's `prepare-worktree.sh`                        | clonefile of the main checkout's node_modules, which has none now: the script stopped with FATAL | builds, lint, jest, app checks              |
+| build cache clones (`shared/builds.ts`)                            | linked to `yarn-global/store` (eb57509)                                                          | production builds, e2e, pr-deliver checks   |
+
+## Trial
+
+Throwaway worktrees of the main checkout at origin/develop 546a6516d0 under
+`~/dev/satoshilabs/trezor-suite-worktrees/nmtrial/`, Node 24.8.0, yarn 4.18.0, each install under the machine lease.
+Real disk from `df` deltas and per-inode accounting (du counts every link and clone in full). Plain `yarn` (the
+allowlisted build scripts ran: 18 packages) unless noted.
+
+| Install                                                                   | Time      | Real disk                                            |
+| ------------------------------------------------------------------------- | --------- | ---------------------------------------------------- |
+| classic                                                                   | 43 s      | 6.37 GiB: node_modules 4.8, zips 1.33                |
+| linked, empty store (env vars)                                            | 112 s     | 6.32 GiB: store 4.44 once, zips 1.33                 |
+| linked, filled store (parent `.yarnrc.yml`)                               | 60 s      | 1.44 GiB, of it the zips 1.33                        |
+| linked, filled store, shared `cacheFolder`, zips cold / warm              | 57 / 56 s | 1.24 GiB (the shared folder's zips, once) / 0.03 GiB |
+| clonefile seed from a classic worktree (node_modules, zips), then `yarn`  | 9 + 19 s  | 0.15 GiB                                             |
+| clonefile seed from a linked worktree, then linked `yarn`                 | 14 + 16 s | 0.18 GiB; yarn keeps the clones, none in the store   |
+| `--mode=skip-build`, node_modules removed first: linked / classic         | 36 / 26 s | -                                                    |
+| a classic worktree switched to linked / a linked one to classic           | 73 / 76 s | every file replaced, none written through            |
+| `worktree.ts install --link` (skip-build), empty / filled worktrees store | 79 / 43 s | 4.82 GiB (store) / 0.07 GiB, message-system built    |
+
+Everyday tasks in a linked worktree (full install), all exit 0: `@suite-common/message-system build:lib` 5 s; jest
+`@trezor/utils` 732 passed 7 s, `@suite-common/wallet-core` 1,379 passed 23 s, `@trezor/transport` 3 passed 10 s;
+`ESLINT_RULE_SET=all` ESLint on 4 files 10 s; type-check `@trezor/utils` 3 s, `@suite-common/wallet-core` 8 s; web dev
+server compiled in 37 s and served 200 (its 5 errors: the gitignored app-assets a fresh worktree lacks). Nothing under
+node_modules changed, `.cache` included.
+
+Store check, sha1 of every `*.dat` against its name, after the installs, after the tasks and after the switches:
+191,667 files, 4.44 GiB, 0 mismatches; the tasks changed no store file's inode or mtime.
+
+What writes node_modules files, of what the trial ran:
+
+- **detox's postinstall rewrites `android/gradle/wrapper/gradle-wrapper.properties` in place** (`updateGradle.js`,
+  `fs.writeFileSync`), through the link into the store: its mtime changed at the second worktree's install. Same bytes
+  today (react-native 0.88 maps to the gradle the file names); a revision with react-native ≤ 0.79 and this detox
+  would write other bytes for every worktree. `ENABLE_NEW_ARCH=false` would patch `android/gradle.properties` the same
+  way (no line to change today).
+- claude-code and opencode-ai replace `bin/*.exe` (rename: the store keeps its copy, unlinked); bcrypto, ttf2woff2 and
+  node-gyp write new files; Playwright browsers go to `~/Library/Caches`; husky sets `core.hooksPath`, already set.
+- No yarn patch is applied in place (`patch:` packages are patched zips); patch-package appears only in packages' own
+  dev scripts.
+- **An edit under node_modules** by an editor that saves in place: vim (`backupcopy=auto`) kept a linked file's inode
+  when it saved. Shown with three tiny projects sharing a private store: an in-place append in one appeared in the
+  second at once, a no-op `yarn` there kept it, and the third project's install made yarn re-hash the file (its mtime
+  had moved) and put the original back, for all three.
+
+## Decisions
+
+- **Worktrees get a store of their own, `$PERF_AB_HOME/yarn-global-worktrees`, not the build cache's** (the brief
+  preferred the build cache's). The two in-place writers above would change files under the build cache's clones,
+  whose installs skip scripts and whose files nobody edits, so a debugging `console.log` in a worktree would reach a
+  perf A/B or an e2e verification build unseen. The cost is a second 4.4 GiB once. `cleanup.ts --auto` prunes both
+  stores by the same rule (a file nothing links, unchanged for a day), so pruning covers it.
+- **`seed-worktree` no longer clones node_modules or install-state:** a linked install replaces every cloned file
+  (73 s against 56 s for a bare worktree), and the main checkout has no node_modules anyway.
+- **Zips:** the skills seed a worktree's own `.yarn/cache` from `$PERF_AB_HOME/yarn-cache` as APFS clones and keep
+  what it adds (as the build cache does), so `yarn cache clean` there stays local. A parent `.yarnrc.yml` cannot do
+  that: it points `cacheFolder` at `yarn-cache` itself, which yarn never cleans when outside the project (1,195 other
+  revisions' zips survived), but `yarn cache clean` would empty it for everyone.
+- Option C (`yarn workspaces focus`) stays rejected (eb57509).
+
+## Applied in suite-skills
+
+- `shared/worktree.ts`: `install --link` (nmMode `hardlinks-global` in every attempt, global folder
+  `worktreesYarnGlobal()` or `--global-folder`, its mirror seeded from `~/.yarn/berry/cache`, zips seeded from and kept
+  in `yarn-cache`); `seedMirror` and `sharedYarnCache` moved here from builds.ts; `SEED_PATHS` without node_modules.
+- `perf-code-splitting/scripts/prepare-worktree.sh`: `install --link`, no FATAL when the main checkout has no
+  node_modules, no store in `$TMPDIR`.
+- `shared/cleanup.ts`: `hardlinksStores()`, both stores pruned; `autoCleanup({ stores })`.
+- `shared/docs/environment.md`: "Worktrees' node_modules".
+
+## Proposed outside suite-skills (not applied)
+
+Copilot app and hand-made worktrees: a `.yarnrc.yml` in the folder above them. yarn 4.18 reads every `.yarnrc.yml`
+from the project up to `/`, the nearest wins per key, and trezor-suite's sets none of these three (checked with
+`yarn config get` and full installs in `nmtrial/rc/`). `~` is not expanded.
+
+```yaml
+# ~/dev/satoshilabs/copilot-worktrees/trezor-suite/.yarnrc.yml
+# ~/dev/satoshilabs/trezor-suite-worktrees/.yarnrc.yml
+nmMode: hardlinks-global
+globalFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-global-worktrees
+cacheFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-cache
+```
+
+- The next `yarn` in t1 and t2 then replaces their classic files (about 73 s each) and frees ~4.8 GiB each; their
+  own `.yarn/cache` (1.3 GiB each) is unused from then on and can go.
+- Not `~/dev/satoshilabs/.yarnrc.yml`: it would also cover the main checkouts.
+- Optionally, so every new Copilot session can lint and test at once, a setup script in the app's repository
+  settings for trezor-suite, made in the app's UI (a committed `.github/github-app.yml` would be a trezor-suite
+  change). The app runs a `session.create` script when it creates a session, with `COPILOT_WORKSPACE_PATH` set. Not
+  checked: whether it also runs for the app's prewarmed worktrees.
+
+  ```yaml
+  scripts:
+    - name: Install
+      command: cd "$COPILOT_WORKSPACE_PATH" && yarn && yarn workspace @suite-common/message-system build:lib
+      triggers:
+        - session.create
+  ```
+
+**trezor-suite needs no change** for any of it: nodeLinker `node-modules`, nmMode and globalFolder unset, scripts
+allowlisted by `dependenciesMeta`, and yarn takes the rest from a parent `.yarnrc.yml` or `YARN_*` variables.

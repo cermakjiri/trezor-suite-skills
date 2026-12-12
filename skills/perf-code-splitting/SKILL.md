@@ -129,8 +129,12 @@ With N sessions the last check can wait ~N × 35 min.
 2. `bash ~/.claude/skills/perf-code-splitting/scripts/prepare-worktree.sh <issue> <label>` with Bash
    `allowed_domains: ["github.com", "registry.npmjs.org", "registry.yarnpkg.com"]`, timeout 600000.
    It switches this worktree to `perf/<label>-<issue>` from origin/develop (or reuses the branch), clonefiles
-   node_modules, the yarn cache and the gitignored build inputs from the main checkout, relinks, builds the
-   message-system config, and prints `BRANCH=` and `BASE=`. Keep BASE: every comparison below uses it.
+   the yarn cache and the gitignored build inputs from the main checkout, installs with node_modules files linked
+   to the worktrees' yarn store (~0.1 GiB of its own), builds the message-system config, and prints `BRANCH=` and
+   `BASE=`. Keep BASE: every comparison below uses it. To reinstall later, run
+   `node <suite-skills>/shared/worktree.ts install --repo . --link` rather than a plain `yarn`, which writes
+   node_modules again (~5 GiB) unless a parent `.yarnrc.yml` links them (`shared/docs/environment.md`).
+   Never edit a file under node_modules: the store shares it with every linked worktree.
    If the branch already has commits from an earlier run, read them (`git log -p <BASE>..HEAD`) and continue
    from them rather than starting over.
 

@@ -376,7 +376,7 @@ describe('--auto --yes on a home', () => {
             now: NOW,
             remote: remote({}),
             log: l => lines.push(l),
-            store: path.join(home, 'yarn-global', 'store'),
+            stores: [path.join(home, 'yarn-global', 'store')],
         });
         const gone = r.removed.map(i => i.name).sort();
         assert.deepEqual(gone, [
@@ -466,7 +466,7 @@ describe("yarn's hardlinks store", () => {
                 repo: null,
                 now: later,
                 remote: remote({}),
-                store: s.dir,
+                stores: [s.dir],
                 log: l => lines.push(l),
             });
             assert.equal(r.storeFiles, lines.some(l => l.startsWith('removed 1 files')) ? 1 : 0);
@@ -481,5 +481,14 @@ describe("yarn's hardlinks store", () => {
         assert.ok(!fs.existsSync(s.orphan) && fs.existsSync(s.linked));
         assert.ok(fs.existsSync(path.join(path.dirname(s.orphan), 'package.json')));
         assert.equal(fs.readFileSync(path.join(s.clone, 'file.js'), 'utf8'), 'kept');
+    });
+    test("by default the linked worktrees' store is pruned too", async () => {
+        // the defaults follow $PERF_AB_HOME only
+        delete process.env.YARN_GLOBAL_FOLDER;
+        const s = store('yarn-global-worktrees');
+        const lines: string[] = [];
+        const r = await autoCleanup({ yes: true, repo: null, now: later, remote: remote({}), log: l => lines.push(l) });
+        assert.equal(r.storeFiles, 1, lines.join('\n'));
+        assert.ok(!fs.existsSync(s.orphan) && fs.existsSync(s.linked));
     });
 });

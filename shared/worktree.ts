@@ -7,19 +7,20 @@
  *               (@trezor/…)
  *   node        the Node a revision builds with: its .nvmrc version when nvm has it, optionally the newest installed
  *               one of the same major (what `nvm use 24` did), else the running Node
- *   clonefile   APFS copies of a checkout, of missing node_modules and build inputs, of yarn cache zips (clonefile.py)
+ *   clonefile   APFS copies of a checkout, of missing build inputs, of yarn cache zips (clonefile.py)
  *   install     `yarn install --immutable --mode=skip-build`: offline first or not, retries on the transient network
  *               errors an agent sandbox's proxy causes, the proxy handed to yarn explicitly, cache zips shared between
- *               clones, and the manifests yarn only reformats put back
+ *               clones, and the manifests yarn only reformats put back; `--link` links a worktree's node_modules files
+ *               to the worktrees' store instead of writing them (yarn's hardlinks-global, worktreesYarnGlobal below)
  *   generate    what CI regenerates before a build: the message-system config, app-assets, transport-bridge
  *   fetch       git fetch that waits out another session's ref lock in the shared object store
  *
  * CLI (bash callers):
  *   node worktree.ts layout --repo DIR --app web-app|desktop-app|app-assets [--sh]
  *   node worktree.ts node --repo DIR [--same-major]
- *   node worktree.ts install --repo DIR [--offline-first] [--fallback yn0080|any] [--attempts N] [--retry transient|any]
- *        [--repair-manifests] [--log FILE] [--global-folder DIR] [--registry URL] [--proxy auto|always]
- *        [--concurrency N] [--seed DIR] [--keep-fetched DIR] [--dry-run]
+ *   node worktree.ts install --repo DIR [--link] [--offline-first] [--fallback yn0080|any] [--attempts N]
+ *        [--retry transient|any] [--repair-manifests] [--log FILE] [--global-folder DIR] [--registry URL]
+ *        [--proxy auto|always] [--concurrency N] [--seed DIR] [--keep-fetched DIR] [--dry-run]
  *   node worktree.ts message-system --repo DIR [--script sign-config|build:lib] [--log FILE] [--dry-run]
  *   node worktree.ts seed-worktree --from MAIN --to WORKTREE [--dry-run]
  *   node worktree.ts clone --from CHECKOUT --to DEST
@@ -31,6 +32,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+
+import { perfAbHome } from './lock.ts';
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
@@ -155,15 +158,11 @@ const python = (args: string[], log: Log): void => {
 };
 /** An APFS clone of a whole checkout (minus peer worktrees and .env files). */
 export const cloneCheckout = (src: string, dst: string, log: Log = say): void => python([src, dst], log);
-/** clonefile the paths a worktree lacks from the main checkout: node_modules, generated build inputs, cache zips. */
+/**
+ * clonefile the gitignored build inputs a worktree lacks from the main checkout, and its cache zips. Not node_modules:
+ * `install --link` would relink every cloned file (a seeded worktree took 73 s to link, a bare one 56 s; 2026-12-12).
+ */
 export const SEED_PATHS = [
-    'node_modules',
-    // the app workspaces' own node_modules, in either layout (suite/ until 2026-11, suite-app/ since)
-    'suite-app/web-app/node_modules',
-    'suite-app/desktop-app-renderer/node_modules',
-    'suite/web-app/node_modules',
-    'suite/desktop-app-renderer/node_modules',
-    '.yarn/install-state.gz',
     'suite/app-assets/files/browser-detection',
     'suite/app-assets/files/favicon.js',
     'suite/app-assets/files/guide',
@@ -223,6 +222,38 @@ export const keepFetched = (repo: string, to: string, except: Set<string>): numb
 
     return fetched.length;
 };
+/** Zips a checkout's lock needs that the main checkout's cache lacks, kept for every clone and linked worktree. */
+export const sharedYarnCache = (): string => path.join(perfAbHome(), 'yarn-cache');
+/**
+ * yarn's global folder for the worktrees `install --link` installs (the store their node_modules files link to, and its
+ * mirror): not the build cache's (builds.ts yarnGlobalFolder). A worktree's node_modules files are written in place
+ * now and then: a debugging edit (vim, for one, saves a linked file in place), or detox's postinstall, which rewrites
+ * its gradle wrapper in place whenever it runs (2026-12-12). Through a shared store either would reach every clone's
+ * build; the clones' own store never sees an install script or an edit.
+ */
+export const worktreesYarnGlobal = (): string => path.join(perfAbHome(), 'yarn-global-worktrees');
+/**
+ * yarn's own mirror (`~/.yarn/berry/cache`, every zip any install on this machine fetched) seeds the mirror of another
+ * global folder, so an install with it (offline attempt included) finds what a checkout without zips (the main
+ * checkout's .yarn/cache is empty) installs from instead of going online for ~3,100 packages. Mirror zips are named
+ * alike in both; the copies are APFS clones.
+ */
+export const seedMirror = (globalFolder: string): number => {
+    const own = path.join(os.homedir(), '.yarn', 'berry', 'cache');
+    const mirror = path.join(globalFolder, 'cache');
+    if (path.resolve(own) === path.resolve(mirror) || !exists(own)) return 0;
+    fs.mkdirSync(mirror, { recursive: true });
+    const have = zipsIn(mirror);
+    const missing = [...zipsIn(own)].filter(f => !have.has(f));
+    cloneFiles(own, mirror, missing);
+
+    return missing.length;
+};
+/** What makes yarn link node_modules files to `<globalFolder>/store` rather than write them. */
+export const linkEnv = (globalFolder: string): Record<string, string> => ({
+    YARN_NM_MODE: 'hardlinks-global',
+    YARN_GLOBAL_FOLDER: globalFolder,
+});
 
 // ------------------------------------------------------------------ install
 const TRANSIENT = /ReadError|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|aborted/;
@@ -552,9 +583,11 @@ export const gitFetch = async (repo: string, args: string[], { attempts = 6, log
 const USAGE = `usage: node worktree.ts <command> (see the header of shared/worktree.ts)
   layout --repo DIR --app web-app|desktop-app|app-assets [--sh]
   node --repo DIR [--same-major]
-  install --repo DIR [--offline-first] [--fallback yn0080|any] [--attempts N] [--retry transient|any] [--repair-manifests]
-          [--log FILE] [--global-folder DIR] [--registry URL] [--proxy auto|always] [--concurrency N] [--seed DIR]
-          [--keep-fetched DIR] [--dry-run]
+  install --repo DIR [--link] [--offline-first] [--fallback yn0080|any] [--attempts N] [--retry transient|any]
+          [--repair-manifests] [--log FILE] [--global-folder DIR] [--registry URL] [--proxy auto|always]
+          [--concurrency N] [--seed DIR] [--keep-fetched DIR] [--dry-run]
+          --link: node_modules files link to the worktrees' store (--global-folder, default $PERF_AB_HOME/
+          yarn-global-worktrees), the cache is seeded from and keeps its zips in $PERF_AB_HOME/yarn-cache
   message-system --repo DIR [--script sign-config|build:lib] [--log FILE] [--dry-run]
   seed-worktree --from MAIN --to WORKTREE [--dry-run]
   clone --from CHECKOUT --to DEST
@@ -573,6 +606,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 app: { type: 'string' },
                 sh: { type: 'boolean', default: false },
                 'same-major': { type: 'boolean', default: false },
+                link: { type: 'boolean', default: false },
                 'offline-first': { type: 'boolean', default: false },
                 fallback: { type: 'string', default: 'yn0080' },
                 attempts: { type: 'string', default: '1' },
@@ -627,19 +661,31 @@ export const main = async (argv: string[]): Promise<number> => {
                     return 2;
                 }
                 const online: Record<string, string> = { ...proxyEnv(v.proxy === 'always' ? 'always' : 'auto') };
-                if (v['global-folder']) online.YARN_GLOBAL_FOLDER = v['global-folder'];
+                // --link: every attempt, the offline one too, links to one store
+                const linkFolder = v.link ? (v['global-folder'] ?? worktreesYarnGlobal()) : null;
+                const globalFolder = linkFolder ?? v['global-folder'];
+                if (globalFolder) online.YARN_GLOBAL_FOLDER = globalFolder;
                 if (v.registry) online.YARN_NPM_REGISTRY_SERVER = v.registry;
                 if (v.concurrency) online.YARN_NETWORK_CONCURRENCY = v.concurrency;
+                const seedFrom = [...(v.seed ?? []), ...(v.link ? [sharedYarnCache()] : [])];
+                if (linkFolder) {
+                    if (v['dry-run']) say(`would link node_modules files to ${path.join(linkFolder, 'store')}`);
+                    else {
+                        const mirrored = seedMirror(linkFolder);
+                        if (mirrored) say(`${mirrored} zips of ~/.yarn/berry/cache cloned into ${linkFolder}/cache`);
+                    }
+                }
                 const log = v.log;
                 const r = await yarnInstall({
                     repo,
+                    env: linkFolder ? linkEnv(linkFolder) : undefined,
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
                     attempts,
                     retry: v.retry === 'any' ? 'any' : 'transient',
                     online,
-                    seedFrom: v.seed,
-                    keepFetchedIn: v['keep-fetched'] ?? null,
+                    seedFrom,
+                    keepFetchedIn: v['keep-fetched'] ?? (v.link ? sharedYarnCache() : null),
                     repairManifests: v['repair-manifests'],
                     logFile: log
                         ? on => (on && v['offline-first'] ? log.replace(/(\.log)?$/, '-network.log') : log)
@@ -659,7 +705,9 @@ export const main = async (argv: string[]): Promise<number> => {
 
                     return 3;
                 }
-                if (r.seeded) say(`seeded the yarn cache with ${r.seeded} zips from ${(v.seed ?? []).join(', ')}`);
+                if (r.seeded) say(`seeded the yarn cache with ${r.seeded} zips from ${seedFrom.join(', ')}`);
+                if (r.kept) say(`kept ${r.kept} zips it added in ${v['keep-fetched'] ?? sharedYarnCache()}`);
+                if (linkFolder) say(`node_modules files link to ${path.join(linkFolder, 'store')}`);
                 say(
                     `yarn install done in ${Math.round(r.ms / 1000)}s${r.attempts > 1 ? ` after ${r.attempts} attempts` : ''}: ${r.changes ?? 'no package changes'}`,
                 );

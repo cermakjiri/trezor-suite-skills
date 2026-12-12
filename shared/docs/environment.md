@@ -15,6 +15,7 @@ local WebSockets are denied inside it).
 - The bridge on 21328
 - CDP port 9222
 - The build cache
+- Worktrees' node_modules
 - The locks
 
 ## Who uses what
@@ -183,6 +184,49 @@ in for the run and the clone's own put back afterwards; its desktop runs get a `
 suite/e2e's own launcher removes the developer's desktop profile.
 
 Known e2e flakes, by their signature: [flakes.md](flakes.md).
+
+## Worktrees' node_modules
+
+A trezor-suite worktree's `node_modules` is about 240,000 files (4.8 GiB) that a plain `yarn` writes again in every
+worktree, plus 1.3 GiB of zips in its `.yarn/cache`. Linked instead (yarn's `nmMode: hardlinks-global`), each file is
+a hardlink to a content-addressed store and the zips are shared, so a worktree costs well under 0.1 GiB of its own.
+Measured on 2026-12-12 at develop with a developer's plain `yarn` (its allowlisted build scripts ran):
+
+| Install                                                                      | Time  | Real disk                                         |
+| ---------------------------------------------------------------------------- | ----- | ------------------------------------------------- |
+| classic                                                                      | 43 s  | 6.4 GiB (4.8 GiB node_modules, 1.3 GiB zips)      |
+| linked, empty store                                                          | 112 s | 6.3 GiB: the store's 4.4 GiB once, the zips       |
+| linked, store filled                                                         | 60 s  | 1.4 GiB, the zips; 0.03 GiB with the shared zips  |
+| node_modules and zips APFS-cloned from a checkout that has them, then `yarn` | 28 s  | 0.15 GiB; the clones are the worktree's own files |
+
+Jest, ESLint with every rule, `tsc` and a web dev server compile work on linked files and leave the store as it was.
+What writes a linked file in place changes it in every worktree that links it: an edit under node_modules (vim, for
+one, saves a linked file in place) and, of the install scripts trezor-suite allows, detox's postinstall (it
+rewrites its gradle wrapper; the same bytes at today's react-native). The next install anywhere that links that package puts the store's copy back, the
+edit in the worktree that made it included. Never edit a file under a linked node_modules. That is why worktrees link
+to a store of their own, `$PERF_AB_HOME/yarn-global-worktrees/store`, never the build cache's, whose installs run no
+script and whose files nobody edits. `cleanup.ts --auto` removes a file of either store a day after nothing links it.
+Switching a worktree between classic and linked, either way, makes yarn replace every file (73-76 s), never write
+through a link.
+
+- Worktrees the skills prepare: `node shared/worktree.ts install --repo WT --link` (perf-code-splitting's
+  prepare-worktree.sh) links them, seeds the worktree's zips from `$PERF_AB_HOME/yarn-cache` as APFS clones and keeps
+  the ones it added there. A later plain `yarn` in that worktree writes classic node_modules again.
+- Any other worktree (the Copilot app's, a hand-made one): a `.yarnrc.yml` in a folder above it. yarn reads every
+  `.yarnrc.yml` from the project up to `/` and the project's own wins where both set a key; trezor-suite's sets
+  none of these three (yarn 4.18, checked with `yarn config get` and an install). `enableGlobalCache`, which
+  trezor-suite sets to false, cannot be changed this way. yarn never cleans a `cacheFolder` outside the project, so
+  worktrees at other revisions keep their zips, but `yarn cache clean` in such a worktree empties it for all of them.
+
+  ```yaml
+  # e.g. ~/dev/satoshilabs/copilot-worktrees/trezor-suite/.yarnrc.yml; absolute paths: yarn reads ~ as a folder name
+  nmMode: hardlinks-global
+  globalFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-global-worktrees
+  cacheFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-cache
+  ```
+
+The environment variables `YARN_NM_MODE`, `YARN_GLOBAL_FOLDER` and `YARN_CACHE_FOLDER` do the same for one command,
+and win over every `.yarnrc.yml`. trezor-suite needs no change for any of this.
 
 ## The locks
 

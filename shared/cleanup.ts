@@ -28,12 +28,13 @@
  *   apps/, profiles/  desktop user-data and browser profile folders (`<run>-…`): removed when unused for a day, not
  *               in use (a live process has the folder on its command line, or its run is live) and their run has no
  *               KEEP.
- *   yarn-global/store  yarn's hardlinks store, which every clone's node_modules files link to (shared/builds.ts):
- *               a content file no clone links (link count 1) and whose links did not change for a day goes, under the
- *               machine lease taken without waiting; packages' indexes stay. A clone removed now frees its store
- *               files a day later.
- *   never       yarn-cache, the rest of yarn-global, timings.json, machine.json, bin/, locks/, and runs/ apart from
- *               hidden checkouts.
+ *   yarn-global/store, yarn-global-worktrees/store
+ *               yarn's hardlinks stores, which every clone's (shared/builds.ts) and every linked worktree's
+ *               (worktree.ts install --link) node_modules files link to: a content file nothing links (link count 1)
+ *               and whose links did not change for a day goes, under the machine lease taken without waiting;
+ *               packages' indexes stay. A clone or worktree removed now frees its store files a day later.
+ *   never       yarn-cache, the rest of yarn-global and yarn-global-worktrees, timings.json, machine.json, bin/,
+ *               locks/, and runs/ apart from hidden checkouts.
  *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
  *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
  *               clones/ are copies no build reuses (above); electron/ and logs/ stay.
@@ -75,7 +76,7 @@ import {
     staleReason,
     tryAcquire,
 } from './lock.ts';
-import { mainCheckout } from './worktree.ts';
+import { mainCheckout, worktreesYarnGlobal } from './worktree.ts';
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
@@ -939,13 +940,15 @@ export const removePath = async (
         held.release();
     }
 };
-// ------------------------------------------------------------------ yarn's hardlinks store
+// ------------------------------------------------------------------ yarn's hardlinks stores
+/** The stores node_modules files link to: the clones' (shared/builds.ts) and the linked worktrees' (worktree.ts). */
+export const hardlinksStores = (): string[] => [hardlinksStore(), path.join(worktreesYarnGlobal(), 'store')];
 /**
- * Files of yarn's hardlinks store (shared/builds.ts `hardlinksStore`) that no clone links any more: content files
- * (`*.dat`, and `*.tmp` an interrupted write left) with one link, the store's own, and no link added or removed for a
- * day (`ctime`: an install links a file it writes at once). Removing one never touches a clone, whose own link keeps the
- * data; the next install that needs it writes it again. A package's index (`*.json`, one link by design) stays: without
- * it yarn hashes every file of the package again before it links them.
+ * Files of a yarn hardlinks store that nothing links any more: content files (`*.dat`, and `*.tmp` an interrupted
+ * write left) with one link, the store's own, and no link added or removed for a day (`ctime`: an install links a file
+ * it writes at once). Removing one never touches a clone or worktree, whose own link keeps the data; the next install
+ * that needs it writes it again. A package's index (`*.json`, one link by design) stays: without it yarn hashes every
+ * file of the package again before it links them.
  */
 export const storeOrphans = (store: string, now: number): { paths: string[]; bytes: number } => {
     const out = { paths: [] as string[], bytes: 0 };
@@ -962,44 +965,49 @@ export const storeOrphans = (store: string, now: number): { paths: string[]; byt
     return out;
 };
 /**
- * Removes the store's orphans under the machine lease, taken without waiting: an install, which holds it, may be about
- * to link a file the scan saw unlinked. Another holder means the store waits for the next cleanup.
+ * Removes the stores' orphans under the machine lease, taken without waiting: a clone's install, which holds it, may be
+ * about to link a file the scan saw unlinked. Another holder means the stores wait for the next cleanup. A worktree's
+ * install runs without the lease: a file it links just as it goes stays the worktree's own copy, and a store file
+ * gone before it links is written again.
  */
-const pruneStore = async (store: string, o: { yes: boolean; now: number; log: Log }): Promise<number> => {
+const pruneStores = async (stores: string[], o: { yes: boolean; now: number; log: Log }): Promise<number> => {
     let lease: { key: string; reentered: boolean };
     try {
         lease = await acquireLease({
             spec: LEASES.machine,
             key: `cleanup-store-${process.pid}`,
-            label: 'cleanup: the yarn store',
+            label: 'cleanup: the yarn stores',
             mode: 'process',
             pid: process.pid,
             wait: false,
         });
     } catch (e) {
         if (!(e instanceof LockBusyError)) throw e;
-        o.log(`keep ${store}: ${e.message}`);
+        for (const store of stores) o.log(`keep ${store}: ${e.message}`);
 
         return 0;
     }
     try {
-        const { paths, bytes } = storeOrphans(store, o.now);
-        if (!paths.length) return 0;
-        if (!o.yes) {
-            o.log(`would remove ${paths.length} files of ${store} no clone links (${gib(bytes)})`);
-
-            return 0;
+        let removed = 0;
+        for (const store of stores) {
+            const { paths, bytes } = storeOrphans(store, o.now);
+            if (!paths.length) continue;
+            if (!o.yes) {
+                o.log(`would remove ${paths.length} files of ${store} nothing links (${gib(bytes)})`);
+                continue;
+            }
+            const before = freeBytes(home());
+            for (const p of paths) fs.rmSync(p, { force: true });
+            const freed = freeBytes(home()) - before;
+            fs.appendFileSync(
+                logFile(),
+                `${new Date().toISOString()}\tstore\t${store}\t${freed}\t${paths.length} files nothing links\n`,
+            );
+            o.log(`removed ${paths.length} files of ${store} nothing links (${gib(freed)} freed)`);
+            removed += paths.length;
         }
-        const before = freeBytes(home());
-        for (const p of paths) fs.rmSync(p, { force: true });
-        const freed = freeBytes(home()) - before;
-        fs.appendFileSync(
-            logFile(),
-            `${new Date().toISOString()}\tstore\t${store}\t${freed}\t${paths.length} files no clone links\n`,
-        );
-        o.log(`removed ${paths.length} files of ${store} no clone links (${gib(freed)} freed)`);
 
-        return paths.length;
+        return removed;
     } finally {
         if (!lease.reentered) releaseLease(LEASES.machine.path(), lease.key);
     }
@@ -1008,7 +1016,7 @@ export interface AutoResult {
     items: Item[];
     removed: Item[];
     freedBytes: number;
-    /** files of yarn's hardlinks store removed (none in a dry run, or while another holds the machine) */
+    /** files of yarn's hardlinks stores removed (none in a dry run, or while another holds the machine) */
     storeFiles: number;
 }
 /**
@@ -1016,7 +1024,7 @@ export interface AutoResult {
  * removes what it does not keep. Called by builds.ts when a build lacks space, and by each skill's final cleanup step.
  */
 export const autoCleanup = async (
-    o: { yes?: boolean; repo?: string | null; log?: Log; now?: number; remote?: Remote; store?: string } = {},
+    o: { yes?: boolean; repo?: string | null; log?: Log; now?: number; remote?: Remote; stores?: string[] } = {},
 ): Promise<AutoResult> => {
     const log = o.log ?? say;
     const before = exists(home()) ? freeBytes(home()) : 0;
@@ -1030,7 +1038,7 @@ export const autoCleanup = async (
         if (await removePath(it, it.decision.why, log)) removed.push(it);
     }
     // after the clones: the files only they linked are orphans now
-    const storeFiles = await pruneStore(o.store ?? hardlinksStore(), {
+    const storeFiles = await pruneStores(o.stores ?? hardlinksStores(), {
         yes: !!o.yes,
         now: o.now ?? Date.now(),
         log,
