@@ -61,6 +61,10 @@ bash $E quit --work $W [--target web]
   waits for the port.
 - Every app quits by itself after `--minutes` (default 90). Quit it yourself as soon as you are done: other sessions
   wait for the port, the machine and the emulator.
+- At the end of the task, `bash $E cleanup --yes`: the cleanup every skill shares removes clones unused for a day
+  whose branch is gone (no open PR's head, no live branch's tip), never one in use or a run's data. Without `--yes` it
+  lists what would go and why ([references/shared/environment.md](references/shared/environment.md), "The build
+  cache").
 
 Drive and read the running app with the `suite-drive` skill.
 

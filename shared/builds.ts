@@ -1,11 +1,14 @@
 /**
  * The build cache: production Suite builds of one commit, web and desktop, kept for reuse by every session.
  *
- * A build lives in an APFS clone of the main checkout, `$PERF_AB_HOME/clones/<sha12>.<profile>`, checked out at the
- * commit and built in place with CI's recipe (the same steps as suite-perf-ab's rig/build.mjs): the drivers in
- * shared/e2e/ serve and run a build from inside its clone, and the desktop app needs the clone's node_modules anyway.
- * `<clone>/.suite-build/build.json` is the provenance: the commit, the profile and its environment, the Node, and per
- * target the commit the bundle itself names and the automation tools version the revision ships.
+ * A build lives in an APFS clone, `$PERF_AB_HOME/clones/<sha12>.<profile>`, checked out at the commit and built in place
+ * with CI's recipe (the same steps as suite-perf-ab's rig/build.mjs): the drivers in shared/e2e/ serve and run a build
+ * from inside its clone, and the desktop app needs the clone's node_modules anyway. A new clone is copied from the
+ * nearest built clone (the same yarn.lock, else the fewest lines of it changed; `--from main` forces the main
+ * checkout): its node_modules then mostly stays shared, ~1 GiB of real disk instead of 6-9.5 GiB.
+ * `<clone>/.suite-build/build.json` is the provenance: the commit, the profile and its environment, the Node, per
+ * target the commit the bundle itself names and the automation tools version the revision ships, the source it was
+ * copied from and the real disk each step took (`diskBytes`), which the next build's free-space check projects from.
  *
  * Profiles (the environment a build gets on top of a scrubbed one):
  *   e2e      what suite/e2e runs against: desktop with TEST_BUILD=true (the bundled message-system config is mocked),
@@ -20,7 +23,7 @@
  *
  * CLI:
  *   node builds.ts build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain|release] [--repo DIR]
- *                  [--network-install] [--rebuild] [--json]
+ *                  [--from main] [--network-install] [--rebuild] [--json]
  *   node builds.ts pr <number> [--repo DIR] [--rebased] [--json]     the base, head (and rebased) commits of a PR
  *   node builds.ts list [--json]
  *   node builds.ts path <sha|clone name> [--profile …]               the clone of a build, exit 1 when there is none
@@ -34,7 +37,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { isObj } from './guards.ts';
-import { type AcquireOptions, cloneUsers, holderText, perfAbHome, withLock } from './lock.ts';
+import { type AcquireOptions, type Held, cloneUsers, holderText, perfAbHome, tryAcquire, withLock } from './lock.ts';
 import {
     PREP,
     PrepError,
@@ -137,7 +140,21 @@ export interface BuildRecord {
     rebased?: { head: string; onto: string };
     /** when its install finished (records written before this field have it only by having a target built) */
     installedAt?: string;
+    /** what the clone was copied from: the main checkout or another built clone, and how many lines of yarn.lock differ */
+    source?: CloneSource;
+    /**
+     * The real disk each step took, summed over every build in this clone: the drop in the volume's free bytes while
+     * the step ran (`du` counts the blocks a copy-on-write clone shares again; other writers on the volume add noise).
+     */
+    diskBytes?: Record<string, number>;
     targets: Partial<Record<Target, TargetRecord>>;
+}
+export interface CloneSource {
+    kind: 'main' | 'clone';
+    /** the main checkout's path, or the source clone's name */
+    from: string;
+    /** yarn.lock lines added plus removed between the source's commit and this one; null when unknown */
+    lockLines: number | null;
 }
 
 const readJson = (f: string): unknown => {
@@ -169,6 +186,13 @@ const isRecord = (v: unknown): v is BuildRecord =>
     isObj(v.env) &&
     TARGETS.every(t => isObj((v.env as Record<string, unknown>)[t])) &&
     (v.installedAt === undefined || typeof v.installedAt === 'string') &&
+    (v.source === undefined ||
+        (isObj(v.source) &&
+            (v.source.kind === 'main' || v.source.kind === 'clone') &&
+            typeof v.source.from === 'string' &&
+            (v.source.lockLines === null || typeof v.source.lockLines === 'number'))) &&
+    (v.diskBytes === undefined ||
+        (isObj(v.diskBytes) && Object.values(v.diskBytes).every(b => typeof b === 'number'))) &&
     isObj(v.targets) &&
     Object.entries(v.targets).every(([t, r]) => isTarget(t) && isTargetRecord(r));
 export const readRecord = (clone: string): BuildRecord | null => {
@@ -553,6 +577,8 @@ export interface BuildOptions {
     rebased?: { head: string; onto: string };
     networkInstall?: boolean;
     rebuild?: boolean;
+    /** a new clone's source: the nearest built clone (default), or always the main checkout */
+    from?: 'auto' | 'main';
     log?: Log;
     /**
      * Runs each step (clone, checkout, yarn install, every yarn step): a caller's progress display wraps them
@@ -577,21 +603,161 @@ export const plannedSteps = (targets: readonly Target[], o: { cloned: boolean })
 };
 
 const minutes = (ms: number): string => `${(ms / 60000).toFixed(1)} min`;
-
-/** A clone with its install and both builds takes about 7 GB; a build that runs out of disk halfway leaves a broken one. */
-const MIN_FREE_BYTES = 10 * 2 ** 30;
-const checkFreeSpace = (log: Log): void => {
+export const gib = (bytes: number | null | undefined): string =>
+    bytes === null || bytes === undefined ? '?' : `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+const freeBytes = (): number => {
     fs.mkdirSync(clonesRoot(), { recursive: true });
     const { bavail, bsize } = fs.statfsSync(clonesRoot());
-    const free = bavail * bsize;
-    if (free >= MIN_FREE_BYTES) return;
-    const clones = fs.readdirSync(clonesRoot()).filter(n => exists(recordFile(path.join(clonesRoot(), n))));
-    log(`clones: ${clones.join(', ') || 'none'}`);
+
+    return bavail * bsize;
+};
+/** The real disk a clone took over all its builds, as recorded; null for a clone built before the recording. */
+export const cloneCost = (r: BuildRecord): number | null =>
+    r.diskBytes ? Object.values(r.diskBytes).reduce((a, b) => a + b, 0) : null;
+
+// ------------------------------------------------------------------ where a new clone is copied from
+/**
+ * A clone is an APFS copy: it costs nothing until a file changes. Checkout and `yarn install` then rewrite what differs
+ * from the source, and a node_modules installed for another yarn.lock is rewritten nearly whole: a clone of the main
+ * checkout (yarn.lock 300-400 lines off) took 6-9.5 GiB, a clone of a built clone with the same yarn.lock 1.0-1.3 GiB.
+ * So a new clone is copied from the nearest built clone: the same yarn.lock, else the fewest lines of it changed, with
+ * the same yarnPath and Node major in both cases; else from the main checkout.
+ */
+export interface LockFacts {
+    /** git blob of yarn.lock at the commit */
+    lockBlob: string | null;
+    /** .yarnrc.yml yarnPath at the commit */
+    yarnPath: string | null;
+    nodeMajor: number | null;
+}
+export interface SourceCandidate extends LockFacts {
+    name: string;
+    clone: string;
+    sha: string;
+    installedAt: string;
+    /** yarn.lock lines added plus removed against the target; null when not computed or unknown */
+    lockLines: number | null;
+}
+/** The clones a new one may be copied from, best first: same yarn.lock, then fewest lines changed, newest install. */
+export const rankSources = (target: LockFacts, candidates: readonly SourceCandidate[]): SourceCandidate[] => {
+    if (!target.lockBlob || !target.yarnPath || target.nodeMajor === null) return [];
+    const score = (c: SourceCandidate): number => (c.lockBlob === target.lockBlob ? 0 : (c.lockLines ?? Infinity));
+
+    return candidates
+        .filter(
+            c =>
+                c.lockBlob !== null &&
+                c.yarnPath === target.yarnPath &&
+                c.nodeMajor === target.nodeMajor &&
+                score(c) !== Infinity,
+        )
+        .sort((a, b) => score(a) - score(b) || b.installedAt.localeCompare(a.installedAt));
+};
+const gitOut = (repo: string, args: string[]): string | null => {
+    const r = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: repo, encoding: 'utf8' });
+
+    return r.status === 0 ? r.stdout.trim() : null;
+};
+/** yarn.lock, yarnPath and the .nvmrc major at a commit of the main checkout. */
+export const lockFactsAt = (repo: string, sha: string): LockFacts => {
+    const rc = gitOut(repo, ['show', `${sha}:.yarnrc.yml`]);
+    const nvmrc = gitOut(repo, ['show', `${sha}:.nvmrc`]);
+    const major = nvmrc?.match(/^\s*v?(\d+)/)?.[1];
+
+    return {
+        lockBlob: gitOut(repo, ['rev-parse', '--verify', '--quiet', `${sha}:yarn.lock`]),
+        yarnPath: rc?.match(/^yarnPath:\s*["']?([^"'\n]+)["']?/m)?.[1]?.trim() ?? null,
+        nodeMajor: major ? Number(major) : null,
+    };
+};
+/** yarn.lock lines added plus removed between two commits; null when either is unknown. */
+export const lockLinesBetween = (repo: string, a: string, b: string): number | null => {
+    const out = gitOut(repo, ['diff', '--numstat', a, b, '--', 'yarn.lock']);
+    if (out === null) return null;
+    const m = out.match(/^(\d+)\s+(\d+)\s/);
+
+    return m ? Number(m[1]) + Number(m[2]) : 0;
+};
+/** Every installed clone but `except`, as a source candidate for a clone of `sha`. */
+const sourceCandidates = (repo: string, sha: string, target: LockFacts, except: string): SourceCandidate[] =>
+    list()
+        .filter(r => r.name !== except && (r.installedAt || Object.keys(r.targets).length) && exists(r.clone))
+        .flatMap(r => {
+            const facts = lockFactsAt(repo, r.sha);
+            const installedAt =
+                r.installedAt ??
+                Object.values(r.targets)
+                    .map(t => t.at)
+                    .sort()[0] ??
+                '';
+            // the Node it was installed with, not the one its .nvmrc names
+            const nodeMajor = r.node ? Number(r.node.split('.')[0]) : facts.nodeMajor;
+            const lockLines =
+                facts.lockBlob && facts.lockBlob !== target.lockBlob ? lockLinesBetween(repo, r.sha, sha) : 0;
+
+            return [{ ...facts, nodeMajor, name: r.name, clone: r.clone, sha: r.sha, installedAt, lockLines }];
+        });
+
+/** The kind of source a clone was copied from, for projecting what the next one of that kind takes. */
+type SourceKind = 'main' | 'clone-same-lock' | 'clone-other-lock';
+const kindOf = (s: CloneSource): SourceKind =>
+    s.kind === 'main' ? 'main' : s.lockLines === 0 ? 'clone-same-lock' : 'clone-other-lock';
+/** With no recorded clone of a kind yet: the 2026-12-11 measurements (release desktop builds). */
+const DEFAULT_COST: Record<SourceKind, number> = {
+    main: 9.5 * 2 ** 30,
+    'clone-same-lock': 1.3 * 2 ** 30,
+    // unmeasured: assume the worst
+    'clone-other-lock': 9.5 * 2 ** 30,
+};
+/** A build that runs out of disk halfway leaves a broken clone: never start one with less than this free. */
+const MIN_FREE_BYTES = 10 * 2 ** 30;
+const MARGIN = 1.25;
+/**
+ * What a build may take: for a new clone, the most a recent clone from the same kind of source took (the default when
+ * none is recorded) plus 25 %; never less than 10 GiB.
+ */
+export const projectNeed = (
+    source: CloneSource | null,
+    records: readonly BuildRecord[],
+): { bytes: number; why: string } => {
+    if (!source) return { bytes: MIN_FREE_BYTES, why: 'a build in an existing clone' };
+    const kind = kindOf(source);
+    const seen = records
+        .filter(r => r.source && kindOf(r.source) === kind)
+        .sort((a, b) => (b.installedAt ?? '').localeCompare(a.installedAt ?? ''))
+        .slice(0, 5)
+        .map(cloneCost)
+        .filter((b): b is number => b !== null);
+    const most = seen.length ? Math.max(...seen) : DEFAULT_COST[kind];
+    const what =
+        kind === 'main'
+            ? 'the main checkout'
+            : `a clone with ${kind === 'clone-same-lock' ? 'the same' : 'another'} yarn.lock`;
+    const bytes = Math.max(MIN_FREE_BYTES, most * MARGIN);
+
+    return {
+        bytes,
+        why: `a clone of ${what} took up to ${gib(most)} here (${seen.length ? `last ${seen.length} recorded` : 'measured 2026-12-11'}), +25 %${bytes === MIN_FREE_BYTES ? `; ${gib(MIN_FREE_BYTES)} at least` : ''}`,
+    };
+};
+/**
+ * Free space for a build: below its projected need, the automatic cleanup (shared/cleanup.ts) removes what its rule
+ * allows first; still short, the build stops naming the estimate.
+ */
+const checkFreeSpace = async (need: { bytes: number; why: string }, log: Log): Promise<void> => {
+    if (freeBytes() >= need.bytes) return;
+    log(`${gib(freeBytes())} free, the build needs about ${gib(need.bytes)} (${need.why}): automatic cleanup`);
+    const { autoCleanup } = await import('./cleanup.ts');
+    await autoCleanup({ yes: true, log: line => log(`   ${line}`) });
+    const free = freeBytes();
+    if (free >= need.bytes) return;
     throw new PrepError(
-        `${(free / 2 ** 30).toFixed(1)} GB free, a build needs ${MIN_FREE_BYTES / 2 ** 30}: free space first (builds rm <clone> for one no longer needed; suite-perf-ab/rig/cleanup.mjs --clones --older-than=<days> also removes old ones of every naming)`,
+        `${gib(free)} free, the build needs about ${gib(need.bytes)} (${need.why}). The automatic cleanup removed what its rule allows; free space first: \`node shared/cleanup.ts\` lists what takes it, \`builds.ts rm <clone>\` removes a clone you no longer need`,
         1,
     );
 };
+/** Copies the build metadata of a source clone leaves behind: the new clone records its own. */
+const COPIED_STATE = [META, '.perf-ab-build.json', '.perf-ab-users'];
 
 /**
  * Builds the targets of one commit into its clone, unless they are cached. One build per clone at a time
@@ -604,16 +770,33 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
     const repo = mainCheckout(o.repo) ?? o.repo;
     const name = cloneName(o.sha, profile);
     const clone = path.join(clonesRoot(), name);
-    const step =
+    // the real disk of each step, for the record and the next build's space estimate
+    let disk: Record<string, number> = {};
+    let stepDisk = 0;
+    const callerStep =
         o.step ??
         (async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
             const t0 = Date.now();
             log(`${name}: ${label} …`);
             const r = await fn();
-            log(`${name}: ${label} done in ${minutes(Date.now() - t0)}`);
+            log(`${name}: ${label} done in ${minutes(Date.now() - t0)}, ${gib(stepDisk)} of disk`);
 
             return r;
         });
+    const step = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+        const r = await callerStep(label, async () => {
+            const before = freeBytes();
+            try {
+                return await fn();
+            } finally {
+                stepDisk = before - freeBytes();
+                disk[label] = (disk[label] ?? 0) + stepDisk;
+            }
+        });
+        if (o.step) log(`${name}: ${label}: ${gib(stepDisk)} of disk`);
+
+        return r;
+    };
 
     return withLock(
         `clone-${name}`,
@@ -621,6 +804,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
         waitLog(`the clone ${name}`, log),
         async () => {
             const previous = readRecord(clone);
+            disk = { ...previous?.diskBytes };
             // the Node the drivers run the app with too (lib.sh shared_build_node): .nvmrc's, or its newest installed major
             const nodeOf = (): ReturnType<typeof nvmrcNode> => nvmrcNode(clone, { sameMajor: true });
             const fresh = (t: Target): boolean =>
@@ -649,13 +833,43 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                     `${name} is serving an app (pid ${users.map(u => u.pid).join(', ')}): quit it before building there`,
                     1,
                 );
-            checkFreeSpace(log);
-            if (!exists(clone))
-                await step('clone', async () => {
-                    log(`${name}: cloning ${repo}`);
-                    fs.mkdirSync(clonesRoot(), { recursive: true });
-                    cloneCheckout(repo, clone, log);
-                });
+            let source: CloneSource | null = null;
+            if (!exists(clone)) {
+                // copied from the nearest built clone, held so nobody rebuilds or removes it under the copy
+                let from: { dir: string; held: Held } | null = null;
+                if (o.from !== 'main') {
+                    const target = lockFactsAt(repo, o.sha);
+                    for (const c of rankSources(target, sourceCandidates(repo, o.sha, target, name))) {
+                        const held = await tryAcquire(`clone-${c.name}`, { kind: 'copy', label: `copy for ${name}` });
+                        if (!held) {
+                            log(`${name}: ${c.name} is being built or removed, not copied`);
+                            continue;
+                        }
+                        if (readRecord(c.clone)?.sha !== c.sha) {
+                            held.release();
+                            continue;
+                        }
+                        from = { dir: c.clone, held };
+                        source = { kind: 'clone', from: c.name, lockLines: c.lockLines };
+                        break;
+                    }
+                }
+                source ??= { kind: 'main', from: repo, lockLines: lockLinesBetween(repo, 'HEAD', o.sha) };
+                const src = source;
+                try {
+                    await checkFreeSpace(projectNeed(src, list()), log);
+                    await step('clone', async () => {
+                        log(
+                            `${name}: cloning ${src.kind === 'main' ? `the main checkout ${repo}` : `the clone ${src.from}`} (yarn.lock ${src.lockLines === 0 ? 'the same' : src.lockLines === null ? 'differs' : `${src.lockLines} lines off`})`,
+                        );
+                        fs.mkdirSync(clonesRoot(), { recursive: true });
+                        cloneCheckout(from?.dir ?? repo, clone, log);
+                        for (const f of COPIED_STATE) fs.rmSync(path.join(clone, f), { recursive: true, force: true });
+                    });
+                } finally {
+                    from?.held.release();
+                }
+            } else await checkFreeSpace(projectNeed(null, []), log);
             await step('checkout', async () => {
                 // an older clone predates commits fetched or replayed in the main checkout since: fetch them from there
                 if (spawnSync('git', ['cat-file', '-e', `${o.sha}^{commit}`], { cwd: clone }).status !== 0)
@@ -699,6 +913,8 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 clone,
                 node: node.version,
                 ...(o.rebased ? { rebased: o.rebased } : {}),
+                ...((source ?? previous?.source) ? { source: source ?? previous?.source } : {}),
+                diskBytes: disk,
                 // a rebuild redoes the targets asked for; the clone's others stay built
                 targets: previous?.sha === o.sha && previous.node === node.version ? previous.targets : {},
             };
@@ -834,7 +1050,7 @@ export const remove = async (name: string, log: Log = say): Promise<void> => {
 
 // ------------------------------------------------------------------ CLI
 const USAGE = `usage: node builds.ts <command> (see the header of shared/builds.ts)
-  build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain|release] [--repo DIR] [--network-install] [--rebuild] [--json]
+  build <rev> [--target web|desktop|web,desktop] [--profile e2e|plain|release] [--repo DIR] [--from main] [--network-install] [--rebuild] [--json]
   pr <number> [--repo DIR] [--rebased] [--json]
   list [--json]
   path <sha|clone name> [--profile e2e|plain|release] [--target …]
@@ -873,6 +1089,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 target: { type: 'string' },
                 profile: { type: 'string' },
                 repo: { type: 'string' },
+                from: { type: 'string' },
                 'network-install': { type: 'boolean', default: false },
                 rebuild: { type: 'boolean', default: false },
                 rebased: { type: 'boolean', default: false },
@@ -893,9 +1110,12 @@ export const main = async (argv: string[]): Promise<number> => {
         switch (cmd) {
             case 'build': {
                 if (!arg) break;
+                if (o.from !== undefined && o.from !== 'main' && o.from !== 'auto')
+                    throw new PrepError(`--from is main or auto (the nearest built clone), not ${o.from}`, 2);
                 const repo = repoOf(o.repo);
                 const sha = await resolveRev(repo, arg);
                 const r = await build({
+                    from: o.from === 'main' ? 'main' : 'auto',
                     repo,
                     sha,
                     targets: parseTargets(o.target),
@@ -925,7 +1145,7 @@ export const main = async (argv: string[]): Promise<number> => {
                         ? all
                               .map(
                                   r =>
-                                      `${r.name}  ${Object.keys(r.targets).join(',') || '(nothing built)'}${r.rebased ? `  rebased ${r.rebased.head.slice(0, 10)} onto ${r.rebased.onto.slice(0, 10)}` : ''}`,
+                                      `${r.name}  ${Object.keys(r.targets).join(',') || '(nothing built)'}  ${gib(cloneCost(r))}${r.source ? ` from ${r.source.kind === 'main' ? 'main' : r.source.from}` : ''}${r.rebased ? `  rebased ${r.rebased.head.slice(0, 10)} onto ${r.rebased.onto.slice(0, 10)}` : ''}`,
                               )
                               .join('\n')
                         : `no builds in ${clonesRoot()}`,

@@ -11,7 +11,8 @@
  *
  * Per side, CI's recipe (.github/workflows/build-suite-web.yml, build-suite-desktop-e2e.yml) in a
  * clone of the main checkout, by the build cache every skill shares (shared/builds.ts):
- *   clone         clonefile.py (suite-skills shared/): APFS clonefile of the checkout, ~20 s
+ *   clone         clonefile.py (suite-skills shared/): APFS clonefile of the nearest built clone (the same
+ *                 yarn.lock, else the fewest lines of it changed), else of the main checkout, ~20 s
  *   checkout      git checkout --force --detach <sha>. A `patch` (a variant: a reverted hunk, a tweaked
  *                 constant) is first committed in the main checkout with a fixed author, message and date,
  *                 so the variant has a deterministic commit of its own, and that is what its bundle
@@ -48,8 +49,9 @@
  * --profile with --sides builds just those sides another way: a build-config A/B (the same commit in
  * two profiles); run.json's build.profile then stays the run's, and preflight and the report say the
  * sides differ.
- * Clones live in $PERF_AB_HOME/clones/<sha12 of the build commit>.<release|plain> (~1-2 GiB of real
- * blocks each once built), next to the other skills' clones; cleanup.mjs removes them.
+ * Clones live in $PERF_AB_HOME/clones/<sha12 of the build commit>.<release|plain>, next to the other skills'
+ * clones, each copied from the nearest built clone (~1.3 GiB of real disk with the same yarn.lock; 6–9.5 GiB from the
+ * main checkout); cleanup.mjs --auto removes stale ones.
  *
  * Progress: steps are numbered per side ("[A 3/7] web build … (last 0:52)", then "… done in 0:53"),
  * a heartbeat line every 30 s of a step (every step's output goes to its log file, never to stdout).

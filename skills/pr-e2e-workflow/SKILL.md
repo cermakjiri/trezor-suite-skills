@@ -46,6 +46,9 @@ checkout, so other changes there stop the workflow at `tests`.
    app commits on the PR rebuild and recheck (the workflow's own push of the tests does not). Exit 3: CI is still
    pending, `run` again later.
 
+When the workflow is done, `bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --yes` removes the shared
+clones unused for a day whose branch is gone (this PR's stay while it is open).
+
 Nothing is pushed or commented unless `start` was given `--push` / `--comment`, which says the user asked. Follow the
 repo's GitHub write rules; never approve or merge.
 

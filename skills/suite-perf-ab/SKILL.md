@@ -209,9 +209,11 @@ synthetic vs emulator, sessions and k, the base SHA, the machine; never compare 
 
 ### 8. Clean up
 
-`cleanup.mjs` lists clones and runs; drop what you will not reuse with `--clone=<name>
---run=<id>` — a clone another run pins, or another local branch is based on, needs `--force`.
-`tenv.mjs down` if you started the emulator. Keep the run folder.
+`cleanup.mjs --auto --yes`: the cleanup every skill shares (`references/builds.md`) removes clones
+unused for a day whose branch is gone, never a run or one in use; without `--yes` it lists what would
+go and why. A run whose app folders and clones must outlive that: `cleanup.mjs --keep=<id>`. One
+clone now: `--clone=<name> --run=<id>` (a clone another run pins needs `--force`). `tenv.mjs down` if
+you started the emulator. Keep the run folder.
 
 **In `references/workflow-details.md`**: the measured why of each rule, checklist and events in
 full, the device choice, MCP exploration, performance cores and power, parallel runs, deployed

@@ -444,7 +444,9 @@ step 7 applies when the fix touched imports.
 Wrap up with: the PR link, the boot/total numbers per platform, the positive control, findings fixed and left
 (with reasons), the web and desktop app checks (what loaded when, the flows exercised, the failed-load result,
 the clips and screenshots, per platform) and what stayed unverified, that the `## Test results` section is in the PR body (step 8.7), and
-any skill script change.
+any skill script change. Then `bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --yes`: the cleanup every
+skill shares removes the build cache's clones unused for a day whose branch is gone (suite-bundle-ab's `--clones` runs
+leave clones there).
 
 Show the evidence: one `SendUserFile` call with `display: "render"` and `status: "proactive"` carrying both
 platforms' flow videos and the screenshots that show the change (the working feature, the failed-load state, the

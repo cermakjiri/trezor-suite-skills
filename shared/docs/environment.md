@@ -146,7 +146,12 @@ under a lock, so sessions starting at once get one container.
 `$PERF_AB_HOME/clones/<sha12>.e2e`, `.plain` or `.release` (codesign, suite-perf-ab's timed builds; its untimed
 `preview` builds are `.plain`), built in place with CI's recipe; suite-bundle-ab and record-changes use the same clones. A clone is built by one session at a time (queue `clone-<name>`), each install and
 yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
-`suite-perf-ab/rig/cleanup.mjs --clones --older-than=<days>` removes old ones of both kinds.
+A new clone is copied from the nearest built clone (the same yarn.lock: ~1.3 GiB of real disk; from the main checkout
+6–9.5 GiB), and its build.json records what each step took (`diskBytes`). `shared/cleanup.ts --auto` is the cleanup
+every skill runs at its end and `builds.ts build` runs when a build lacks space: runs and a `KEEP` run's apps,
+profiles and clones stay; a clone (or a checkout hidden in a run) goes once it is unused for a day, no run active within
+a day names it and its branch is dead (no open PR's head, no live branch's tip); unknown means keep. Without `--yes` it
+only lists; removals are logged in `$PERF_AB_HOME/cleanup.log`.
 
 suite-e2e (`shared/e2e-run.ts`) runs Playwright inside a clone, under its lock, with the author's `suite/e2e` mirrored
 in for the run and the clone's own put back afterwards; its desktop runs get a `--user-data-dir` under the WORK, as

@@ -167,7 +167,7 @@ const main = async () => {
         add(
             'disk free',
             freeGb < 10 ? 'fail' : freeGb < 30 ? 'warn' : 'ok',
-            `${freeGb.toFixed(0)} GiB on the run home's volume (a built clone holds ~1-2 GiB, desktop more)`,
+            `${freeGb.toFixed(0)} GiB on the run home's volume (a new clone takes ~1.3 GiB copied from a built clone with the same yarn.lock, up to ~9.5 GiB from the main checkout; cleanup.mjs --auto frees stale ones)`,
         );
     }
     const ncpu = os.cpus().length;

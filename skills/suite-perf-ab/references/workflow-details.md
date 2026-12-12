@@ -180,7 +180,7 @@ one at a time across all runs, first come first served — a session waiting for
 serves it; the emulator is held by whoever uses it; CDP port 9222 by whichever app or exploration is up. So
 starting a second run's build or plan is safe; it interleaves and takes longer. Tell the user when
 another run holds the machine (`preflight.mjs` and `status.mjs` say so). Runs on one base share its
-clone: `cleanup.mjs` keeps a clone another run pins (references/builds.md). Start each run in a
+clone: `cleanup.mjs --auto` keeps a clone a run active within a day names (references/builds.md). Start each run in a
 session of its own (step 0).
 
 ## Deployed previews (only when a local build is impossible)

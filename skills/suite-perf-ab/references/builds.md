@@ -245,16 +245,24 @@ are not compared with anything; builds always take it (`shared/builds.ts`). A se
 then the emulator, the way every skill does (`shared/suite-env.ts` takeResources): it waits for the
 emulator while holding the machine for 5 min at most, then lets the machine go until the emulator is free.
 
-Disk is the other shared limit: every pinned commit × profile is a clone of ~1-2 GiB of real blocks
-once built. `preflight.mjs` checks free space; `cleanup.mjs --clones --older-than=3` frees it.
+Disk is the other shared limit: every pinned commit × profile is a clone, which takes 1.0–1.3 GiB of real disk when copied from a built clone with the same yarn.lock (the build cache's default), 6–9.5 GiB from the main checkout
+(yarn.lock 300–400 lines off: `yarn install` rewrites most of node_modules). `builds.ts list` and `cleanup.mjs` show
+each clone's recorded cost (`diskBytes` in its build.json: the free-space drop per step; `du` counts the blocks a clone
+shares again). A build checks free space against the most a recent clone of the same kind of source took, +25 %, 10 GiB
+at least, and runs the automatic cleanup first when short; `preflight.mjs` checks free space too.
 
-**Shared clones.** Runs on one base share its clone (the second run's base builds in 0 s). So
-`cleanup.mjs` keeps, with a warning, any clone whose commit is a side in another run's run.json than
-the one you are done with (`--run=<id>`; without it, a clone pinned by two or more runs, built or
-only pinned) or is the tip of a local branch of the main checkout that other local branches are
-based on; `--force` removes it anyway. A clone only one run uses goes as before. Seen without the
-guard: the base clone (04caace736) was removed after the coinjoin run and rebuilt (~2.5 min) for
-PR 33507's run on the same base.
+**The automatic cleanup** (`cleanup.mjs --auto`, shared/cleanup.ts): runs stay, clones are cache. A clone stays while it
+is in use, was used within a day, is named by a run active within a day or a run with a `KEEP` file, or its branch is
+alive (its commit, or a replay's or variant's head, is an open PR's head or the tip of a branch on origin with no
+closed or merged PR at that tip); a checkout hidden in a run folder follows the same rule. Without `--yes` it lists what
+it would remove and why; every removal goes to `$PERF_AB_HOME/cleanup.log`. Runs on one base still share its clone
+while one of them is active.
+
+**Removing one clone by hand.** `cleanup.mjs --clone=<name> --run=<id>` keeps, with a warning, a clone whose commit is a
+side in another run's run.json than the one you are done with (without `--run`: a clone pinned by two or more runs,
+built or only pinned) or is the tip of a local branch of the main checkout that other local branches are based on;
+`--force` removes it anyway. Seen without the guard: the base clone (04caace736) was removed after the coinjoin run and
+rebuilt (~2.5 min) for PR 33507's run on the same base.
 
 Several runs in one conversation: start each in its own session (SKILL.md step 0) — a run re-reads
 everything earlier in its conversation on every model call.

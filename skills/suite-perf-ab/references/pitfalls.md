@@ -467,7 +467,9 @@ the rest are for reading results.
 - **Clones**: `clonefile` follows symlinks (CLAUDE.md arrives as a file; the forced checkout fixes
   it); `git status` in a clone talks to the original's fsmonitor daemon until `core.fsmonitor` is
   off; peers switch the main checkout's branch mid-run — never build in the shared tree. A built
-  clone holds ~1-2 GiB of real blocks: check disk (`preflight.mjs`).
+  clone takes 1.0–1.3 GiB of real disk when copied from a built clone with the same yarn.lock (the build cache's default), 6–9.5 GiB from the main checkout: a node_modules installed for another yarn.lock is rewritten nearly whole, so
+  `shared/builds.ts` copies a new clone from the nearest built one. `du` counts shared blocks again: read the
+  recorded cost (`cleanup.mjs`).
 - **A clone inherits the checkout's untracked files.** `.env.local` (loaded by the webpack config
   through dotenv) carried a developer's build knobs into every build; generated, git-ignored files
   (the message-system config, browser-detection, favicon, the transport-bridge UI) were bundled as

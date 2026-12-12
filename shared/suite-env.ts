@@ -11,6 +11,8 @@
  *   suite-env quit --work W [--target web|desktop]
  *   suite-env backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop|block --work W
  *   suite-env status --work W [--json]
+ *   suite-env cleanup [--yes]          the shared cleanup rule (shared/cleanup.ts --auto): what goes and why; --yes
+ *                                      removes it. Run it at the end of a task.
  *
  * WORK is a scratch dir under /private/tmp/claude… (the drivers' rule for their OUT, WORK/app-<target>).
  * Exit codes: 0 ok, 1 failed, 2 usage, 3 the port or a lock is someone else's, 4/5 lock problems (shared/lock.ts).
@@ -884,7 +886,8 @@ const USAGE = `usage: suite-env <command> (see the header of shared/suite-env.ts
   device <MODEL> --work W [--seed …] [--passphrase]
   quit --work W [--target web|desktop]
   backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop --work W
-  status --work W [--json]`;
+  status --work W [--json]
+  cleanup [--yes]`;
 
 const oneTarget = (v: string | undefined): Target => {
     const ts = parseTargets(v);
@@ -919,6 +922,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 'keep-profile': { type: 'boolean', default: false },
                 checkout: { type: 'string' },
                 json: { type: 'boolean', default: false },
+                yes: { type: 'boolean', default: false },
             },
         });
     } catch (e) {
@@ -1094,6 +1098,12 @@ export const main = async (argv: string[]): Promise<number> => {
                     return 0;
                 }
                 break;
+            }
+            case 'cleanup': {
+                const { autoCleanup } = await import('./cleanup.ts');
+                await autoCleanup({ yes: o.yes, repo: o.repo ? repoOf(o.repo) : undefined });
+
+                return 0;
             }
             case 'status': {
                 const work = checkWork(o.work);

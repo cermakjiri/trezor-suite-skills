@@ -45,8 +45,8 @@
  *
  * Clone users: a session, exploration or recording that serves a clone's build registers in
  * <clone>/.perf-ab-users/<pid>.json (with the process's start time: pids are reused); a build that is not cached
- * (shared/builds.ts), builds rm and cleanup.mjs refuse the clone while a live one is there. The folder's time is the
- * last registration or release (cleanup.mjs ages clones by it).
+ * (shared/builds.ts), builds rm and shared/cleanup.ts refuse the clone while a live one is there. The folder's time is
+ * the last registration or release (cleanup.ts ages clones by it).
  *
  * CLI (the bash scripts reach it through shared/heavy-lock.sh):
  *   node lock.ts acquire <key> <label> [--lock machine|emulator|cdp] [--mode lease|process] [--pid N] [--wt DIR]
@@ -447,6 +447,25 @@ export const acquire = async (
         };
     } catch (e) {
         ticket.drop();
+        throw e;
+    }
+};
+
+class NotNow extends Error {}
+/**
+ * A queue lock taken only if nobody holds it or waits for it: the hold, or null at once (a clone the build cache would
+ * copy from, or the cleanup remove, while another process builds or removes it). Not for the leases.
+ */
+export const tryAcquire = async (name: string, info: Record<string, unknown> = {}): Promise<Held | null> => {
+    if (isBridged(name)) throw new Error(`tryAcquire is for queue locks, not the ${name} lease`);
+    try {
+        return await acquire(name, info, {
+            onWait: () => {
+                throw new NotNow();
+            },
+        });
+    } catch (e) {
+        if (e instanceof NotNow) return null;
         throw e;
     }
 };
