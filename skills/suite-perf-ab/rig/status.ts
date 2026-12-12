@@ -3,7 +3,7 @@
  * run, rate, iteration, phase), sessions done, failed and to go, elapsed time, ETA and finish
  * time, the last finished session, and the build while one is going. It flags a plan or session
  * whose pid is gone while its state says running (crashed or killed) and a session snapshot older
- * than 2 min (stuck: run.mjs writes one at least every 30 s while it lives). With no plan running:
+ * than 2 min (stuck: run.ts writes one at least every 30 s while it lives). With no plan running:
  * the last plan's final state and whether summary.json is newer than the last session; sessions
  * run without a plan: their records and the newest progress file. A plan-status.json from before
  * pids were recorded reads as finished or unknown, never running.
@@ -264,7 +264,7 @@ const makeSnapshot = (run: LoadedRun, outDir: string): StatusSnapshot => {
         if (ended) s.last = ended;
         if (running && s.plan.alive === false)
             s.problems.push(
-                `plan pid ${ps.pid ?? '?'} is gone but its state says running — it crashed or was killed; run plan.mjs again to resume`,
+                `plan pid ${ps.pid ?? '?'} is gone but its state says running — it crashed or was killed; run plan.ts again to resume`,
             );
         else if (running && s.current?.session)
             checkSession(
@@ -301,7 +301,7 @@ const makeSnapshot = (run: LoadedRun, outDir: string): StatusSnapshot => {
     s.planProblems = s.problems.slice();
     const buildUpdatedMs = at(build?.updatedAt);
     if (build && (build.state !== 'finished' || (buildUpdatedMs !== null && now - buildUpdatedMs < 15 * 60000))) {
-        // a build only runs while its pid lives (build.mjs marks Ctrl+C / SIGTERM as interrupted)
+        // a build only runs while its pid lives (build.ts marks Ctrl+C / SIGTERM as interrupted)
         const buildRunning = build.state === 'running' && alive(build.pid) !== false;
         s.build = { ...build, running: buildRunning };
         if (build.state === 'running' && !buildRunning)
@@ -393,9 +393,9 @@ const lines = (s: StatusSnapshot): string[] => {
         const m = s.summary;
         out.push(
             !m.at
-                ? 'summary.json missing — run aggregate.mjs'
+                ? 'summary.json missing — run aggregate.ts'
                 : m.newer === false
-                  ? `summary.json ${clock(m.at)} is older than the last session (${clock(lastSessionAt)}) — run aggregate.mjs`
+                  ? `summary.json ${clock(m.at)} is older than the last session (${clock(lastSessionAt)}) — run aggregate.ts`
                   : `summary.json ${clock(m.at)}, newer than the last session`,
         );
     }
@@ -488,11 +488,11 @@ const main = async (): Promise<void> => {
                     .join('; ');
                 if (P.state === 'running')
                     say(
-                        `${P.alive === false ? 'plan process gone' : 'stalled'}: ${s.planProblems.join('; ')} · ${done} done · run plan.mjs again to resume`,
+                        `${P.alive === false ? 'plan process gone' : 'stalled'}: ${s.planProblems.join('; ')} · ${done} done · run plan.ts again to resume`,
                     );
                 else
                     say(
-                        `plan ${P.state}${P.state === 'interrupted' ? ' — run plan.mjs again to resume' : ''} · ${P.totals.done} run, ${P.totals.failed} failed${P.totals.notRun ? `, ${P.totals.notRun} not run` : ''}, ${P.totals.skipped} before · took ${dur(P.elapsedMs, true)}${fp ? ` · failed passes: ${fp}` : ''} · the brief is at the end of ${P.log ? path.relative(run.dir, P.log) : 'the plan output'}${P.passes.length ? ` · ${passList(P)}` : ''}`,
+                        `plan ${P.state}${P.state === 'interrupted' ? ' — run plan.ts again to resume' : ''} · ${P.totals.done} run, ${P.totals.failed} failed${P.totals.notRun ? `, ${P.totals.notRun} not run` : ''}, ${P.totals.skipped} before · took ${dur(P.elapsedMs, true)}${fp ? ` · failed passes: ${fp}` : ''} · the brief is at the end of ${P.log ? path.relative(run.dir, P.log) : 'the plan output'}${P.passes.length ? ` · ${passList(P)}` : ''}`,
                     );
 
                 return;

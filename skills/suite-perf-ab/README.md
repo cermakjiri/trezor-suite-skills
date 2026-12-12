@@ -122,7 +122,7 @@ echo ".github/skills/suite-perf-ab" >> .git/info/exclude
 
 ## 2. MCP servers (optional)
 
-Measurement needs no MCP. For exploring a build, attach to the session `rig/open.mjs` keeps open on
+Measurement needs no MCP. For exploring a build, attach to the session `rig/open.ts` keeps open on
 CDP `127.0.0.1:9222`:
 
 ```bash

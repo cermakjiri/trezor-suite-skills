@@ -1,5 +1,5 @@
 /**
- * Launch one side of a run, for measurement (run.mjs) or exploration (open.mjs).
+ * Launch one side of a run, for measurement (run.ts) or exploration (open.ts).
  *
  *  web      Playwright Chromium. A local production build is served from disk through routes at
  *           http://suite.localhost/ (no server, nothing to bind); a deployed preview (side.url) is
@@ -8,7 +8,7 @@
  *           $PERF_AB_HOME/apps (wiped at start). One Electron binary (the checkout's) serves both sides.
  *
  * Both need the Bash sandbox off: Chromium's and Electron's Mach-port rendezvous is denied inside it.
- * With cdpPort set (open.mjs) the browser listens on that port, so the playwright MCP
+ * With cdpPort set (open.ts) the browser listens on that port, so the playwright MCP
  * (--cdp-endpoint) and the chrome-devtools-electron MCP (--browserUrl) can attach.
  */
 import { execFileSync } from 'node:child_process';
@@ -179,7 +179,7 @@ export const launchWeb = async ({
     const sideWeb = side.web ?? null;
     const sideUrl = side.url ?? null;
     if (!sideWeb && !sideUrl)
-        throw new Error(`side ${side.key} has neither a web build nor a url — run build.mjs first`);
+        throw new Error(`side ${side.key} has neither a web build nor a url — run build.ts first`);
     // run.json `webBase`: another origin for the local build (still served through routes, nothing
     // binds), e.g. "http://localhost:8000/" — the only local origin earn.trezor.io answers CORS for
     const local = webBase ? webBase.replace(/\/*$/, '/') : BASE;
@@ -212,7 +212,7 @@ export const launchWeb = async ({
         // a persistent context is the browser's default context — the only one CDP clients (the MCPs) see
         const dir = userDataDir || path.join(home(), 'profiles', `web-${side.key}`);
         fs.rmSync(dir, { recursive: true, force: true });
-        // the exploration session handles its own signals (open.mjs closes the context, logs why)
+        // the exploration session handles its own signals (open.ts closes the context, logs why)
         context = await chromium.launchPersistentContext(dir, {
             headless: !headed,
             args,
@@ -277,7 +277,7 @@ export const desktopApp = (side: ResolvedSide): string => {
         !fs.existsSync(path.join(appDir, 'build', 'index.html'))
     ) {
         throw new Error(
-            `side ${side.key}: ${appDir ?? '(none)'} is not a built suite/desktop-app (dist/app.js + build/index.html) — run build.mjs --targets=desktop`,
+            `side ${side.key}: ${appDir ?? '(none)'} is not a built suite/desktop-app (dist/app.js + build/index.html) — run build.ts --targets=desktop`,
         );
     }
 

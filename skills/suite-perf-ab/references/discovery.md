@@ -46,7 +46,7 @@ synchronous code (`suiteReady`, `commitsIn`) and treats a promise as "not offere
 ## `window.__H` helpers
 
 - `discover({ refresh })` — asks the page (one tick of grace for asynchronous answers) and returns
-  `{ found, groups: [{ name, description, tools: [names] }] }`. `run.mjs` calls it after
+  `{ found, groups: [{ name, description, tools: [names] }] }`. `run.ts` calls it after
   `postInit` and logs the answer; `H.goto` and `H.tool` call it lazily.
 - `tool(name, args)` — runs a page tool, in-page: live objects come back live, promises are
   awaited. Throws when the page does not offer it (the message lists what it offers).
@@ -58,8 +58,8 @@ synchronous code (`suiteReady`, `commitsIn`) and treats a promise as "not offere
   tool as listed above and keep their previous behaviour as the fallback.
 
 `env` records `discovery` (the summary) and `pageHook` (`suite.perf`'s `{ installed, renderers,
-commits }`, or null). `run.mjs` accepts the page's hook in place of its own for the "React hook
-installed before react-dom" check. `aggregate.mjs` copies `discovery` per side into
+commits }`, or null). `run.ts` accepts the page's hook in place of its own for the "React hook
+installed before react-dom" check. `aggregate.ts` copies `discovery` per side into
 `summary.run.sides.<side>.tools` and warns when the sides offer different tools (a change that
 touches the tools themselves); the report shows the tool list on each side card.
 

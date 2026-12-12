@@ -1,12 +1,12 @@
 # Builds: what is compared, how it is built, and the proof
 
 Both sides of a run are built locally, from pinned commits, with CI's recipe, in copy-on-write clones
-of the checkout. This page is the why behind `revs.mjs`, `build.mjs`, `fingerprint.ts` and
+of the checkout. This page is the why behind `revs.ts`, `build.ts`, `fingerprint.ts` and
 `bundlediff.ts`; the flags are in `references/rig.md`. Measured on 2026-10-13 (M4, PR #32496 merged into develop).
 
 ## The pair: the target branch against the feature branch
 
-`revs.mjs --pr=<n>` takes the PR's own target branch (`baseRefName`: `develop`, or a `release/*`
+`revs.ts --pr=<n>` takes the PR's own target branch (`baseRefName`: `develop`, or a `release/*`
 branch for a backport) from `gh`, fetches it and the PR head, and checks one thing before anything is
 built: **is the feature branch up to date with its target?** Up to date means the target's tip is in
 the branch (merge-base == tip). Then A = that tip, B = the head: exactly the branch's own commits
@@ -20,7 +20,7 @@ A branch that is behind cannot be measured conclusively as it stands, in either 
 - against the fork point (the merge-base), the change is measured on a base that no longer exists:
   the target's newer code may change what the PR's code costs, and the merge ships the combination.
 
-So `revs.mjs` stops there (exit 3), prints what moved on the target (commit count, files, the files
+So `revs.ts` stops there (exit 3), prints what moved on the target (commit count, files, the files
 both sides touched, whether `yarn.lock` moved, the newest commits) and the advice: **rebase first**,
 then pin again. Only on an explicit choice by the user:
 
@@ -32,17 +32,17 @@ then pin again. Only on an explicit choice by the user:
 
 `--also-pr=<n>[,<n>…]` pins more PRs on the same target as sides C, D, …, each replayed onto the same
 tip when it is behind (so A must be that tip: up to date or `replay`); the report pairs A and B and
-names the sides it leaves out; `aggregate.mjs` and `rig/boot.mjs --aggregate` cover every side.
+names the sides it leaves out; `aggregate.ts` and `rig/boot.ts --aggregate` cover every side.
 
 `run.json` keeps the check (`base`: branch, tip, merge-base, behind, ahead, mode, state, the files both
-sides touched), `build.mjs` refuses to build a branch recorded as behind, `preflight.mjs` repeats the
+sides touched), `build.ts` refuses to build a branch recorded as behind, `preflight.ts` repeats the
 verdict and says when the target moved since pinning (the pair still isolates the branch's commits;
 pin again to measure on the new tip), and the report states it as a caveat.
 
 Fetched refs: `origin/<base>` and `refs/perf-ab/pull/<n>/{head,merge}` — a namespace of the rig's
 own, so the commits stay reachable until the clones are built, outside `git branch -a`, and the
 user's `FETCH_HEAD` untouched (`--no-write-fetch-head`). `cleanup.mjs --refs` drops them. Sides
-written by hand (an A/A run, two arbitrary SHAs) skip the check; `build.mjs` says so.
+written by hand (an A/A run, two arbitrary SHAs) skip the check; `build.ts` says so.
 
 ## The recipe
 
@@ -70,7 +70,7 @@ checkout measured here), the browser-detection and favicon scripts, the transpor
 clones made on different days then bundle different generated content. CI regenerates them before
 every build (`build-suite-web.yml`: `message-system-sign-config`, `app-assets build:lib`); so does
 the rig. The one exception is the guide content (`guide-pull-content` clones a repository over the
-network): it stays as inherited, its hash is recorded per side, and `preflight.mjs` warns when the
+network): it stays as inherited, its hash is recorded per side, and `preflight.ts` warns when the
 sides differ — the guide markdown is bundled, but only a scenario that opens the guide could notice.
 
 **What the build sees.** The webpack config loads `<repo>/.env.local` through dotenv
@@ -80,7 +80,7 @@ codesign…) would reach every build. The checkout clones it along, so the build
 (`INSTRUMENT_CODE`, `NODE_ENV`, `IS_CODESIGN_BUILD`, `TANSTACK_REACT_QUERY_DEV_TOOLS`,
 `TRANSPORT_BROWSER_PING`, `ASSET_PREFIX`, `TEST_BUILD`, …, `SENTRY_AUTH_TOKEN=''`), then sets the
 profile's. Node is the revision's `.nvmrc` one when nvm has it (else the newest installed Node of its
-major, on both sides; `preflight.mjs` warns).
+major, on both sides; `preflight.ts` warns).
 
 **Installs.** Offline from the checkout's `.yarn/cache` first. A target branch newer than the
 checkout locks packages that cache never saw (`YN0080 … blocked`): the rig then installs again with
@@ -94,7 +94,7 @@ aborted a burst of 50: "The server aborted pending request") and moves yarn's gl
 with `enableMirror` off yarn names cache files by cache key (`<pkg>-10.zip`) instead of by checksum
 (`<pkg>-<hash>-<checksum>.zip`), finds none of the checkout's zips and downloads all ~3,600 again
 (~50-100 a minute through the proxy; seen 2026-10-13, one package actually missing). If it still
-fails, run `build.mjs` with the sandbox off.
+fails, run `build.ts` with the sandbox off.
 
 **Variants.** A side with a `patch` (a reverted hunk, a tweaked constant) gets the patch committed in
 the main checkout (`refs/suite-env/variants/<sha12>-<variant>`) with a fixed identity, message and the
@@ -104,7 +104,7 @@ apart from its base without a marker too.
 
 ## Profiles: what is built
 
-`run.json` `"build": { "profile": … }` (or `build.mjs --profile`), the same for every side; each
+`run.json` `"build": { "profile": … }` (or `build.ts --profile`), the same for every side; each
 profile builds in its own clone.
 
 |                                                                     | `release` (default)                                                                                                                                                                              | `preview`                                                                                                   |
@@ -128,7 +128,7 @@ which is exactly what perf PRs tend to change (batching, coalescing, fewer actio
 adds the logger's cost to every dispatch the PR saves or adds, inflating the delta. Use `preview` to
 reproduce what a preview or the e2e builds show, or when comparing with numbers taken from previews.
 A build-config A/B like this one is a run whose sides share a commit and differ in profile
-(`build.mjs --sides=B --profile=preview`); preflight and the report say so.
+(`build.ts --sides=B --profile=preview`); preflight and the report say so.
 
 The fingerprint checks the profile took effect (the `.codesign` in the release string); a bundle that
 disagrees with its profile fails the build and the session.
@@ -144,28 +144,28 @@ and releases alike — the Sentry plugin (which only `build-suite-web.yml` runs,
 and connect-popup entries; on desktop in the renderer's `main.<hash>.js` and in `dist/app.js` (main).
 
 - **After every build** `fingerprint.ts` reads the bundle: the commit must be the clone's HEAD (a
-  stale build, or one from another tree, fails the build), the codesign flag the profile's, coverage 0. `preflight.mjs` fingerprints again from disk before a plan.
+  stale build, or one from another tree, fails the build), the codesign flag the profile's, coverage 0. `preflight.ts` fingerprints again from disk before a plan.
 - **In every session** the env check scans the loaded modules once for this side's commit and every
   other side's. Another side's commit, or a release string naming another commit, fails the session;
   this side's commit present is `env.build.verified: true`. If the module carrying it has not loaded
   yet, the build's offline fingerprint vouches (`'offline'`).
 - **Deployed previews** (`url` sides) have no expected commit: each session records the one it was
-  served. `plan.mjs` stops when a side's deployment changes between sessions, and `aggregate.mjs`
+  served. `plan.ts` stops when a side's deployment changes between sessions, and `aggregate.ts`
   refuses to pool a side whose sessions ran more than one commit (develop redeploys on every push:
   `pitfalls.md`) unless `--allow-mixed-builds`.
 - **Re-pinned or rebuilt sides**: a session made from another commit than the side's current build is
-  stale; `plan.mjs` runs it again.
+  stale; `plan.ts` runs it again.
 
 `markers` in `run.json` are now optional: they prove that a given piece of code is in the bundle
 (not tree-shaken, not behind a flag), which the commit cannot.
 
 ## Did the change reach the bundle at all — the bundle comparison
 
-After both sides of a target are built, `build.mjs` compares their JS (`rig/bundlediff.ts`) and
+After both sides of a target are built, `build.ts` compares their JS (`rig/bundlediff.ts`) and
 prints per target either **code-identical between sides (apart from mangled names, hashes, commit,
 signed config)** or the files that differ with their size deltas; `run.json` keeps it as `bundles`
 (`{ web: { "A-B": { identical, parts: { web: { files, byteSame, differing } } } } }`) and
-`preflight.mjs` shows it. A code-identical target is **unaffected by the change: report it so, do
+`preflight.ts` shows it. A code-identical target is **unaffected by the change: report it so, do
 not time it** — timing two identical programs only measures the noise. The parts are compared
 separately: web `build/`, the desktop renderer `build/` and the desktop main process `dist/` (where
 the utility-process threads live).
@@ -190,7 +190,7 @@ files skip the masks) and is cached in run.json by both sides' commits, profiles
 `node <skill>/rig/bundlediff.ts --run=<id>` runs it again, `bundlediff.ts <dirA> <dirB>` compares
 two build dirs by hand.
 
-`build.mjs` writes run.json as a **merge**: it reads the file again right before writing and changes
+`build.ts` writes run.json as a **merge**: it reads the file again right before writing and changes
 only what the build owns (the sides' `sha, buildSha, profile, clone, web, desktop, fingerprint,
 guide`, `build.profile`, `bundles`), so the title, scenario, cfg or device edited while it builds
 survive (both earlier runs lost such edits to template placeholders). A side re-pinned meanwhile
@@ -230,7 +230,7 @@ Several runs can share the machine — several agents, several PRs, web and desk
 | the CPU, for measuring         | the **machine slot** (`$PERF_AB_HOME/locks/machine`): every page session, any role, and every yarn step of a build; it is also the other skills' heavy-work lock (`/private/tmp/claude/perf-heavy.lock`: their builds, app checks, recordings, bundle A/Bs) | one at a time per machine, first come first served; sessions of several plans interleave, a build step slots in between two sessions; a session waiting shows stage `queued` (status, plan heartbeat), and its wait is left out of the ETA's overhead |
 | a clone                        | `locks/clone-<name>` while building it; `<clone>/.perf-ab-users/` while a session or exploration serves it                                                                                                                                                  | a run needing the same commit waits, then finds it built; a build that is not cached and `cleanup.mjs` refuse a clone in use                                                                                                                          |
 | the emulator (trezor-user-env) | `locks/emulator`, taken after the machine slot; also the other skills' emulator lease (`/private/tmp/claude/tenv-emulator.lock`)                                                                                                                            | sessions take turns; an exploration holds it while open; `tenv.mjs down/prepare` refuse while someone else holds it                                                                                                                                   |
-| CDP port 9222                  | the **cdp lease** (`/private/tmp/claude/cdp-9222.lock`, shared with the other skills' app launchers), held by `open.mjs` for as long as it is open                                                                                                          | a second exploration, or another skill's app, waits for it; `--port=auto` takes the next free port instead (the MCPs as configured attach to 9222 only)                                                                                               |
+| CDP port 9222                  | the **cdp lease** (`/private/tmp/claude/cdp-9222.lock`, shared with the other skills' app launchers), held by `open.ts` for as long as it is open                                                                                                           | a second exploration, or another skill's app, waits for it; `--port=auto` takes the next free port instead (the MCPs as configured attach to 9222 only)                                                                                               |
 | run state                      | one folder per run; desktop profiles `apps/<run>-<side>`, web exploration profiles `profiles/<run>-web-<side>`, `<run>/open-<side>.json`                                                                                                                    | nothing per-run is shared                                                                                                                                                                                                                             |
 
 A lock is a queue of ticket files; a ticket whose process died or froze (no heartbeat for 3 min) is
@@ -242,10 +242,10 @@ device setup. Every skill takes the machine before the emulator, and both before
 sessions wait for each other.
 `node <suite-skills>/shared/lock.ts status` lists every holder and waiter.
 
-Not guarded: an exploration session (`open.mjs`) or anything else on the machine. The
+Not guarded: an exploration session (`open.ts`) or anything else on the machine. The
 performance-core gate sees their CPU as contention and waits or discards (`references/rig.md`), but
 memory bandwidth and shared caches are invisible to it — keep the machine quiet during timing.
-`--slot=off` (run.mjs, plan.mjs) or `PERF_AB_SLOT=off` skips the slot, for experiments whose numbers
+`--slot=off` (run.ts, plan.ts) or `PERF_AB_SLOT=off` skips the slot, for experiments whose numbers
 are not compared with anything; builds always take it (`shared/builds.ts`). A session takes the machine,
 then the emulator, the way every skill does (`shared/suite-env.ts` takeResources): it waits for the
 emulator while holding the machine for 5 min at most, then lets the machine go until the emulator is free.
@@ -258,7 +258,7 @@ directories (0.2 GiB); its install takes 0.1 GiB in 0.6 min (2026-12-12; before,
 `YARN_NM_MODE=classic` turns the hardlinks off. `builds.ts list` and `cleanup.mjs` show
 each clone's recorded cost (`diskBytes` in its build.json: the free-space drop per step; `du` counts the blocks a clone
 shares again). A build checks free space against the most a recent clone of the same kind of source took, +25 %, 10 GiB
-at least, and runs the automatic cleanup first when short; `preflight.mjs` checks free space too.
+at least, and runs the automatic cleanup first when short; `preflight.ts` checks free space too.
 
 **The automatic cleanup** (`cleanup.mjs --auto`, shared/cleanup.ts): runs stay, clones are cache. A clone stays while it
 is in use, was used within a day, is named by a run active within a day or a run with a `KEEP` file, or its branch is
@@ -306,7 +306,7 @@ session and does not depend on the build; `--idle-ms` is the knob.
 ## suite-native later
 
 A target is an entry in `shared/builds.ts`'s `TARGET_STEPS` (its prep and yarn steps) and in
-`build.mjs`'s `TARGET` table (its output and check) — plus a bundle part in `fingerprint.ts` (`partsOf`) and a launcher in `launch.ts`. For
+`build.ts`'s `TARGET` table (its output and check) — plus a bundle part in `fingerprint.ts` (`partsOf`) and a launcher in `launch.ts`. For
 suite-native the JS bundle is Hermes bytecode (strings live in its string table, so the sentinel
 count works on bytes) and the commit is in the Expo config (`extra.commitHash`, read by
 `envUtils.native.ts`), not in the bundle text.

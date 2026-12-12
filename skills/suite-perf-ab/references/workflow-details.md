@@ -14,7 +14,7 @@ runs, deployed previews, and what each bundled file is for. Read the section you
   ~7M. Hence step 0 (a fresh session above ~150k tokens) and the small-context rule: a 30k-token read
   followed by 100 calls is ~3M tokens of cache reads. An earlier run read 1.06M characters of code
   into the main conversation and compacted three times; an Explore subagent returns a brief instead.
-  The report: the 82–136 KB HTML cost ~40k tokens to read, `report.txt` ~8–10k. `aggregate.mjs
+  The report: the 82–136 KB HTML cost ~40k tokens to read, `report.txt` ~8–10k. `aggregate.ts
   --brief` is ≤ ~1.5k tokens for a typical run (the full tables several times that).
 - **`!` checks are expensive.** A `!` command in the Claude prompt re-enters the conversation and
   the agent answers it, re-reading the whole context: 8 status checks cost 6.8M tokens in a
@@ -90,7 +90,7 @@ these names:
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `Pin + preflight`                                     | ~1–2 min                                                                           |
 | `Brief the diff`                                      | the subagent, ~3–6 min                                                             |
-| `Build <targets>`                                     | build.mjs's first line (`est 0:40, ≈ 13:11`)                                       |
+| `Build <targets>`                                     | build.ts's first line (`est 0:40, ≈ 13:11`)                                        |
 | `Scenario + smoke`                                    | ~10 min                                                                            |
 | `Counts + pilot`                                      | the counts-and-pilot plan's first line                                             |
 | `<pass> · N sessions · ≈ HH:MM` — one per timing pass | plan-status.json `passes[].finishAt` (a `~` estimate is rough: another workload's) |
@@ -140,7 +140,7 @@ into the report's caveats.
 
 ## Exploring a build with the MCPs
 
-Prototype the in-page part against a live build before the first timing pass: `open.mjs --run=<id>
+Prototype the in-page part against a live build before the first timing pass: `open.ts --run=<id>
 --side=B [--target=desktop]` (sandbox off, background) keeps one side open on CDP :9222 (waiting for
 it while another session's app has it) with the scenario loaded, and the MCPs attach to it (references/mcp.md): the
 Playwright MCP for testids and `browser_evaluate` of `window.__A.phases.x(…)`, the
@@ -167,7 +167,7 @@ cores free is macOS's own placement of light 1x work: it is kept and reported pe
 or more — read a 1x time difference next to that flag. Measurements: references/rig.md.
 
 Power is gated the same way, per session: on battery or in Low Power Mode the cores run at other
-clocks, so plan.mjs holds timing and control sessions (`power-wait`) until AC; counts, trial passes
+clocks, so plan.ts holds timing and control sessions (`power-wait`) until AC; counts, trial passes
 and builds go on. Observed before the gate: counts, a pilot and a desktop smoke ran on battery, and
 preflight only warned.
 
@@ -179,7 +179,7 @@ one at a time across all runs, first come first served — a session waiting for
 `queued` with who holds it. A clone is built by one run at a time and never rebuilt while a session
 serves it; the emulator is held by whoever uses it; CDP port 9222 by whichever app or exploration is up. So
 starting a second run's build or plan is safe; it interleaves and takes longer. Tell the user when
-another run holds the machine (`preflight.mjs` and `status.ts` say so). Runs on one base share its
+another run holds the machine (`preflight.ts` and `status.ts` say so). Runs on one base share its
 clone: `cleanup.mjs --auto` keeps a clone a run active within a day names (references/builds.md). Start each run in a
 session of its own (step 0).
 
@@ -189,8 +189,8 @@ Local builds are the method. A side can still be `"url":
 "https://dev.suite.sldev.cz/suite-web/<branch>/web/"` instead of a `rev`, only if both sides are
 previews of the same workflow and `env.coverageFiles` reads 0 on both: PR previews come from the e2e
 workflow with Istanbul on, develop's usually not, which manufactures a regression on the branch.
-Each session records the commit its preview served; `plan.mjs` stops when a side's deployment
-changes between sessions (develop redeploys on every push), and `aggregate.mjs` refuses to pool
+Each session records the commit its preview served; `plan.ts` stops when a side's deployment
+changes between sessions (develop redeploys on every push), and `aggregate.ts` refuses to pool
 sessions from two deployments. Previews are `preview`-profile builds (redux-logger on).
 `references/pitfalls.md` has the details.
 

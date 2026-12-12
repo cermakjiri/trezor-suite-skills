@@ -1,6 +1,6 @@
 /**
  * trezor-user-env (emulator + bridge + optional regtest backend) for runs with device=emulator, and the controller
- * client run.mjs uses to put the emulator into a known state per session. The implementation is the suite-skills
+ * client run.ts uses to put the emulator into a known state per session. The implementation is the suite-skills
  * repo's shared/tenv.ts: the machine's one container, suite-tenv, which every suite skill starts and reuses (no 5.5 GB
  * pull unless asked).
  *
@@ -12,7 +12,7 @@
  *
  * An already running container that publishes the controller (another skill's, the QA harness's, a manual one) is
  * reused. The emulator MCP (`trezor-emulator`, SSE on :9003) is served by the same container; it connects only if the
- * container was up when the agent session started. One emulator serves the whole machine: run.mjs and open.mjs hold
+ * container was up when the agent session started. One emulator serves the whole machine: run.ts and open.ts hold
  * the `emulator` lock (rig/locks.mjs) while they use it, other skills hold the same one, and `down` / `prepare`
  * refuse while someone else holds it (--force overrides). Run OUTSIDE the Bash sandbox: the docker socket and local
  * WebSockets are denied inside it.

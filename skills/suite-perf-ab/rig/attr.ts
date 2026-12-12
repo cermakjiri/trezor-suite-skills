@@ -1,5 +1,5 @@
 /**
- * Attribute a V8 CPU profile of a production Suite build (run.mjs --profile-at=<iter> writes
+ * Attribute a V8 CPU profile of a production Suite build (run.ts --profile-at=<iter> writes
  * <session>.r<rate>i<iter>.cpuprofile) to original source files through the build's source maps:
  * self time per file and per function, and inclusive time per file (a sample counts once per
  * distinct file on its stack). CDP TaskDuration says how much; this says where.

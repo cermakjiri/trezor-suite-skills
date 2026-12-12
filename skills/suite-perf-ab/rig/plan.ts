@@ -2,12 +2,12 @@
  * Execute a run's plan: every pass's sessions in the given side order (ABBA by default), one
  * process per session, sequentially. Resumable — a session whose output is complete is skipped —
  * so a failed or interrupted plan is continued by running the same command again. Aggregates at
- * the end (aggregate.mjs --brief; the full tables: aggregate.mjs --run=<id>).
+ * the end (aggregate.ts --brief; the full tables: aggregate.ts --run=<id>).
  *
- *   node plan.mjs --run=<name|dir> [--plan=<file>] [--only=pass1,pass2] [--dry]
+ *   node plan.ts --run=<name|dir> [--plan=<file>] [--only=pass1,pass2] [--dry]
  *        [--retries=1] [--heartbeat=30] [--repo=<checkout>] [--size-pilot=off] [--first-iter-x=5]
  *        [--pcore=auto|off] [--pcore-free=2] [--pcore-max-wait-s=900] [--max-ecore-ms=15]
- *        [--max-ecore-pct=2] [--pcore-retries=5]        (passed to every session: run.mjs)
+ *        [--max-ecore-pct=2] [--pcore-retries=5]        (passed to every session: run.ts)
  *        [--max-load=6] [--max-wait-s=900]                (superseded by the performance-core gate)
  *
  * Every measured iteration of a timing, control or trial pass waits for a performance core and
@@ -17,9 +17,9 @@
  * each session) stays for machines without the gate. A session whose gate cannot be met fails;
  * --retries runs it again.
  *
- * Power: before every timing or control session the plan checks the power source (lib.mjs
+ * Power: before every timing or control session the plan checks the power source (lib.ts
  * powerState: pmset). On battery or in Low Power Mode it waits instead of measuring — stage
- * `power-wait` in out/plan-status.json, status.mjs and the heartbeat line; counts and trial passes
+ * `power-wait` in out/plan-status.json, status.ts and the heartbeat line; counts and trial passes
  * still run. Each session records its power source (meta.power), and aggregate never pools AC and
  * battery sessions in one timing pass. PERF_AB_POWER=ac|battery|lowpower overrides the reading.
  *
@@ -28,7 +28,7 @@
  *               verdict) for every distinct cfg + target of the selected timing and control passes
  *               that no trial pass of the plan and no finished session has measured (`pilot-<pass>`).
  *               Its iteration time sizes those passes' ETAs. --size-pilot=off skips it.
- *   timeout     a session that ended on run.mjs's phase timeout (exit 3: "drain > 10:00") is not run
+ *   timeout     a session that ended on run.ts's phase timeout (exit 3: "drain > 10:00") is not run
  *               again with the same configuration: its pass is marked failed with the reason — and
  *               when a trial stood in for other passes' workload (a size pilot), those passes too —
  *               and the plan goes on with the other passes, then reports it at the end.
@@ -46,10 +46,10 @@
  * Builds: a session made from another commit than its side's current build (re-pinned or rebuilt
  * since) is stale and runs again. A deployed preview (side.url) that serves another commit than the
  * side's earlier sessions (develop redeployed mid-run) stops the plan: those numbers cannot pool.
- * A target build.mjs found code-identical between the sides (run.json bundles) is flagged: timing it
+ * A target build.ts found code-identical between the sides (run.json bundles) is flagged: timing it
  * measures nothing the change does.
  *
- * Parallel runs: every session waits for the machine slot (rig/locks.mjs) — sessions of several runs
+ * Parallel runs: every session waits for the machine slot (shared/lock.ts) — sessions of several runs
  * interleave, one at a time — and the wait shows as stage `queued`; --slot=off goes to every session.
  *
  * Logs: the plan's whole output is appended to out/plan.log (a header per start) whatever stdout is
@@ -60,125 +60,217 @@
  * line per session start and end, and a heartbeat every --heartbeat seconds and on every stage or
  * rate change of the running session (read from its out/progress/<session>.json), each with the
  * plan's done/total and ETA; per pass (plan-status `passes`) its sessions, state, failure reason and
- * expected finish. Estimates come from finished sessions of the same workload (lib.mjs etaModel; the
+ * expected finish. Estimates come from finished sessions of the same workload (lib.ts etaModel; the
  * size pilot's for a pass not run yet), re-estimated from the running session's own iterations; one
  * from another workload is marked rough (~). Until a session has finished the ETA says so.
- * `node status.mjs --run=<id>` reads the same files at once; `--events` prints a line per pass change
+ * `node status.ts --run=<id>` reads the same files at once; `--events` prints a line per pass change
  * and on the end state (for the Monitor tool).
  *
  * Start it with run_in_background (sandbox off) and wait for the completion notification instead
  * of polling.
  */
+import { type ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+
+import { errorMessage } from '../../../shared/errors.ts';
+import { bridgedQueue, holderText } from '../../../shared/lock.ts';
+import { readJsonFile, tryReadJsonFile } from '../../../shared/parse.ts';
+import { identicalTargets } from './bundlediff.ts';
 import {
+    type EtaEstimate,
+    type EtaShape,
     RIG,
-    parseArgs,
-    list,
-    numbers,
-    loadRun,
-    resolveIn,
-    importScenario,
-    readJson,
-    writeJsonSafe,
-    tryJson,
+    SESSION_FILE,
+    SPARES,
+    alive,
+    cfgKey,
+    clock,
+    dur,
+    estText,
+    etaModel,
     exists,
     home,
-    log,
+    importScenario,
+    isPlainRecord,
+    list,
+    loadRun,
     loadavg,
-    sleep,
-    dur,
-    clock,
-    alive,
-    progressText,
-    timingHistory,
-    etaModel,
-    estText,
-    roleResolver,
-    planSessions,
-    cfgKey,
-    SPARES,
+    log,
+    numArg,
+    numbers,
+    parseArgs,
     passArgv,
-    sideCommit,
-    sessionCommit,
-    SESSION_FILE,
+    planSessions,
     powerState,
+    progressText,
+    resolveScenarioFile,
+    roleResolver,
+    sessionCommit,
+    sideCommit,
+    sleep,
+    strArg,
+    timingHistory,
+    writeJsonSafe,
 } from './lib.ts';
-import { bridgedQueue, holderText } from './locks.mjs';
-import { identicalTargets } from './bundlediff.ts';
+import {
+    type FailedPass,
+    FailedPassesFileSchema,
+    MachineCacheSchema,
+    type PlanAttempt,
+    PlanFileSchema,
+    type PlanPass,
+    type PlanPassRow,
+    type PlanSessionEntry,
+    type PlanStatus,
+    PlanStatusSchema,
+    type PlanTotals,
+    type Role,
+    type ScenarioModule,
+    type SessionFailure,
+    type SessionProgress,
+    SessionProgressSchema,
+    SessionRecordSchema,
+} from './schemas.ts';
+
+const USAGE =
+    'usage: node plan.ts --run=<name|dir> [--plan=<file>] [--only=pass1,pass2] [--dry] [--retries=1] [--heartbeat=30] [--repo=<checkout>] [--size-pilot=off] [--first-iter-x=5]';
 
 const args = parseArgs();
-const run = loadRun(args.run);
+if (args['help']) {
+    console.log(USAGE);
+    process.exit(0);
+}
+
+const run = loadRun(strArg(args['run']));
 const RUN_ID = run.id || path.basename(run.dir);
 const OUT = path.join(run.dir, 'out');
 fs.mkdirSync(OUT, { recursive: true });
-// the whole output also goes to out/plan.log (appended, a header per start), wherever stdout is redirected
-if (!args.dry) {
-    const fd = fs.openSync(path.join(OUT, 'plan.log'), 'a');
-    for (const stream of [process.stdout, process.stderr]) {
-        const write = stream.write.bind(stream);
-        stream.write = (chunk, ...rest) => {
-            try {
-                fs.writeSync(fd, typeof chunk === 'string' ? chunk : Buffer.from(chunk));
-            } catch {
-                // the log is a copy: it never fails the plan
-            }
 
-            return write(chunk, ...rest);
-        };
-    }
+const teeStream = (stream: NodeJS.WriteStream, fd: number): void => {
+    const orig = stream.write.bind(stream);
+    const wrapped: typeof stream.write = (
+        chunk: Uint8Array | string,
+        encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+        cb?: (err?: Error | null) => void,
+    ): boolean => {
+        try {
+            if (typeof chunk === 'string') fs.writeSync(fd, chunk);
+            else fs.writeSync(fd, chunk);
+        } catch {
+            // the log is a copy: it never fails the plan
+        }
+        if (typeof encodingOrCb === 'function') return orig(chunk, encodingOrCb);
+
+        return orig(chunk, encodingOrCb, cb);
+    };
+    stream.write = wrapped;
+};
+
+// the whole output also goes to out/plan.log (appended, a header per start), wherever stdout is redirected
+if (!args['dry']) {
+    const fd = fs.openSync(path.join(OUT, 'plan.log'), 'a');
+    teeStream(process.stdout, fd);
+    teeStream(process.stderr, fd);
     fs.writeSync(
         fd,
-        `\n===== plan.mjs ${new Date().toISOString()} · pid ${process.pid} · ${process.argv.slice(2).join(' ')}\n`,
+        `\n===== plan.ts ${new Date().toISOString()} · pid ${process.pid} · ${process.argv.slice(2).join(' ')}\n`,
     );
 }
-const planFile = path.resolve(args.plan || path.join(run.dir, 'plan.json'));
+const planFile = path.resolve(strArg(args['plan']) ?? path.join(run.dir, 'plan.json'));
 if (!exists(planFile)) throw new Error(`no plan at ${planFile} — copy ${path.join(RIG, 'templates', 'plan.json')}`);
-const plan = readJson(planFile);
-const only = list(args.only);
-const MAX_LOAD = args.maxLoad === undefined ? null : Number(args.maxLoad);
-const MAX_WAIT_S = Number(args.maxWaitS ?? 900);
-const RETRIES = Number(args.retries ?? 1);
-const HEARTBEAT_MS = Number(args.heartbeat ?? 30) * 1000;
-const SIZE_PILOT = !['off', 'false', false].includes(args.sizePilot);
-const FIRST_ITER_X = Number(args.firstIterX ?? 5);
-// run.mjs's exit code for a phase timeout
+const plan = readJsonFile(PlanFileSchema, planFile);
+const only = list(args['only']);
+const MAX_LOAD = args['maxLoad'] === undefined ? null : (numArg(args['maxLoad']) ?? null);
+const MAX_WAIT_S = numArg(args['maxWaitS']) ?? 900;
+const RETRIES = numArg(args['retries']) ?? 1;
+const HEARTBEAT_MS = (numArg(args['heartbeat']) ?? 30) * 1000;
+const sizePilotRaw = args['sizePilot'];
+const SIZE_PILOT = sizePilotRaw !== 'off' && sizePilotRaw !== 'false' && sizePilotRaw !== false;
+const FIRST_ITER_X = numArg(args['firstIterX']) ?? 5;
+// run.ts's exit code for a phase timeout
 const PHASE_TIMEOUT_EXIT = 3;
 const POWER_POLL_MS = 10000;
 const FAILED_FILE = path.join(OUT, 'failed-passes.json');
 const POWER_ASK_MS = 600000;
-const GATED_BY_POWER = ['timing', 'control'];
+const GATED_BY_POWER: readonly Role[] = ['timing', 'control'];
 // the performance-core gate's flags go to every session as they are
-const PCORE_FLAGS = ['pcore', 'pcoreFree', 'pcoreMaxWaitS', 'maxEcoreMs', 'maxEcorePct', 'pcoreRetries', 'slot']
-    .filter(k => args[k] !== undefined)
-    .map(k => `--${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}=${args[k]}`);
+const PCORE_FLAG_KEYS = [
+    'pcore',
+    'pcoreFree',
+    'pcoreMaxWaitS',
+    'maxEcoreMs',
+    'maxEcorePct',
+    'pcoreRetries',
+    'slot',
+] as const;
+const PCORE_FLAGS = PCORE_FLAG_KEYS.flatMap(k => {
+    const v = args[k];
+    if (v === undefined) return [];
+    const text =
+        typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
+
+    return [`--${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}=${text}`];
+});
 // more free performance cores than the machine has would only time out: refuse before any session runs
-const nP = ((tryJson(path.join(home(), 'machine.json')) || {}).pIndices || []).length;
-if (args.pcoreFree !== undefined && nP && Number(args.pcoreFree) > nP) {
-    console.error(`--pcore-free=${args.pcoreFree}, but this machine has ${nP} performance cores`);
+const nP = tryReadJsonFile(MachineCacheSchema, path.join(home(), 'machine.json'))?.pIndices?.length ?? 0;
+const pcoreFreeNum = numArg(args['pcoreFree']);
+if (pcoreFreeNum !== undefined && nP && pcoreFreeNum > nP) {
+    console.error(`--pcore-free=${pcoreFreeNum}, but this machine has ${nP} performance cores`);
     process.exit(2);
 }
-// for the estimates: what a pass leaves out comes from the scenario, as in run.mjs
-let scenario = {};
+// for the estimates: what a pass leaves out comes from the scenario, as in run.ts
+let scenario: ScenarioModule = {};
 try {
-    scenario = await importScenario(resolveIn(run.dir, run.scenario));
+    scenario = await importScenario(resolveScenarioFile(run.dir, run.scenario));
 } catch {
-    // run.mjs's defaults then
+    // run.ts's defaults then
 }
 
-const flags = (o, prefix = '') =>
-    Object.entries(o || {}).flatMap(([k, v]) => {
-        if (v === undefined) return [];
-        if (v && typeof v === 'object' && !Array.isArray(v)) return flags(v, `${prefix}${k}.`);
-        const name = prefix ? `${prefix}${k}` : k.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+const scalarText = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
 
-        return [`--${name}=${Array.isArray(v) ? v.join(',') : v}`];
+const flags = (o: Record<string, unknown> | undefined, prefix = ''): string[] =>
+    Object.entries(o ?? {}).flatMap(([k, v]) => {
+        if (v === undefined) return [];
+        if (isPlainRecord(v)) return flags(v, `${prefix}${k}.`);
+        const name = prefix ? `${prefix}${k}` : k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`);
+        const text = Array.isArray(v) ? v.map(scalarText).join(',') : scalarText(v);
+
+        return [`--${name}=${text}`];
     });
 
+interface SizePilotPass extends PlanPass {
+    sizePilot: true;
+    for: string[];
+    args: Record<string, unknown>;
+}
+type AnyPass = PlanPass | SizePilotPass;
+const isSizePilot = (p: AnyPass): p is SizePilotPass => 'sizePilot' in p && p.sizePilot === true;
+
+interface PassShape extends EtaShape {
+    cfg: Record<string, unknown>;
+    warmup: number;
+    target: string;
+}
+
+interface SessionItem {
+    id: string;
+    pass: string;
+    base: string;
+    side: string;
+    shape: PassShape;
+    out: string;
+    log: string;
+    progress: string;
+    args: string[];
+    sizePilot: boolean;
+    stopped: string | null;
+}
+
 // the session list: pass x position in the side order; numbering per side inside a pass (A1 B1 B2 A2)
-const passes = plan.passes || [];
-const byName = Object.fromEntries(passes.map(p => [p.name, p]));
+const passes = plan.passes;
+const byName: Record<string, PlanPass> = Object.fromEntries(passes.map(p => [p.name, p]));
 for (const p of passes)
     if (p.extends && !byName[p.extends])
         throw new Error(`pass ${p.name} extends ${p.extends}, which ${path.basename(planFile)} does not have`);
@@ -189,32 +281,40 @@ if (unknown.length) {
     );
     process.exit(2);
 }
-const argsOf = p =>
-    p.sizePilot ? p.args : (p.extends ? Object.assign({}, byName[p.extends].args, p.args) : p.args) || {};
-const selected = p => (only.length ? only.includes(p.name) : !p.optional);
+const argsOf = (p: AnyPass): Record<string, unknown> => {
+    if (isSizePilot(p)) return p.args;
+    if (p.extends) return { ...byName[p.extends]?.args, ...p.args };
+
+    return p.args ?? {};
+};
+const selected = (p: PlanPass): boolean => (only.length ? only.includes(p.name) : !p.optional);
 const roleOf = roleResolver(passes);
-/** What the estimate, the resume check and the size pilots need, resolved as run.mjs will resolve it. */
-const shapeOf = p => {
+/** What the estimate, the resume check and the size pilots need, resolved as run.ts will resolve it. */
+const shapeOf = (p: AnyPass): PassShape => {
     const base = p.extends || p.name;
     const a = argsOf(p);
-    const cfg = Object.assign({}, scenario.cfg, run.cfg, a.cfg);
+    const aCfg = isPlainRecord(a['cfg']) ? a['cfg'] : undefined;
+    const cfg: Record<string, unknown> = { ...scenario.cfg, ...run.cfg, ...aCfg };
+    const altInject = typeof a['altInject'] === 'number' ? a['altInject'] : undefined;
+    const targetVal = typeof a['target'] === 'string' ? a['target'] : undefined;
 
     return {
         pass: base,
-        role: p.sizePilot ? 'trial' : roleOf(base, { cfg, altInject: a.altInject }),
+        role: isSizePilot(p) ? 'trial' : roleOf(base, { cfg, ...(altInject !== undefined ? { altInject } : {}) }),
         cfg,
-        k: Number(a.k ?? scenario.k ?? 8),
-        rates: numbers(a.rates ?? scenario.rates ?? '1,4'),
-        warmup: Number(a.warmup ?? scenario.warmup ?? 2),
-        target: a.target || run.target || 'web',
+        k: Number(a['k'] ?? scenario.k ?? 8),
+        rates: numbers(a['rates'] ?? scenario.rates ?? '1,4'),
+        warmup: Number(a['warmup'] ?? scenario.warmup ?? 2),
+        target: targetVal || run.target || 'web',
     };
 };
 // the same workload: cfg and target (k, rates and the injected cost aside)
-const workKey = sh => `${sh.target || 'web'}|${cfgKey(sh.cfg)}`;
-const MEASURED = ['timing', 'control'];
+const workKey = (sh: { target?: string | undefined; cfg?: Record<string, unknown> | undefined }): string =>
+    `${sh.target || 'web'}|${cfgKey(sh.cfg)}`;
+const MEASURED: readonly Role[] = ['timing', 'control'];
 
 // size pilots: one per workload of the selected timing and control passes that nothing has measured
-const sizePilots = [];
+const sizePilots: SizePilotPass[] = [];
 if (SIZE_PILOT) {
     const done = new Set(
         timingHistory(OUT, roleOf)
@@ -224,36 +324,38 @@ if (SIZE_PILOT) {
     const trialKeys = new Set(
         passes.filter(p => selected(p) && shapeOf(p).role === 'trial').map(p => workKey(shapeOf(p))),
     );
-    const byKey = new Map();
+    const byKey = new Map<string, SizePilotPass>();
     for (const p of passes.filter(selected)) {
         const sh = shapeOf(p);
         const key = workKey(sh);
         if (!MEASURED.includes(sh.role) || done.has(key) || trialKeys.has(key)) continue;
-        if (byKey.has(key)) {
-            byKey.get(key).for.push(sh.pass);
+        const existing = byKey.get(key);
+        if (existing) {
+            existing.for.push(sh.pass);
             continue;
         }
-        const { k, rates, warmup, altInject, profileAt, ...rest } = argsOf(p);
+        const { k: _k, rates: _r, warmup: _w, altInject: _a, profileAt: _p, ...rest } = argsOf(p);
         let name = `pilot-${sh.pass}`;
         while (byName[name] || sizePilots.some(x => x.name === name)) name += '-size';
-        const pilot = {
+        const pilot: SizePilotPass = {
             name,
             role: 'trial',
             order: Object.keys(run.sides).join(''),
             sizePilot: true,
             for: [sh.pass],
-            args: Object.assign(rest, { k: 1, rates: '4', warmup: 0 }),
+            args: { ...rest, k: 1, rates: '4', warmup: 0 },
         };
         byKey.set(key, pilot);
         sizePilots.push(pilot);
     }
 }
-const slots = Object.assign(planSessions(passes), ...sizePilots.map(p => planSessions([p])));
-const sessionsOf = p => {
+const slots = planSessions(passes);
+for (const p of sizePilots) Object.assign(slots, planSessions([p]));
+const sessionsOf = (p: AnyPass): SessionItem[] => {
     const shape = shapeOf(p);
     const a = argsOf(p);
 
-    return slots[p.name].map(({ id, side }) => ({
+    return (slots[p.name] ?? []).map(({ id, side }) => ({
         id,
         pass: p.name,
         base: shape.pass,
@@ -263,13 +365,14 @@ const sessionsOf = p => {
         log: path.join(OUT, `${id}.log`),
         progress: path.join(OUT, 'progress', `${id}.json`),
         args: flags(a),
-        sizePilot: !!p.sizePilot,
+        sizePilot: isSizePilot(p),
+        stopped: null,
     }));
 };
 const ordered = passes.filter(selected).flatMap(sessionsOf);
 // the size pilots run right before the first timing or control session
 const firstMeasured = ordered.findIndex(s => MEASURED.includes(s.shape.role));
-const sessions =
+const sessions: SessionItem[] =
     firstMeasured < 0
         ? ordered
         : [...ordered.slice(0, firstMeasured), ...sizePilots.flatMap(sessionsOf), ...ordered.slice(firstMeasured)];
@@ -277,54 +380,52 @@ const sessions =
 // seeded with today's spare targets (SPARES; a record from before meta.spares seeded fewer accounts);
 // a record from before meta.argv counts as made with them when k, rates, warmup and cfg match.
 // Gate flags are not the pass's configuration: stripped from both sides (passArgv)
-const state = s => {
-    try {
-        const d = readJson(s.out);
-        if (d.complete !== true) return 'todo';
-        const m = d.meta;
-        if (m.spares !== SPARES) return 'stale';
-        // built from another commit than the side's current build (re-pinned or rebuilt since)
-        const want = sideCommit(run.sides[s.side]);
-        const got = sessionCommit(d);
-        if (want && got && got !== want) return 'stale';
-        if (!m.argv)
-            return m.k === s.shape.k &&
-                JSON.stringify(m.rates) === JSON.stringify(s.shape.rates) &&
-                m.warmup === s.shape.warmup &&
-                cfgKey(m.cfg) === cfgKey(s.shape.cfg)
-                ? 'done'
-                : 'stale';
+const state = (s: SessionItem): 'done' | 'stale' | 'todo' => {
+    const d = tryReadJsonFile(SessionRecordSchema, s.out);
+    if (d?.complete !== true) return 'todo';
+    const m = d.meta;
+    if (m.spares !== SPARES) return 'stale';
+    // built from another commit than the side's current build (re-pinned or rebuilt since)
+    const want = sideCommit(run.sides[s.side]);
+    const got = sessionCommit(d);
+    if (want && got && got !== want) return 'stale';
+    if (!m.argv)
+        return m.k === s.shape.k &&
+            JSON.stringify(m.rates) === JSON.stringify(s.shape.rates) &&
+            m.warmup === s.shape.warmup &&
+            cfgKey(m.cfg) === cfgKey(s.shape.cfg)
+            ? 'done'
+            : 'stale';
 
-        return JSON.stringify(passArgv(m.argv)) === JSON.stringify(passArgv(s.args)) ? 'done' : 'stale';
-    } catch {
-        return 'todo';
-    }
+    return JSON.stringify(passArgv(m.argv)) === JSON.stringify(passArgv(s.args)) ? 'done' : 'stale';
 };
-const isComplete = s => state(s) === 'done';
+const isComplete = (s: SessionItem): boolean => state(s) === 'done';
 // a pass that extends another pools with its sessions: refuse while those are stale (made with other
 // arguments or spare targets), or the pooled numbers would mix two configurations
-for (const p of passes.filter(x => selected(x) && x.extends)) {
-    const stale = sessionsOf(byName[p.extends])
+for (const p of passes.filter(x => selected(x) && Boolean(x.extends))) {
+    const parent = p.extends ? byName[p.extends] : undefined;
+    if (!parent) continue;
+    const stale = sessionsOf(parent)
         .filter(s => state(s) === 'stale')
         .map(s => s.id);
-    if (stale.length && !args.dry) {
+    if (stale.length && !args['dry']) {
         console.error(
-            `pass ${p.name} extends ${p.extends}, whose sessions ${stale.join(', ')} are stale (made with other arguments or spare targets) — run ${p.extends} again first: plan.mjs --run=${RUN_ID} --only=${p.extends}`,
+            `pass ${p.name} extends ${parent.name}, whose sessions ${stale.join(', ')} are stale (made with other arguments or spare targets) — run ${parent.name} again first: plan.ts --run=${RUN_ID} --only=${parent.name}`,
         );
         process.exit(2);
     }
 }
 
 /** For a deployed-preview side: the session just finished served another commit than the side's earlier ones. */
-const previewMoved = s => {
+const previewMoved = (s: SessionItem): string | null => {
     const side = run.sides[s.side];
-    if (!side || !side.url || sideCommit(side)) return null;
-    const mine = sessionCommit(tryJson(s.out));
+    if (!side?.url || sideCommit(side)) return null;
+    const mine = sessionCommit(tryReadJsonFile(SessionRecordSchema, s.out));
     if (!mine) return null;
     for (const f of fs.readdirSync(OUT).filter(x => SESSION_FILE.test(x) && x !== path.basename(s.out))) {
-        const m = f.match(SESSION_FILE);
-        const d = m[3] === s.side ? tryJson(path.join(OUT, f)) : null;
-        const c = d && d.complete === true ? sessionCommit(d) : null;
+        const m = SESSION_FILE.exec(f);
+        const d = m?.[3] === s.side ? tryReadJsonFile(SessionRecordSchema, path.join(OUT, f)) : null;
+        const c = d?.complete === true ? sessionCommit(d) : null;
         if (c && c !== mine)
             return `side ${s.side} (${side.url}) served ${mine.slice(0, 10)}, its earlier session ${f.slice(0, -5)} ${c.slice(0, 10)}`;
     }
@@ -333,12 +434,12 @@ const previewMoved = s => {
 };
 
 /** The next attempt's log: out/<session>.attempt<n>.log (a log from before attempt logs is kept as attempt 1). */
-const attemptLog = s => {
+const attemptLog = (s: SessionItem): string => {
     const re = new RegExp(`^${s.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.attempt(\\d+)\\.log$`);
     const ns = fs
         .readdirSync(OUT)
-        .map(f => f.match(re))
-        .filter(Boolean)
+        .map(f => re.exec(f))
+        .filter((m): m is RegExpExecArray => m !== null)
         .map(m => Number(m[1]));
     if (!ns.length && exists(s.log)) {
         fs.renameSync(s.log, path.join(OUT, `${s.id}.attempt1.log`));
@@ -348,12 +449,12 @@ const attemptLog = s => {
     return path.join(OUT, `${s.id}.attempt${Math.max(0, ...ns) + 1}.log`);
 };
 
-let child = null;
-const runSession = (s, logFile) =>
+let child: ChildProcess | null = null;
+const runSession = (s: SessionItem, logFile: string): Promise<number | NodeJS.Signals | null> =>
     new Promise(resolve => {
         fs.rmSync(s.progress, { force: true });
         const argv = [
-            path.join(RIG, 'run.mjs'),
+            path.join(RIG, 'run.ts'),
             `--run=${run.dir}`,
             `--side=${s.side}`,
             `--out=${s.out}`,
@@ -362,7 +463,8 @@ const runSession = (s, logFile) =>
             ...PCORE_FLAGS,
             ...s.args,
         ];
-        if (args.repo) argv.push(`--repo=${args.repo}`);
+        const repoArg = strArg(args['repo']);
+        if (repoArg) argv.push(`--repo=${repoArg}`);
         const fd = fs.openSync(logFile, 'w');
         child = spawn(process.execPath, argv, { stdio: ['ignore', fd, fd] });
         child.on('exit', (code, signal) => {
@@ -374,15 +476,26 @@ const runSession = (s, logFile) =>
         });
     });
 
-let status = null;
-let saveStatus = () => {};
-const main = async () => {
+interface MutablePlanStatus extends PlanStatus {
+    state: string;
+    totals: PlanTotals & { notRun: number };
+    done: number;
+    failed: string[];
+    durationsS: number[];
+    powerWaitMs: number;
+    sessions: (PlanSessionEntry & { attempts: PlanAttempt[] })[];
+}
+
+let status: MutablePlanStatus | null = null;
+let saveStatus: () => void = () => {};
+
+const main = async (): Promise<void> => {
     const T0 = Date.now();
     // one plan per run: another live plan would interleave sessions and fight over plan-status.json
-    const other = tryJson(path.join(OUT, 'plan-status.json'));
-    if (!args.dry && other && other.state === 'running' && other.pid && other.pid !== process.pid && alive(other.pid)) {
+    const other = tryReadJsonFile(PlanStatusSchema, path.join(OUT, 'plan-status.json'));
+    if (!args['dry'] && other?.state === 'running' && other.pid && other.pid !== process.pid && alive(other.pid)) {
         console.error(
-            `another plan is running on this run: pid ${other.pid} (${path.basename(other.plan || 'plan.json')}, started ${other.startedAt}) — wait for it or stop it first`,
+            `another plan is running on this run: pid ${other.pid} (${path.basename(other.plan || 'plan.json')}, started ${other.startedAt ?? '?'}) — wait for it or stop it first`,
         );
         process.exit(1);
     }
@@ -391,9 +504,9 @@ const main = async () => {
     const todo = sessions.filter(s => !isComplete(s));
     const skipped = sessions.length - todo.length;
     // passes marked failed: base pass -> { reason, session }; their sessions left are skipped
-    const failedPasses = new Map();
+    const failedPasses = new Map<string, FailedPass>();
     // plan, started, total, done, skipped, failed, current, etaS, durationsS, finished: the earlier schema
-    status = {
+    const curStatus: MutablePlanStatus = {
         run: RUN_ID,
         plan: planFile,
         pid: process.pid,
@@ -428,67 +541,75 @@ const main = async () => {
         etaRough: false,
         etaS: null,
     };
-    const entry = s => status.sessions.find(x => x.id === s.id);
-    let running = null;
+    status = curStatus;
+    const entry = (s: SessionItem): PlanSessionEntry & { attempts: PlanAttempt[] } => {
+        const found = curStatus.sessions.find(x => x.id === s.id);
+        if (!found) throw new Error(`internal: missing status entry for ${s.id}`);
+
+        return found;
+    };
+    let running: { s: SessionItem; t0: number; p: SessionProgress | null } | null = null;
     // the running session's own iterations size the rest of its pass (same workload)
-    const ownOf = s =>
-        running &&
-        running.p &&
-        running.p.iterMs &&
-        running.s.base === s.base &&
-        workKey(running.s.shape) === workKey(s.shape)
+    const ownOf = (s: SessionItem): Record<string, readonly number[]> =>
+        running?.p?.iterMs && running.s.base === s.base && workKey(running.s.shape) === workKey(s.shape)
             ? running.p.iterMs
             : {};
     // what is left of each session still to run, in plan order: { s, ms, rough } (ms null: unknown)
-    const left = () =>
+    const left = (): { s: SessionItem; ms: number | null; rough: boolean }[] =>
         todo
-            .filter(s => ['todo', 'running'].includes(entry(s).state))
+            .filter(s => {
+                const st = entry(s).state;
+
+                return st === 'todo' || st === 'running';
+            })
             .map(s => {
-                if (running && running.s === s) {
+                if (running?.s === s) {
                     const l = model.leftEst(s.shape, running.p, running.t0);
 
-                    return { s, ms: l ? l.ms : null, rough: !!(l && l.rough) };
+                    return { s, ms: l ? l.ms : null, rough: Boolean(l?.rough) };
                 }
                 const one = model.sessionEst(s.shape, ownOf(s));
 
-                return { s, ms: one ? one.ms : null, rough: !!(one && one.rough) };
+                return { s, ms: one ? one.ms : null, rough: Boolean(one?.rough) };
             });
     // { ms, rough } of what is left, or null until a session has finished
-    const eta = () => {
+    const eta = (): EtaEstimate | null => {
         const l = left();
         if (l.some(x => x.ms === null)) return null;
 
-        return { ms: l.reduce((t, x) => t + x.ms, 0), rough: l.some(x => x.rough) };
+        return { ms: l.reduce((t, x) => t + (x.ms ?? 0), 0), rough: l.some(x => x.rough) };
     };
-    const etaText = (e = eta()) =>
+    const etaText = (e: EtaEstimate | null = eta()): string =>
         e ? `ETA ${estText(e, true)} ≈ ${clock(Date.now() + e.ms)}` : 'ETA after the first session';
-    const planText = () =>
-        `plan ${status.totals.skipped + status.totals.done}/${sessions.length}${status.totals.failed ? ` (${status.totals.failed} failed)` : ''}`;
+    const planText = (): string =>
+        `plan ${curStatus.totals.skipped + curStatus.totals.done}/${sessions.length}${curStatus.totals.failed ? ` (${curStatus.totals.failed} failed)` : ''}`;
     // per pass, in plan order: sessions, state, failure, and when it should end at today's estimates
-    const passRows = () => {
+    const passRows = (): PlanPassRow[] => {
         const now = Date.now();
         let t = now;
-        const ends = {};
+        const ends: Record<string, { at: number; ms: number; rough: boolean; known: boolean }> = {};
         let known = true;
         for (const x of left()) {
             if (x.ms === null) known = false;
-            t += x.ms || 0;
-            const e = (ends[x.s.pass] ||= { ms: 0, rough: false, known: true });
+            t += x.ms ?? 0;
+            const e = (ends[x.s.pass] ??= { at: t, ms: 0, rough: false, known: true });
             e.at = t;
-            e.ms += x.ms || 0;
+            e.ms += x.ms ?? 0;
             e.rough ||= x.rough;
             e.known &&= known;
         }
 
-        return [...new Set(sessions.map(s => s.pass))].map(name => {
+        return [...new Set(sessions.map(s => s.pass))].flatMap(name => {
             const list_ = sessions.filter(s => s.pass === name);
-            const st = list_.map(s => entry(s).state);
-            const base = list_[0].base;
+            const first = list_[0];
+            if (!first) return [];
+            const st = list_.map(s => entry(s).state ?? 'todo');
+            const base = first.base;
             const f = failedPasses.get(base);
             const e = ends[name];
-            const ended = !st.some(x => ['todo', 'running'].includes(x));
+            const ended = !st.some(x => x === 'todo' || x === 'running');
             const state_ =
-                f || (ended && st.every(x => ['failed', 'not-run'].includes(x)))
+                f || (ended && st.every(x => x === 'failed' || x === 'not-run'))
                     ? 'failed'
                     : st.includes('running')
                       ? 'running'
@@ -496,41 +617,42 @@ const main = async () => {
                         ? 'done'
                         : 'todo';
 
-            return {
-                name,
-                base,
-                role: list_[0].shape.role,
-                sizePilot: list_[0].sizePilot || undefined,
-                sessions: list_.length,
-                done: st.filter(x => x === 'done').length,
-                completeBefore: st.filter(x => x === 'skipped').length,
-                failed: st.filter(x => x === 'failed').length,
-                notRun: st.filter(x => x === 'not-run').length,
-                state: state_,
-                reason: f ? f.reason : null,
-                leftMs: e && e.known ? e.ms : null,
-                rough: !!(e && e.rough),
-                finishAt: e && e.known ? new Date(e.at).toISOString() : null,
-            };
+            return [
+                {
+                    name,
+                    base,
+                    role: first.shape.role,
+                    ...(first.sizePilot ? { sizePilot: true } : {}),
+                    sessions: list_.length,
+                    done: st.filter(x => x === 'done').length,
+                    completeBefore: st.filter(x => x === 'skipped').length,
+                    failed: st.filter(x => x === 'failed').length,
+                    notRun: st.filter(x => x === 'not-run').length,
+                    state: state_,
+                    reason: f ? f.reason : null,
+                    leftMs: e?.known ? e.ms : null,
+                    rough: Boolean(e?.rough),
+                    finishAt: e?.known ? new Date(e.at).toISOString() : null,
+                },
+            ];
         });
     };
-    saveStatus = () => {
+    saveStatus = (): void => {
         const now = Date.now();
-        const e = status.state === 'running' ? eta() : status.state === 'interrupted' ? null : { ms: 0, rough: false };
-        Object.assign(status, {
-            updatedAt: new Date(now).toISOString(),
-            elapsedMs: now - T0,
-            etaMs: e && e.ms,
-            etaAt: e && new Date(now + e.ms).toISOString(),
-            etaRough: !!(e && e.rough),
-            etaS: e && Math.round(e.ms / 1000),
-        });
-        status.passes = passRows();
-        status.failedPasses = Object.fromEntries(failedPasses);
-        writeJsonSafe(path.join(OUT, 'plan-status.json'), status);
+        const e =
+            curStatus.state === 'running' ? eta() : curStatus.state === 'interrupted' ? null : { ms: 0, rough: false };
+        curStatus.updatedAt = new Date(now).toISOString();
+        curStatus.elapsedMs = now - T0;
+        curStatus.etaMs = e ? e.ms : null;
+        curStatus.etaAt = e ? new Date(now + e.ms).toISOString() : null;
+        curStatus.etaRough = Boolean(e?.rough);
+        curStatus.etaS = e ? Math.round(e.ms / 1000) : null;
+        curStatus.passes = passRows();
+        curStatus.failedPasses = Object.fromEntries(failedPasses);
+        writeJsonSafe(path.join(OUT, 'plan-status.json'), curStatus);
     };
     /** Mark a pass failed (and, for a trial that stood in for other passes' workload, those too); their sessions left are not run. */
-    const failPass = (s, why) => {
+    const failPass = (s: SessionItem, why: string): void => {
         const bases = new Set([s.base]);
         if (s.shape.role === 'trial')
             for (const p of passes.filter(selected))
@@ -540,19 +662,26 @@ const main = async () => {
             if (!failedPasses.has(b))
                 failedPasses.set(b, { reason: why, session: s.id, via: b === s.base ? null : s.base });
         // kept across plans (the report lists them): out/failed-passes.json, until a later plan completes the pass
-        const kept = tryJson(FAILED_FILE) || {};
-        for (const b of bases) kept[b] = Object.assign({}, failedPasses.get(b), { at: new Date().toISOString() });
+        const kept = { ...tryReadJsonFile(FailedPassesFileSchema, FAILED_FILE) };
+        for (const b of bases) {
+            const fp = failedPasses.get(b);
+            if (fp) kept[b] = { ...fp, at: new Date().toISOString() };
+        }
         writeJsonSafe(FAILED_FILE, kept);
         const notRun = todo.filter(x => bases.has(x.base) && entry(x).state === 'todo');
-        for (const x of notRun) Object.assign(entry(x), { state: 'not-run', reason: `pass ${x.base} failed: ${why}` });
-        status.totals.notRun += notRun.length;
+        for (const x of notRun) {
+            const ex = entry(x);
+            ex.state = 'not-run';
+            ex.reason = `pass ${x.base} failed: ${why}`;
+        }
+        curStatus.totals.notRun += notRun.length;
         log(
             `   pass ${[...bases].join(', ')} failed: ${why} (${s.id}) — not run again with this configuration${notRun.length ? `; not run: ${notRun.map(x => x.id).join(', ')}` : ''}; the plan goes on with the other passes`,
         );
     };
 
     const perPass = Object.entries(Object.groupBy(todo, s => s.pass))
-        .map(([p, l]) => `${p} ${l.length}`)
+        .map(([p, l]) => `${p} ${l?.length ?? 0}`)
         .join(', ');
     const optional = passes.filter(p => p.optional && !selected(p));
     const est = eta();
@@ -589,30 +718,35 @@ const main = async () => {
                 `power: ${pw.text} — timing and control sessions wait for AC power without Low Power Mode (stage power-wait)`,
             );
     }
-    if (args.dry) {
+    if (args['dry']) {
         for (const s of sessions) log(state(s).padEnd(5), s.id, s.args.join(' '));
         if (model.empty) {
             log('estimate: no finished session with timing in out/ yet — ETA after the first session');
 
             return;
         }
-        for (const p of passes.filter(x => selected(x) || x.optional).concat(pilots)) {
-            const l = sessionsOf(p).filter(s => !isComplete(s));
-            const one = model.sessionEst(sessionsOf(p)[0].shape);
+        const dryPasses: AnyPass[] = [...passes.filter(x => selected(x) || Boolean(x.optional)), ...pilots];
+        for (const p of dryPasses) {
+            const pSessions = sessionsOf(p);
+            const first = pSessions[0];
+            if (!first) continue;
+            const l = pSessions.filter(s => !isComplete(s));
+            const one = model.sessionEst(first.shape);
+            const isSel = isSizePilot(p) || selected(p);
             log(
-                `est ${p.name}: ${l.length} to run × ${one && one.rough ? '' : '≈ '}${estText(one)} = ${one ? estText({ ms: one.ms * l.length, rough: one.rough }, true) : '–'}${selected(p) || p.sizePilot ? '' : ` (optional: --only=${p.name})`}${one && one.rough ? ' (~ rough: from another workload until its size pilot ran)' : ''}`,
+                `est ${p.name}: ${l.length} to run × ${one?.rough ? '' : '≈ '}${estText(one)} = ${one ? estText({ ms: one.ms * l.length, rough: one.rough }, true) : '–'}${isSel ? '' : ` (optional: --only=${p.name})`}${one?.rough ? ' (~ rough: from another workload until its size pilot ran)' : ''}`,
             );
         }
         log(
-            `est total ${est ? `${estText(est, true)}, ≈ ${clock(Date.now() + est.ms)}` : '–'}${est && est.rough ? ' (~ rough: from other workloads)' : ''}`,
+            `est total ${est ? `${estText(est, true)}, ≈ ${clock(Date.now() + est.ms)}` : '–'}${est?.rough ? ' (~ rough: from other workloads)' : ''}`,
         );
 
         return;
     }
 
-    const stop = (sig, code) => {
-        status.state = 'interrupted';
-        status.signal = sig;
+    const stop = (sig: NodeJS.Signals, code: number): void => {
+        curStatus.state = 'interrupted';
+        curStatus.signal = sig;
         if (running) entry(running.s).state = 'interrupted';
         saveStatus();
         log(
@@ -624,37 +758,38 @@ const main = async () => {
     process.once('SIGINT', () => stop('SIGINT', 130));
     process.once('SIGTERM', () => stop('SIGTERM', 143));
 
-    const waitForLoad = async () => {
+    const waitForLoad = async (maxLoad: number): Promise<void> => {
         const t0 = Date.now();
         let next = t0;
-        while (loadavg()[0] > MAX_LOAD && Date.now() - t0 < MAX_WAIT_S * 1000) {
-            status.current = {
+        while ((loadavg()[0] ?? 0) > maxLoad && Date.now() - t0 < MAX_WAIT_S * 1000) {
+            const curLoad = loadavg()[0] ?? 0;
+            curStatus.current = {
                 waiting: 'load',
-                load: loadavg()[0],
-                maxLoad: MAX_LOAD,
+                load: curLoad,
+                maxLoad,
                 since: new Date(t0).toISOString(),
             };
             saveStatus();
             if (Date.now() >= next) {
                 log(
-                    `   waiting for load ${loadavg()[0]} ≤ ${MAX_LOAD} · ${dur(Date.now() - t0)} of max ${dur(MAX_WAIT_S * 1000)} · ${planText()}`,
+                    `   waiting for load ${curLoad} ≤ ${maxLoad} · ${dur(Date.now() - t0)} of max ${dur(MAX_WAIT_S * 1000)} · ${planText()}`,
                 );
                 next = Date.now() + HEARTBEAT_MS;
             }
             await sleep(5000);
         }
-        status.current = null;
-        if (Date.now() - t0 > 1000) log(`   waited ${dur(Date.now() - t0)} for load ${loadavg()[0]} ≤ ${MAX_LOAD}`);
+        curStatus.current = null;
+        if (Date.now() - t0 > 1000) log(`   waited ${dur(Date.now() - t0)} for load ${loadavg()[0] ?? 0} ≤ ${maxLoad}`);
     };
     // timing and control measure on AC power only: on battery or in Low Power Mode the plan waits (no limit;
     // past 10 minutes the heartbeat says to ask the user)
-    const waitForPower = async s => {
+    const waitForPower = async (s: SessionItem): Promise<void> => {
         let p = powerState();
         if (p.ok) return;
         const t0 = Date.now();
         let next = t0;
         while (!p.ok) {
-            status.current = {
+            curStatus.current = {
                 stage: 'power-wait',
                 waiting: 'power',
                 next: s.id,
@@ -674,30 +809,36 @@ const main = async () => {
             await sleep(POWER_POLL_MS);
             p = powerState();
         }
-        status.powerWaitMs += Date.now() - t0;
-        status.current = null;
+        curStatus.powerWaitMs += Date.now() - t0;
+        curStatus.current = null;
         log(`   ${p.text} after ${dur(Date.now() - t0)} of power-wait — ${s.id} starts`);
     };
     // the first iteration of a pass against its size pilot's (or earlier sessions') iteration time
-    const firstOfPass = s => !history().some(h => h.pass === s.base);
+    const firstOfPass = (s: SessionItem): boolean => !history().some(h => h.pass === s.base);
     // one attempt of a session: a heartbeat every HEARTBEAT_MS and on every stage or rate change
-    const watch = async (s, e, logFile) => {
+    const watch = async (
+        s: SessionItem,
+        e: PlanSessionEntry,
+        logFile: string,
+    ): Promise<number | NodeJS.Signals | null> => {
         const done = runSession(s, logFile);
         const check = FIRST_ITER_X > 0 && firstOfPass(s);
         let key = 'launch|null';
         let beat = Date.now();
         let shown = 0;
-        const tick = () => {
-            const p = tryJson(s.progress);
-            if (p) running.p = p;
+        const tick = (): void => {
+            const p = tryReadJsonFile(SessionProgressSchema, s.progress);
+            if (p && running) running.p = p;
             // iterations the performance-core watchdog discarded: one line each
-            if (p && p.discards > shown) {
-                for (const d of (p.discardLog || []).slice(-(p.discards - shown))) {
+            if (p && (p.discards ?? 0) > shown) {
+                const count = p.discards ?? 0;
+                for (const d of (p.discardLog ?? []).slice(-(count - shown))) {
+                    const retryNum = d.retry ?? 0;
                     log(
-                        `   ${s.id} ${d.rate}x it ${d.iteration + 1}/${p.k} discarded — ${d.why || `main thread ran ${d.eMs} ms on efficiency cores (of ${d.cpuMs} ms)`} · ${d.retry > d.retries ? 'no retries left' : `retry ${d.retry}/${d.retries}`}`,
+                        `   ${s.id} ${d.rate}x it ${d.iteration + 1}/${p.k ?? '?'} discarded — ${d.why || `main thread ran ${d.eMs ?? '?'} ms on efficiency cores (of ${d.cpuMs ?? '?'} ms)`} · ${retryNum > d.retries ? 'no retries left' : `retry ${retryNum}/${d.retries}`}`,
                     );
                 }
-                shown = p.discards;
+                shown = count;
             }
             const now = Date.now();
             // a first iteration far beyond its workload's iteration time: stop the pass (waits for performance cores not counted)
@@ -708,80 +849,90 @@ const main = async () => {
                 p.rateIndex === 0 &&
                 p.iteration === 0 &&
                 p.iterStartedAt &&
+                p.rate !== null &&
+                p.rate !== undefined &&
+                p.stage !== undefined &&
                 ['warm-up', 'measure', 'profile', 'pcore-wait', 'ready'].includes(p.stage)
             ) {
                 const ref = model.refIter(s.shape, p.rate);
+                const gateSince = p.gate?.since;
+                const gateSinceMs =
+                    typeof gateSince === 'number'
+                        ? gateSince
+                        : typeof gateSince === 'string'
+                          ? Date.parse(gateSince)
+                          : NaN;
                 const waiting =
-                    ['pcore-wait', 'ready'].includes(p.stage) && p.gate && p.gate.since
-                        ? now - Date.parse(p.gate.since)
-                        : 0;
-                const active = now - Date.parse(p.iterStartedAt) - (p.iterGateMs || 0) - waiting;
+                    ['pcore-wait', 'ready'].includes(p.stage) && Number.isFinite(gateSinceMs) ? now - gateSinceMs : 0;
+                const active = now - Date.parse(p.iterStartedAt) - (p.iterGateMs ?? 0) - waiting;
                 if (ref && active > FIRST_ITER_X * ref) {
                     s.stopped = `first iteration ran past ${FIRST_ITER_X} × the ${dur(ref)} an iteration of this workload took at ${p.rate}x in its size pilot or earlier sessions (${dur(active)} and counting)`;
                     log(`   ${s.id}: ${s.stopped} — stopping it`);
                     if (child) child.kill('SIGTERM');
                 }
             }
-            const k = p ? `${p.stage}|${p.rate}` : key;
-            if ((k !== key && !['done', 'failed'].includes(p && p.stage)) || now - beat >= HEARTBEAT_MS) {
-                const est = model.sessionEst(s.shape, (p && p.iterMs) || {});
+            const k = p ? `${p.stage ?? ''}|${p.rate ?? 'null'}` : key;
+            const runStart = running?.t0 ?? now;
+            if ((k !== key && p?.stage !== 'done' && p?.stage !== 'failed') || now - beat >= HEARTBEAT_MS) {
+                const estOne = model.sessionEst(s.shape, p?.iterMs ?? {});
                 log(
-                    `   ${s.id} ${progressText(p)} · ${dur(now - running.t0)}/${estText(est)} · ${planText()} · ${etaText()}`,
+                    `   ${s.id} ${progressText(p)} · ${dur(now - runStart)}/${estText(estOne)} · ${planText()} · ${etaText()}`,
                 );
                 beat = now;
             }
             key = k;
             // a session queued for the machine has not started: its clock starts when it gets it
             const queuedMs = p
-                ? p.stage === 'queued' && p.queue && p.queue.since
+                ? p.stage === 'queued' && p.queue?.since
                     ? Date.now() - Date.parse(p.queue.since)
-                    : p.queueMs || 0
+                    : (p.queueMs ?? 0)
                 : 0;
-            const l = model.leftEst(s.shape, p, running.t0 + queuedMs);
-            status.current = Object.assign({}, p, {
+            const l = model.leftEst(s.shape, p, runStart + queuedMs);
+            curStatus.current = {
+                ...p,
                 id: s.id,
                 pass: s.pass,
                 side: s.side,
-                attempt: e.attempt,
-                startedAt: e.startedAt,
-                estMs: e.estMs,
-                estRough: e.estRough,
-                leftMs: l && l.ms,
+                ...(e.attempt !== undefined ? { attempt: e.attempt } : {}),
+                startedAt: e.startedAt ?? null,
+                estMs: e.estMs ?? null,
+                estRough: Boolean(e.estRough),
+                leftMs: l ? l.ms : null,
                 log: logFile,
-            });
+            };
             saveStatus();
         };
         const timer = setInterval(tick, 1000);
         const code = await done;
         clearInterval(timer);
-        status.current = null;
+        curStatus.current = null;
 
         return code;
     };
     /** Why an attempt failed, from its progress snapshot, its record or its log's last lines. */
-    const failureOf = (s, code, logFile) => {
-        const fin = tryJson(s.progress) || {};
-        const rec = tryJson(s.out) || {};
+    const failureOf = (
+        s: SessionItem,
+        code: number | NodeJS.Signals | null,
+        logFile: string,
+    ): { error: string; failure: SessionFailure | null; reason: string | null } => {
+        const fin = tryReadJsonFile(SessionProgressSchema, s.progress);
+        const rec = tryReadJsonFile(SessionRecordSchema, s.out);
         const lines = exists(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n') : [];
-        const f = fin.failure || rec.failure || null;
-        const timeout = code === PHASE_TIMEOUT_EXIT || (f && f.kind === 'phase-timeout');
+        const f = fin?.failure ?? rec?.failure ?? null;
+        const timeout = code === PHASE_TIMEOUT_EXIT || f?.kind === 'phase-timeout';
         const error =
-            s.stopped || fin.error || rec.error || lines.slice(-3).join(' / ').slice(0, 400) || `exit ${code}`;
+            s.stopped || fin?.error || rec?.error || lines.slice(-3).join(' / ').slice(0, 400) || `exit ${code ?? '?'}`;
         const reason = s.stopped
             ? s.stopped
             : timeout
-              ? f && f.phase
+              ? f?.phase
                   ? `${f.phase} > ${dur(f.ms)}${f.detail ? ` (${f.detail})` : ''}`
-                  : String(error).slice(0, 160)
+                  : error.slice(0, 160)
               : null;
 
         return {
-            error: String(error).slice(0, 500),
-            failure: s.stopped
-                ? { kind: 'first-iteration' }
-                : timeout
-                  ? Object.assign({ kind: 'phase-timeout' }, f || {})
-                  : null,
+            error: error.slice(0, 500),
+            failure: s.stopped ? { kind: 'first-iteration' } : timeout ? { ...f, kind: 'phase-timeout' } : null,
             reason,
         };
     };
@@ -791,24 +942,22 @@ const main = async () => {
         const e = entry(s);
         if (e.state === 'not-run') continue;
         if (state(s) === 'stale') log(`${s.id}: complete but made with other arguments — running it again`);
-        if (MAX_LOAD !== null) await waitForLoad();
-        let code = null;
+        if (MAX_LOAD !== null) await waitForLoad(MAX_LOAD);
+        let code: number | NodeJS.Signals | null = null;
         for (let attempt = 0; attempt <= RETRIES && code !== 0; attempt++) {
             if (GATED_BY_POWER.includes(s.shape.role)) await waitForPower(s);
             const t0 = Date.now();
             running = { s, t0, p: null };
-            const est = model.sessionEst(s.shape, ownOf(s));
+            const estOne = model.sessionEst(s.shape, ownOf(s));
             const logFile = attemptLog(s);
-            Object.assign(e, {
-                state: 'running',
-                startedAt: new Date(t0).toISOString(),
-                estMs: est && est.ms,
-                estRough: !!(est && est.rough),
-                attempt,
-                log: logFile,
-            });
+            e.state = 'running';
+            e.startedAt = new Date(t0).toISOString();
+            e.estMs = estOne ? estOne.ms : null;
+            e.estRough = Boolean(estOne?.rough);
+            e.attempt = attempt;
+            e.log = logFile;
             log(
-                `== [${sessions.indexOf(s) + 1}/${sessions.length}] ${s.pass} · ${s.id} (${s.side}) · k${s.shape.k} · rates ${s.shape.rates.join(',')} · est ${estText(est)}${est && est.rough ? ' (another workload: re-estimated from its first iterations)' : ''} · load ${loadavg()[0]}${attempt ? ` · retry ${attempt}/${RETRIES}` : ''} · log ${path.basename(logFile)}`,
+                `== [${sessions.indexOf(s) + 1}/${sessions.length}] ${s.pass} · ${s.id} (${s.side}) · k${s.shape.k} · rates ${s.shape.rates.join(',')} · est ${estText(estOne)}${estOne?.rough ? ' (another workload: re-estimated from its first iterations)' : ''} · load ${loadavg()[0] ?? 0}${attempt ? ` · retry ${attempt}/${RETRIES}` : ''} · log ${path.basename(logFile)}`,
             );
             saveStatus();
             code = await watch(s, e, logFile);
@@ -817,52 +966,48 @@ const main = async () => {
             const iters = lines.filter(l => / #\d+/.test(l)).length;
             const problems = lines.filter(l => l.includes(' PROBLEM ')).length;
             running = null;
-            const fin = tryJson(s.progress) || {};
+            const fin = tryReadJsonFile(SessionProgressSchema, s.progress);
             // discards and gate waits add up over the session's attempts (a retry starts its own counts)
-            Object.assign(e, {
-                durationMs: ms,
-                exit: code,
-                endedAt: new Date().toISOString(),
-                iterations: iters,
-                discards: (e.discards || 0) + (fin.discards || 0),
-                gateWaitMs: (e.gateWaitMs || 0) + (fin.gateWaitMs || 0),
-            });
-            status.discards = status.sessions.reduce((t, x) => t + (x.discards || 0), 0);
-            status.gateWaitMs = status.sessions.reduce((t, x) => t + (x.gateWaitMs || 0), 0);
+            e.durationMs = ms;
+            e.exit = code;
+            e.endedAt = new Date().toISOString();
+            e.iterations = iters;
+            e.discards = (e.discards ?? 0) + (fin?.discards ?? 0);
+            e.gateWaitMs = (e.gateWaitMs ?? 0) + (fin?.gateWaitMs ?? 0);
+            curStatus.discards = curStatus.sessions.reduce((t, x) => t + (x.discards ?? 0), 0);
+            curStatus.gateWaitMs = curStatus.sessions.reduce((t, x) => t + (x.gateWaitMs ?? 0), 0);
             // a deployed preview serving another commit than this side's earlier sessions: develop redeployed
             const moved = code === 0 ? previewMoved(s) : null;
             if (moved) {
                 log(
                     `   ${s.id}: ${moved} — stopping the plan: sessions from two deployments cannot pool (aggregate refuses them). Keep one deployment's sessions (move the others out of out/), or pin local builds`,
                 );
-                Object.assign(e, {
-                    state: 'failed',
-                    durationMs: Date.now() - t0,
-                    exit: code,
-                    endedAt: new Date().toISOString(),
-                });
-                status.totals.failed += 1;
-                status.failed.push(s.id);
-                status.state = 'failed';
-                status.error = moved;
+                e.state = 'failed';
+                e.durationMs = Date.now() - t0;
+                e.exit = code;
+                e.endedAt = new Date().toISOString();
+                curStatus.totals.failed += 1;
+                curStatus.failed.push(s.id);
+                curStatus.state = 'failed';
+                curStatus.error = moved;
                 saveStatus();
                 process.exit(1);
             }
-            let fail = null;
+            let fail: { error: string; failure: SessionFailure | null; reason: string | null } | null = null;
             if (code === 0) {
                 e.state = 'done';
-                status.totals.done += 1;
-                status.done += 1;
-                status.durationsS.push(Math.round(ms / 1000));
+                curStatus.totals.done += 1;
+                curStatus.done += 1;
+                curStatus.durationsS.push(Math.round(ms / 1000));
                 const wasRough =
-                    e.estRough && firstOfPass(s) === false && history().filter(h => h.pass === s.base).length === 1;
+                    Boolean(e.estRough) && !firstOfPass(s) && history().filter(h => h.pass === s.base).length === 1;
                 model = etaModel(history());
                 if (wasRough) {
                     const next = model.sessionEst(s.shape);
                     const rest = todo.filter(x => x.base === s.base && entry(x).state === 'todo').length;
                     if (next && rest)
                         log(
-                            `   ${s.pass}: re-estimated from ${s.id} — ${rest} session${rest === 1 ? '' : 's'} left × ${estText(next)} (was ${estText({ ms: e.estMs, rough: true })} from another workload)`,
+                            `   ${s.pass}: re-estimated from ${s.id} — ${rest} session${rest === 1 ? '' : 's'} left × ${estText(next)} (was ${estText(e.estMs !== null ? { ms: e.estMs, rough: true } : null)} from another workload)`,
                         );
                 }
             } else {
@@ -878,8 +1023,8 @@ const main = async () => {
                 // a phase timeout or a runaway first iteration would repeat with the same configuration: no retry
                 if (attempt === RETRIES || fail.reason) {
                     e.state = 'failed';
-                    status.totals.failed += 1;
-                    status.failed.push(s.id);
+                    curStatus.totals.failed += 1;
+                    curStatus.failed.push(s.id);
                 } else {
                     e.state = 'todo';
                 }
@@ -890,9 +1035,9 @@ const main = async () => {
                     ? ` · ${e.discards} discarded, waited ${dur(e.gateWaitMs)} for performance cores`
                     : '';
             log(
-                `   ${s.id} exit ${code} in ${dur(ms)} · ${iters} iterations${problems ? `, ${problems} PROBLEM` : ''}${gated} · ${planText()} · ${etaText()}${fail ? ` — ${fail.error.slice(0, 300)}` : ''}`,
+                `   ${s.id} exit ${code ?? '?'} in ${dur(ms)} · ${iters} iterations${problems ? `, ${problems} PROBLEM` : ''}${gated} · ${planText()} · ${etaText()}${fail ? ` — ${fail.error.slice(0, 300)}` : ''}`,
             );
-            if (fail && fail.reason) {
+            if (fail?.reason) {
                 failPass(s, fail.reason);
                 saveStatus();
                 break;
@@ -900,51 +1045,57 @@ const main = async () => {
             if (e.state === 'todo') log(`   ${s.id}: retry ${attempt + 1}/${RETRIES} next`);
         }
     }
-    status.state = status.totals.failed || failedPasses.size ? 'failed' : 'finished';
-    status.finished = new Date().toISOString();
+    curStatus.state = curStatus.totals.failed || failedPasses.size ? 'failed' : 'finished';
+    curStatus.finished = new Date().toISOString();
     saveStatus();
     // a pass marked failed by an earlier plan whose sessions are all complete now is no longer failed
-    const kept = tryJson(FAILED_FILE);
+    const kept = tryReadJsonFile(FailedPassesFileSchema, FAILED_FILE);
     if (kept) {
-        for (const b of Object.keys(kept)) {
+        const updated = { ...kept };
+        for (const b of Object.keys(updated)) {
             const mine = sessions.filter(s => s.base === b);
-            if (!failedPasses.has(b) && mine.length && mine.every(isComplete)) delete kept[b];
+            if (!failedPasses.has(b) && mine.length && mine.every(isComplete)) delete updated[b];
         }
-        writeJsonSafe(FAILED_FILE, kept);
+        writeJsonSafe(FAILED_FILE, updated);
     }
     log(
-        `plan finished in ${dur(Date.now() - T0, true)}: ${status.totals.done} run, ${skipped} skipped, ${status.totals.failed} failed${status.failed.length ? ' (' + status.failed.join(', ') + ')' : ''}${status.totals.notRun ? `, ${status.totals.notRun} not run (failed passes)` : ''}${status.powerWaitMs >= 1000 ? ` · waited ${dur(status.powerWaitMs)} for AC power` : ''}`,
+        `plan finished in ${dur(Date.now() - T0, true)}: ${curStatus.totals.done} run, ${skipped} skipped, ${curStatus.totals.failed} failed${curStatus.failed.length ? ` (${curStatus.failed.join(', ')})` : ''}${curStatus.totals.notRun ? `, ${curStatus.totals.notRun} not run (failed passes)` : ''}${curStatus.powerWaitMs >= 1000 ? ` · waited ${dur(curStatus.powerWaitMs)} for AC power` : ''}`,
     );
     for (const [name, f] of failedPasses)
         log(
             `FAILED pass ${name}: ${f.reason} (${f.session}${f.via ? `, the trial run for its workload` : ''}) — see out/${f.session}.log; change the configuration (a smaller size, a longer --phase-timeout-ms) before running it again`,
         );
-    for (const x of status.sessions.filter(y => y.attempts && y.attempts.length))
-        for (const a of x.attempts) log(`attempt ${x.id} exit ${a.exit}: ${a.error.slice(0, 200)} (out/${a.log})`);
+    for (const x of curStatus.sessions.filter(y => y.attempts.length))
+        for (const a of x.attempts)
+            log(`attempt ${x.id} exit ${a.exit ?? '?'}: ${a.error.slice(0, 200)} (out/${a.log})`);
     const printed = [...new Set(sessions.map(s => s.base))];
     log(
-        `aggregate --brief (the full tables: node ${path.join(RIG, 'aggregate.mjs')} --run=${RUN_ID}; this output is in out/plan.log)`,
+        `aggregate --brief (the full tables: node ${path.join(RIG, 'aggregate.ts')} --run=${RUN_ID}; this output is in out/plan.log)`,
     );
-    await new Promise(resolve => {
+    await new Promise<void>(resolve => {
         // summary.json always covers every pass in out/; the console shows this plan's passes, briefly
         const agg = spawn(
             process.execPath,
-            [path.join(RIG, 'aggregate.mjs'), `--run=${run.dir}`, `--print=${printed.join(',')}`, '--brief'],
+            [path.join(RIG, 'aggregate.ts'), `--run=${run.dir}`, `--print=${printed.join(',')}`, '--brief'],
             { stdio: ['ignore', 'pipe', 'pipe'] },
         );
-        agg.stdout.on('data', d => process.stdout.write(d));
-        agg.stderr.on('data', d => process.stderr.write(d));
-        agg.on('exit', resolve);
+        agg.stdout.on('data', (d: Buffer | string) => {
+            process.stdout.write(d);
+        });
+        agg.stderr.on('data', (d: Buffer | string) => {
+            process.stderr.write(d);
+        });
+        agg.on('exit', () => resolve());
     });
-    if (status.failed.length || failedPasses.size) process.exitCode = 1;
+    if (curStatus.failed.length || failedPasses.size) process.exitCode = 1;
 };
 
-await main().catch(e => {
+await main().catch((e: unknown) => {
     if (status) {
         status.state = 'failed';
-        status.error = String(e?.message ?? e).slice(0, 500);
+        status.error = errorMessage(e).slice(0, 500);
         saveStatus();
     }
-    console.error(e?.stack ?? e);
+    console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
     process.exit(1);
 });

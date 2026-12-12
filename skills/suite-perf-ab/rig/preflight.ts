@@ -2,69 +2,91 @@
  * Before any build or timing: is this machine, checkout and run ready, and are the builds what
  * they claim to be? Prints one line per check and writes <run>/preflight.json when --run is given.
  *
- *   node preflight.mjs [--run=<name|dir>] [--target=web|desktop] [--device=synthetic|emulator] [--repo=<checkout>]
+ *   node preflight.ts [--run=<name|dir>] [--target=web|desktop] [--device=synthetic|emulator] [--repo=<checkout>]
  *
- * With a run: the revision check revs.mjs recorded (up to date, or behind and accepted — and whether
+ * With a run: the revision check revs.ts recorded (up to date, or behind and accepted — and whether
  * the target branch moved since), and per side a fresh fingerprint of the build on disk
  * (rig/fingerprint.ts): the commit it carries against the side's pinned one, the profile's codesign
  * flag, coverage, the React Compiler coverage; then what differs between the sides (compiler
  * coverage, the inherited guide content), and the bundle comparison (rig/bundlediff.ts, cached in
  * run.json `bundles`): a target whose code is identical between the sides is unaffected — report it
  * so, do not time it. The machine slot: which other run holds it. Power: battery or Low Power Mode
- * is a BLOCK for timing (plan.mjs waits for AC before timing and control sessions), not for builds.
+ * is a BLOCK for timing (plan.ts waits for AC before timing and control sessions), not for builds.
  *
  * Exit 1 when a check fails. Works inside the sandbox; with it on, `ps`, the docker socket and
  * local ports read "unknown" — run it outside for the full picture right before a timing plan.
  */
-import fs from 'node:fs';
-import os from 'node:os';
-import net from 'node:net';
-import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import { errorCode, errorMessage } from '../../../shared/errors.ts';
+import { bridgedQueue, busyWith, holderText } from '../../../shared/lock.ts';
+import { PackageJsonSchema, readJsonFile } from '../../../shared/parse.ts';
+import { PARTS, bundlesText, compareRun } from './bundlediff.ts';
+import { compilerText, fingerprint, fingerprintText } from './fingerprint.ts';
 import {
-    parseArgs,
-    home,
-    loadRun,
-    sideOf,
-    repoRoot,
-    mainCheckout,
-    resolveFromRepo,
-    importFromRepo,
-    nvmrcNode,
-    git,
-    exists,
-    readJson,
-    writeJson,
-    loadavg,
     PROFILES,
-    sideCommit,
     bridgePortMismatch,
+    exists,
+    git,
+    home,
+    importFromRepo,
+    loadRun,
+    loadavg,
+    mainCheckout,
+    nvmrcNode,
+    parseArgs,
+    playwright,
     powerState,
+    repoRoot,
+    resolveFromRepo,
+    sideCommit,
+    sideOf,
+    strArg,
+    writeJson,
 } from './lib.ts';
-import { bridgedQueue, busyWith, holderText } from './locks.mjs';
-import { fingerprint, fingerprintText, compilerText } from './fingerprint.ts';
-import { compareRun, bundlesText, PARTS } from './bundlediff.ts';
+import { BuildProfileNameSchema, type Fingerprint, type LoadedRun } from './schemas.ts';
+
+const USAGE =
+    'usage: node preflight.ts [--run=<name|dir>] [--target=web|desktop] [--device=synthetic|emulator] [--repo=<checkout>]';
+
+type CheckStatus = 'ok' | 'warn' | 'fail' | 'block';
+interface CheckRow {
+    name: string;
+    status: CheckStatus;
+    detail: string;
+}
 
 const args = parseArgs();
-const checks = [];
-const add = (name, status, detail) => checks.push({ name, status, detail });
-const out = cmd => {
+if (args['help']) {
+    console.log(USAGE);
+    process.exit(0);
+}
+
+const checks: CheckRow[] = [];
+const add = (name: string, status: CheckStatus, detail: string): void => {
+    checks.push({ name, status, detail });
+};
+const out = (cmd: readonly [string, ...string[]]): string | null => {
     const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8' });
 
-    return r.status === 0 ? (r.stdout || '').trim() : null;
+    return r.status === 0 ? r.stdout.trim() : null;
 };
-const portOpen = port =>
+const portOpen = (port: number): Promise<boolean | null> =>
     new Promise(resolve => {
         const s = net.connect({ port, host: '127.0.0.1' });
-        const done = v => {
+        const done = (v: boolean | null): void => {
             s.destroy();
             resolve(v);
         };
         s.setTimeout(700, () => done(false));
         s.once('connect', () => done(true));
-        s.once('error', e => done(e.code === 'EPERM' ? null : false));
+        s.once('error', e => done(errorCode(e) === 'EPERM' ? null : false));
     });
-const grepCount = (dir, needle) => {
+const grepCount = (dir: string, needle: string): number | null => {
     // how many .js files of a build carry the needle (>0 vs 0 is what proves a side)
     const r = spawnSync('grep', ['-rlF', '--include=*.js', needle, dir], {
         encoding: 'utf8',
@@ -74,19 +96,19 @@ const grepCount = (dir, needle) => {
     return r.status === 0 ? r.stdout.trim().split('\n').filter(Boolean).length : r.status === 1 ? 0 : null;
 };
 
-const main = async () => {
-    let run = null;
-    if (args.run) run = loadRun(args.run);
-    const target = args.target || (run && run.target) || 'web';
-    const device = args.device || (run && run.device) || 'synthetic';
+const main = async (): Promise<void> => {
+    const runRef = strArg(args['run']);
+    const run: LoadedRun | null = runRef ? loadRun(runRef) : null;
+    const target = strArg(args['target']) ?? run?.target ?? 'web';
+    const device = strArg(args['device']) ?? run?.device ?? 'synthetic';
 
     // ------------------------------------------------------------ toolchain
-    let repo = null;
+    let repo: string | null = null;
     try {
-        repo = repoRoot(args.repo || (run && run.repo));
+        repo = repoRoot(strArg(args['repo']) ?? run?.repo);
         add('checkout', 'ok', repo);
     } catch (e) {
-        add('checkout', 'fail', e.message);
+        add('checkout', 'fail', errorMessage(e));
     }
     if (repo) {
         // the pick shared/builds.ts makes: .nvmrc's, else the newest installed of its major
@@ -96,33 +118,34 @@ const main = async () => {
         add(
             'node',
             sameMajor ? 'ok' : 'warn',
-            `${process.version}${process.release.lts ? ` (LTS ${process.release.lts})` : ''} — the rig is written for the latest LTS line (24); the checkout's .nvmrc is ${nvm}`,
+            `${process.version}${process.release.lts ? ` (LTS ${process.release.lts})` : ''} — the rig is written for the latest LTS line (24); the checkout's .nvmrc is ${nvm ?? 'none'}`,
         );
         add(
             'build node',
             b.exact ? 'ok' : 'warn',
             b.exact
                 ? `${b.version} ${b.bin} (builds use each revision's .nvmrc Node)`
-                : `.nvmrc ${b.want} is not installed — builds would use ${b.version} (nvm install ${b.want})`,
+                : `.nvmrc ${b.want ?? '?'} is not installed — builds would use ${b.version} (nvm install ${b.want ?? ''})`,
         );
         try {
-            const pw = readJson(resolveFromRepo(repo, 'playwright-core/package.json')).version;
-            const exe = (await importFromRepo(repo, 'playwright-core')).chromium.executablePath();
+            const pw = readJsonFile(PackageJsonSchema, resolveFromRepo(repo, 'playwright-core/package.json')).version;
+            const exe = (await playwright(repo)).chromium.executablePath();
             add(
                 'playwright',
                 exists(exe) ? 'ok' : 'fail',
-                `playwright-core ${pw}, chromium ${exists(exe) ? 'installed' : 'MISSING: yarn playwright install chromium'}`,
+                `playwright-core ${pw ?? '?'}, chromium ${exists(exe) ? 'installed' : 'MISSING: yarn playwright install chromium'}`,
             );
         } catch (e) {
-            add('playwright', 'fail', e.message);
+            add('playwright', 'fail', errorMessage(e));
         }
         if (target === 'desktop') {
             try {
                 const exe = await importFromRepo(repo, 'electron');
-                const v = readJson(resolveFromRepo(repo, 'electron/package.json')).version;
-                add('electron', exists(exe) ? 'ok' : 'fail', `${v} ${exe}`);
+                const v = readJsonFile(PackageJsonSchema, resolveFromRepo(repo, 'electron/package.json')).version;
+                const ok = typeof exe === 'string' && exists(exe);
+                add('electron', ok ? 'ok' : 'fail', `${v ?? '?'} ${typeof exe === 'string' ? exe : '(invalid)'}`);
             } catch (e) {
-                add('electron', 'fail', e.message);
+                add('electron', 'fail', errorMessage(e));
             }
         }
         try {
@@ -136,22 +159,19 @@ const main = async () => {
                 'ok',
                 `${branch} @ ${head}, ${dirty} tracked changes (the rig never touches it; builds happen in clones)`,
             );
-            const main = mainCheckout(repo) || repo;
-            if (exists(path.join(main, '.env.local')))
+            const mainDir = mainCheckout(repo) || repo;
+            if (exists(path.join(mainDir, '.env.local')))
                 add(
                     '.env.local',
                     'ok',
                     "present in the checkout — every clone sets it aside, builds see the rig's environment only",
                 );
         } catch (e) {
-            add('checkout state', 'warn', e.message.split('\n')[0]);
+            add('checkout state', 'warn', errorMessage(e).split('\n')[0] ?? '');
         }
     }
-    add(
-        'python3',
-        out(['python3', '--version']) ? 'ok' : 'fail',
-        out(['python3', '--version']) || 'missing (shared/clonefile.py needs it)',
-    );
+    const pyVer = out(['python3', '--version']);
+    add('python3', pyVer ? 'ok' : 'fail', pyVer || 'missing (shared/clonefile.py needs it)');
 
     // ------------------------------------------------------------ machine
     const H = home();
@@ -160,18 +180,20 @@ const main = async () => {
         fs.accessSync(H, fs.constants.W_OK);
         add('run home', 'ok', H);
     } catch (e) {
-        add('run home', 'fail', `${H}: ${e.message}`);
+        add('run home', 'fail', `${H}: ${errorMessage(e)}`);
     }
     const df = out(['df', '-k', H]);
     if (df) {
-        const freeGb = Number(df.split('\n').pop().trim().split(/\s+/)[3]) / 1048576;
+        const lastLine = df.split('\n').at(-1)?.trim() ?? '';
+        const freeGb = Number(lastLine.split(/\s+/)[3]) / 1048576;
         add(
             'disk free',
             freeGb < 10 ? 'fail' : freeGb < 30 ? 'warn' : 'ok',
             `${freeGb.toFixed(0)} GiB on the run home's volume (a new clone takes ~1.3 GiB copied from a built clone, up to ~9.5 GiB from the main checkout; cleanup.mjs --auto frees stale ones)`,
         );
     }
-    const ncpu = os.cpus().length;
+    const cpus = os.cpus();
+    const ncpu = cpus.length;
     const la = loadavg();
     // the performance-core gate (rig/pcore.ts) makes a busy machine wait instead of skewing numbers —
     // fully only with per-thread counters and a core map (contention judged): only then is the load
@@ -181,7 +203,7 @@ const main = async () => {
         const { helper, machine } = await import('./pcore.ts');
         helper();
         const m = await machine();
-        fullGate = !!(m.pIndices && m.threadCounts);
+        fullGate = Boolean(m.pIndices && m.threadCounts);
         const map = m.pIndices
             ? `performance cores are os.cpus() ${m.pIndices.join(',')}${m.verified === false ? ' (assumed: the check was spoiled, retried later)' : ''}`
             : 'no core map: contention cannot be judged';
@@ -194,13 +216,13 @@ const main = async () => {
         add(
             'performance-core gate',
             'warn',
-            `off: ${e.message} — measured iterations run wherever macOS puts them; keep the machine quiet (plan.mjs --max-load=N)`,
+            `off: ${errorMessage(e)} — measured iterations run wherever macOS puts them; keep the machine quiet (plan.ts --max-load=N)`,
         );
     }
     add(
         'load average',
-        la[0] > ncpu * 0.5 && !fullGate ? 'warn' : 'ok',
-        `${la.join(' ')} on ${ncpu} cores${fullGate ? ' — the performance-core gate waits for free cores (bursts under ~100 ms go unseen: quieter is still cleaner)' : ' — perf passes want a quiet machine (plan.mjs --max-load=N waits for it)'}`,
+        (la[0] ?? 0) > ncpu * 0.5 && !fullGate ? 'warn' : 'ok',
+        `${la.join(' ')} on ${ncpu} cores${fullGate ? ' — the performance-core gate waits for free cores (bursts under ~100 ms go unseen: quieter is still cleaner)' : ' — perf passes want a quiet machine (plan.ts --max-load=N waits for it)'}`,
     );
     const top = out(['ps', '-Ao', 'pcpu,comm', '-r']);
     if (top) {
@@ -219,16 +241,16 @@ const main = async () => {
     } else {
         add('busy processes', 'warn', 'unknown (ps is blocked inside the sandbox)');
     }
-    // blocks timing, not the build: plan.mjs holds every timing and control session (power-wait) until AC
+    // blocks timing, not the build: plan.ts holds every timing and control session (power-wait) until AC
     const pw = powerState();
     add(
         'power',
         pw.ok ? 'ok' : 'block',
         pw.ok
             ? `${pw.text}${pw.lowPower === null && pw.source !== 'unknown' ? ' (Low Power Mode unknown inside the sandbox)' : ''}`
-            : `${pw.text} — the cores run at other clocks: timing and control sessions wait for AC power without Low Power Mode (plan.mjs power-wait); plug in before timing`,
+            : `${pw.text} — the cores run at other clocks: timing and control sessions wait for AC power without Low Power Mode (plan.ts power-wait); plug in before timing`,
     );
-    add('cpu', 'ok', `${os.cpus()[0] && os.cpus()[0].model}, ${Math.round(os.totalmem() / 1073741824)} GiB`);
+    add('cpu', 'ok', `${cpus[0]?.model ?? 'unknown'}, ${Math.round(os.totalmem() / 1073741824)} GiB`);
     const p9222 = await portOpen(9222);
     add(
         'port 9222',
@@ -236,10 +258,10 @@ const main = async () => {
         p9222 === null
             ? 'unknown (sandbox)'
             : p9222
-              ? `in use (${busyWith('cdp') ?? 'a browser outside these skills'}) — open.mjs waits for it (--port=auto takes the next free port, which the MCPs as configured do not see)`
-              : 'free (open.mjs + MCPs)',
+              ? `in use (${busyWith('cdp') ?? 'a browser outside these skills'}) — open.ts waits for it (--port=auto takes the next free port, which the MCPs as configured do not see)`
+              : 'free (open.ts + MCPs)',
     );
-    // the machine slot: one page session or build step per machine, across runs (rig/locks.mjs)
+    // the machine slot: one page session or build step per machine, across runs (shared/lock.ts)
     const q = bridgedQueue('machine');
     const mine = run ? run.id || path.basename(run.dir) : null;
     const others = q.filter(t => t.run !== mine);
@@ -261,11 +283,11 @@ const main = async () => {
         );
     // A desktop app talks to whatever bridge answers on its port: tenv's Docker publishes 21328, so a synthetic session
     // there would use tenv's bridge (and its emulator: a device in a "no device" run) instead of its bundled one
-    const bridgePort = run && run.bridgePort ? Number(run.bridgePort) : null;
-    const listener = port => {
+    const bridgePort = run?.bridgePort ? Number(run.bridgePort) : null;
+    const listener = (port: number): string => {
         const r = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], { encoding: 'utf8' });
-        const pid = (r.stdout.match(/^p(\d+)/m) || [])[1];
-        const cmd = (r.stdout.match(/^c(.+)/m) || [])[1];
+        const pid = /^p(\d+)/m.exec(r.stdout)?.[1];
+        const cmd = /^c(.+)/m.exec(r.stdout)?.[1];
 
         return pid ? `${cmd || '?'} (pid ${pid})` : 'a process lsof cannot name (another user, or the sandbox)';
     };
@@ -287,7 +309,7 @@ const main = async () => {
                 o === null
                     ? 'unknown (sandbox): run preflight outside it before timing'
                     : o
-                      ? `${listener(21328)} answers on :21328: a synthetic desktop session would use that bridge and see its emulator instead of its own. Set run.json "bridgePort": 21338 (build.mjs builds every side with the bridge moved), or stop tenv (node tenv.mjs down) when no other session needs it`
+                      ? `${listener(21328)} answers on :21328: a synthetic desktop session would use that bridge and see its emulator instead of its own. Set run.json "bridgePort": 21338 (build.ts builds every side with the bridge moved), or stop tenv (node tenv.ts down) when no other session needs it`
                       : 'free: the sides start their own bridge',
             );
         }
@@ -298,7 +320,7 @@ const main = async () => {
             add(
                 'bridge builds',
                 'fail',
-                `desktop sides built with another bridge port than run.json's ${bridgePort || '21328 (no bridgePort)'}: ${off.join(', ')} — node build.mjs --run=${run.id || path.basename(run.dir)} --targets=desktop`,
+                `desktop sides built with another bridge port than run.json's ${bridgePort ?? '21328 (no bridgePort)'}: ${off.join(', ')} — node build.ts --run=${run.id || path.basename(run.dir)} --targets=desktop`,
             );
     }
     if (device === 'emulator' && bridgePort)
@@ -318,12 +340,12 @@ const main = async () => {
             ['tenv controller', 9001],
             ['tenv MCP (SSE)', 9003],
             ['bridge', 21328],
-        ]) {
+        ] as const) {
             const o = await portOpen(p);
             add(
                 n,
                 o ? 'ok' : 'warn',
-                `:${p} ${o === null ? 'unknown (sandbox)' : o ? 'open' : 'closed — node tenv.mjs up'}`,
+                `:${p} ${o === null ? 'unknown (sandbox)' : o ? 'open' : 'closed — node tenv.ts up'}`,
             );
         }
     }
@@ -333,15 +355,15 @@ const main = async () => {
         add(
             'run',
             'ok',
-            `${run.dir} — target ${target}, device ${device}, profile ${(run.build && run.build.profile) || 'release (default)'}, scenario ${run.scenario}`,
+            `${run.dir} — target ${target}, device ${device}, profile ${run.build?.profile || 'release (default)'}, scenario ${run.scenario ?? '(none)'}`,
         );
-        // the revisions: revs.mjs's up-to-date check, and whether the target branch moved since
+        // the revisions: revs.ts's up-to-date check, and whether the target branch moved since
         const b = run.base;
         if (!b) {
             add(
                 'revisions',
                 'warn',
-                'not pinned by revs.mjs: no check that the feature branch is up to date with its target (fine for an A/A run or hand-picked SHAs)',
+                'not pinned by revs.ts: no check that the feature branch is up to date with its target (fine for an A/A run or hand-picked SHAs)',
             );
         } else {
             const now = repo
@@ -354,7 +376,7 @@ const main = async () => {
                   })()
                 : null;
             const moved =
-                now && now !== b.tip
+                now && now !== b.tip && repo
                     ? (() => {
                           try {
                               return Number(git(['rev-list', '--count', `${b.tip}..${now}`], repo));
@@ -364,29 +386,29 @@ const main = async () => {
                       })()
                     : 0;
             const after = moved
-                ? ` · origin/${b.branch} has ${moved} newer commits since (the pair still isolates the branch's own commits; revs.mjs again to measure on the new tip)`
+                ? ` · origin/${b.branch} has ${moved} newer commits since (the pair still isolates the branch's own commits; revs.ts again to measure on the new tip)`
                 : '';
             if (b.state === 'behind')
                 add(
                     'revisions',
                     'fail',
-                    `B is ${b.behind} commits behind origin/${b.branch} (${String(b.checkedAt).slice(0, 16)}): rebase it, or pin with --accept-behind=replay|merge-base|merge-ref`,
+                    `B is ${b.behind} commits behind origin/${b.branch} (${b.checkedAt.slice(0, 16)}): rebase it, or pin with --accept-behind=replay|merge-base|merge-ref`,
                 );
             else if (b.behind)
                 add(
                     'revisions',
                     'warn',
-                    `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode}${b.mode === 'merge-ref' && b.mergeRefLag ? ` (the merge ref lags the tip by ${b.mergeRefLag})` : ''} — the report says so${after}`,
+                    `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode ?? '–'}${b.mode === 'merge-ref' && b.mergeRefLag ? ` (the merge ref lags the tip by ${b.mergeRefLag})` : ''} — the report says so${after}`,
                 );
             else
                 add(
                     'revisions',
                     'ok',
-                    `B up to date with origin/${b.branch} @ ${String(b.tip).slice(0, 10)} (${b.ahead} commits of its own)${after}`,
+                    `B up to date with origin/${b.branch} @ ${b.tip.slice(0, 10)} (${b.ahead} commits of its own)${after}`,
                 );
         }
-        const fps = {};
-        for (const key of Object.keys(run.sides || {})) {
+        const fps: Record<string, Fingerprint> = {};
+        for (const key of Object.keys(run.sides)) {
             const side = sideOf(run, key);
             if (side.url) {
                 add(
@@ -401,16 +423,16 @@ const main = async () => {
                 add(
                     `side ${key}`,
                     'fail',
-                    `no ${target} build yet — node build.mjs --run=${path.basename(run.dir)} --targets=${target}`,
+                    `no ${target} build yet — node build.ts --run=${path.basename(run.dir)} --targets=${target}`,
                 );
                 continue;
             }
             const js = target === 'desktop' ? path.join(dir, 'build', 'js') : path.join(dir, 'js');
-            const main = exists(js)
+            const mainChunk = exists(js)
                 ? fs.readdirSync(js).find(f => /^main\.[0-9a-f]{8,}\.js$/.test(f) || /^app\.[0-9a-f]{8,}\.js$/.test(f))
                 : null;
             const devBuild = exists(path.join(js, 'app.js')) || exists(path.join(js, 'main.js'));
-            // fresh, from the files on disk: catches a clone rebuilt or swapped since build.mjs wrote run.json
+            // fresh, from the files on disk: catches a clone rebuilt or swapped since build.ts wrote run.json
             const want = sideCommit(side);
             const fp = await fingerprint({
                 target,
@@ -420,9 +442,10 @@ const main = async () => {
                 rev: want,
             });
             fps[key] = fp;
-            const codesign = side.profile && PROFILES[side.profile] ? PROFILES[side.profile].codesign : null;
-            const profileOk = codesign === null || (fp.release && fp.release.codesign === codesign);
-            const markers = Object.entries(side.markers || {}).map(([n, w]) => {
+            const parsedProf = BuildProfileNameSchema.safeParse(side.profile);
+            const codesign = parsedProf.success ? PROFILES[parsedProf.data].codesign : null;
+            const profileOk = codesign === null || fp.release?.codesign === codesign;
+            const markers = Object.entries(side.markers ?? {}).map(([n, w]) => {
                 const c = grepCount(path.join(js, '..'), n);
 
                 return { n, want: w, c, ok: c !== null && (w === 0 ? c === 0 : c > 0) };
@@ -432,44 +455,47 @@ const main = async () => {
             add(
                 `side ${key}`,
                 bad ? 'fail' : 'ok',
-                `${side.label || ''} ${target} ${devBuild ? 'DEV build' : main ? 'production' : '(no hashed main chunk)'}${side.profile ? `, ${side.profile} profile${profileOk ? '' : ' — the bundle says otherwise'}` : ''} · ${fingerprintText(fp)}${want ? '' : ' (no pinned commit to check against)'}${markers.length ? ` · markers ${markers.map(m => `${JSON.stringify(m.n)} in ${m.c} files (want ${m.want ? '>0' : 0})`).join(', ')}` : ''}`,
+                `${side.label || ''} ${target} ${devBuild ? 'DEV build' : mainChunk ? 'production' : '(no hashed main chunk)'}${side.profile ? `, ${side.profile} profile${profileOk ? '' : ' — the bundle says otherwise'}` : ''} · ${fingerprintText(fp)}${want ? '' : ' (no pinned commit to check against)'}${markers.length ? ` · markers ${markers.map(m => `${JSON.stringify(m.n)} in ${m.c ?? '?'} files (want ${m.want ? '>0' : 0})`).join(', ')}` : ''}`,
             );
-            if (target === 'desktop' && !exists(path.join(side.desktop, 'dist', 'app.js')))
+            if (target === 'desktop' && side.desktop && !exists(path.join(side.desktop, 'dist', 'app.js')))
                 add(`side ${key} main`, 'fail', 'dist/app.js missing — build:app did not run');
         }
         // across the sides: what differs besides the change itself
         const keys = Object.keys(fps);
         if (keys.length > 1) {
-            const commits = keys.map(k => fps[k].commit);
-            if (commits.every(Boolean) && new Set(commits).size === 1)
-                add('sides', 'warn', `every side carries ${commits[0].slice(0, 10)}: an A/A comparison`);
-            const profiles = keys.map(k => run.sides[k].profile || '–');
+            const commits = keys.map(k => fps[k]?.commit ?? null);
+            const firstCommit = commits[0];
+            if (firstCommit && commits.every(Boolean) && new Set(commits).size === 1)
+                add('sides', 'warn', `every side carries ${firstCommit.slice(0, 10)}: an A/A comparison`);
+            const profiles = keys.map(k => run.sides[k]?.profile || '–');
             if (new Set(profiles).size > 1)
                 add(
                     'profiles',
                     'warn',
-                    `the sides are built with different profiles (${keys.map((k, i) => `${k} ${profiles[i]}`).join(', ')}): a build-config A/B — the build differs besides the code`,
+                    `the sides are built with different profiles (${keys.map((k, i) => `${k} ${profiles[i] ?? '–'}`).join(', ')}): a build-config A/B — the build differs besides the code`,
                 );
-            const compiled = keys.map(k => fps[k].compiler && fps[k].compiler.files);
+            const compiled = keys.map(k => fps[k]?.compiler.files ?? null);
             if (new Set(compiled).size > 1)
                 add(
                     'compiler',
                     'ok',
-                    `the sides differ in React Compiler coverage — ${keys.map(k => `${k}: ${compilerText(fps[k].compiler, 3)}`).join(' | ')} — read memoization findings per side (references/house-rules.md)`,
+                    `the sides differ in React Compiler coverage — ${keys.map(k => `${k}: ${compilerText(fps[k]?.compiler, 3)}`).join(' | ')} — read memoization findings per side (references/house-rules.md)`,
                 );
-            const guides = keys.map(k => run.sides[k].guide).filter(g => g !== undefined);
+            const guides = keys.map(k => run.sides[k]?.guide).filter(g => g !== undefined);
+            const guideText = (g: unknown): string =>
+                typeof g === 'string' && g.length > 0 ? g : g ? JSON.stringify(g) : 'none';
             if (guides.length > 1 && new Set(guides).size > 1)
                 add(
                     'guide content',
                     'warn',
-                    `the inherited guide content differs between the clones (${keys.map(k => `${k} ${run.sides[k].guide || 'none'}`).join(', ')}): the guide markdown is bundled — rebuild the older clone (cleanup.mjs --clone=…, build.mjs) if a scenario opens the guide`,
+                    `the inherited guide content differs between the clones (${keys.map(k => `${k} ${guideText(run.sides[k]?.guide)}`).join(', ')}): the guide markdown is bundled — rebuild the older clone (cleanup.mjs --clone=…, build.ts) if a scenario opens the guide`,
                 );
         }
-        // the bundle comparison (build.mjs, rig/bundlediff.ts; computed here when missing, cached in run.json)
+        // the bundle comparison (build.ts, rig/bundlediff.ts; computed here when missing, cached in run.json)
         try {
             compareRun(run, Object.keys(PARTS));
-            const fresh = loadRun(args.run);
-            for (const [t, pairs] of Object.entries(fresh.bundles || {})) {
+            const fresh = loadRun(runRef);
+            for (const [t, pairs] of Object.entries(fresh.bundles ?? {})) {
                 for (const [pair, r] of Object.entries(pairs))
                     add(
                         `bundles ${t}`,
@@ -478,11 +504,11 @@ const main = async () => {
                     );
             }
         } catch (e) {
-            add('bundles', 'warn', `comparison failed: ${e.message.split('\n')[0]}`);
+            add('bundles', 'warn', `comparison failed: ${errorMessage(e).split('\n')[0] ?? ''}`);
         }
     }
 
-    const icon = { ok: '  ok ', warn: 'WARN ', fail: 'FAIL ', block: 'BLOCK' };
+    const icon: Record<CheckStatus, string> = { ok: '  ok ', warn: 'WARN ', fail: 'FAIL ', block: 'BLOCK' };
     for (const c of checks) console.log(`${icon[c.status]} ${c.name.padEnd(18)} ${c.detail}`);
     const blocked = checks.filter(c => c.status === 'block');
     if (blocked.length)

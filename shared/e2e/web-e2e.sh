@@ -12,7 +12,7 @@
 #   web-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when the entry chunk (main) has it. The rest
 #                                   of the web boot set (the `app` chunk group) is checked at runtime.
 #   web-e2e.sh serve <OUT>          re-enters the lock this OUT holds, takes CDP port 9222 (waiting while another
-#                                   session's app or open.mjs exploration has it, but only when this OUT holds no lock
+#                                   session's app or open.ts exploration has it, but only when this OUT holds no lock
 #                                   yet: after a build that kept it, a busy port stops the check and frees the lock),
 #                                   serves the build on :8000 and launches Chrome with a fresh profile on about:blank;
 #                                   refreshes the lock while Chrome runs, stops the server and frees the lock and the

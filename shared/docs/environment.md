@@ -20,12 +20,12 @@ local WebSockets are denied inside it).
 
 ## Who uses what
 
-| Resource                         | Taken by                                                                                                                                                                                                  | Guarded by                                                    |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| the CPU and disk (heavy work)    | production builds, the A/B pipelines' installs, timed perf sessions, load boots, recordings, an app being checked                                                                                         | the `machine` lease `/private/tmp/claude/perf-heavy.lock`     |
-| the emulator, its bridge, chains | every wipe, re-seed, chain reset or container removal, and every session relying on the seeded device                                                                                                     | the `emulator` lease `/private/tmp/claude/tenv-emulator.lock` |
-| CDP port 9222                    | the app an agent's MCP attaches to: `web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run` (until `rc.sh quit`), `suite-env launch` (until `suite-env quit`), suite-perf-ab's `open.mjs` (until it closes) | the `cdp` lease `/private/tmp/claude/cdp-9222.lock`           |
-| the tenv container               | `up` of any skill (it reuses a running one), `down` (refused while another session holds the emulator)                                                                                                    | the `tenv-up` queue lock, the emulator lease                  |
+| Resource                         | Taken by                                                                                                                                                                                                 | Guarded by                                                    |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| the CPU and disk (heavy work)    | production builds, the A/B pipelines' installs, timed perf sessions, load boots, recordings, an app being checked                                                                                        | the `machine` lease `/private/tmp/claude/perf-heavy.lock`     |
+| the emulator, its bridge, chains | every wipe, re-seed, chain reset or container removal, and every session relying on the seeded device                                                                                                    | the `emulator` lease `/private/tmp/claude/tenv-emulator.lock` |
+| CDP port 9222                    | the app an agent's MCP attaches to: `web-e2e.sh serve`, `desktop-e2e.sh run`, `rc.sh run` (until `rc.sh quit`), `suite-env launch` (until `suite-env quit`), suite-perf-ab's `open.ts` (until it closes) | the `cdp` lease `/private/tmp/claude/cdp-9222.lock`           |
+| the tenv container               | `up` of any skill (it reuses a running one), `down` (refused while another session holds the emulator)                                                                                                   | the `tenv-up` queue lock, the emulator lease                  |
 
 ## The tenv container
 
@@ -97,7 +97,7 @@ under a lock, so sessions starting at once get one container.
   second, parallel emulator. Whoever wipes or re-seeds it holds the `emulator` lease first; another
   session wanting it waits (`[lock] waiting … for the emulator, held by: …`). Holders: `rc.sh run` with a
   device or a chain (until `rc.sh quit`), `tenv.sh device` (until the drivers' `quit` / `release` or
-  `tenv.sh device-off`), suite-perf-ab's sessions, `open.mjs` and `tenv.mjs prepare`, suite-bundle-ab's
+  `tenv.sh device-off`), suite-perf-ab's sessions, `open.ts` and `tenv.mjs prepare`, suite-bundle-ab's
   `prep.ts --device` and `boot.ts --device`.
 - **A wipe disconnects every app on it.** It gives the device a new id; another session's app shows
   "Acquire error Initialize failed" and the switch-device screen, and a device profile prepared against
@@ -137,8 +137,8 @@ under a lock, so sessions starting at once get one container.
   - **suite-perf-ab's timed runs** (codesigned `release` builds, and no automation tools during
     timing): run.json `"bridgePort": 21338` builds every side as a variant with the port moved (three
     one-line edits found by their text, `shared/builds.ts` bridgePortVariant; the main bundle checked to
-    keep no 21328). `preflight.mjs` blocks a synthetic desktop run while 21328 answers without it, and
-    `run.mjs` warns when a synthetic session sees a device anyway.
+    keep no 21328). `preflight.ts` blocks a synthetic desktop run while 21328 answers without it, and
+    `run.ts` warns when a synthetic session sees a device anyway.
 
 ## CDP port 9222
 
@@ -148,8 +148,8 @@ under a lock, so sessions starting at once get one container.
   second launcher never leaves its agent's MCP on another session's app. One that holds nothing yet
   waits for the port before it takes the machine; one that already holds the heavy-work lock (after a
   `build` that kept it, inside `rc.sh run`) never waits with it: a busy port stops it and frees its locks,
-  and it is started again once `lock.ts status` shows `cdp` free. `open.mjs` holds no machine and waits;
-  `open.mjs --port=auto` opts out and takes the next free port (then point the MCP there).
+  and it is started again once `lock.ts status` shows `cdp` free. `open.ts` holds no machine and waits;
+  `open.ts --port=auto` opts out and takes the next free port (then point the MCP there).
 - 9222 answering while nobody holds the lease is outside these skills, usually the user's Chrome or dev
   app: the launchers stop and say so. Ask the user; never kill it.
 - Every app `web-e2e.sh serve` and `desktop-e2e.sh run` start (and so `rc.sh run` and `suite-env launch`) quits by

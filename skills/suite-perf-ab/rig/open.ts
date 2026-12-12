@@ -9,13 +9,13 @@
  *       performance_start_trace / performance_analyze_insight, take_heapsnapshot, list_console_messages
  *       — works for a web side too: it attaches to whatever listens on :9222
  *
- *   node open.mjs --run=<name|dir> --side=B [--target=web|desktop] [--port=9222|auto] [--headed]
+ *   node open.ts --run=<name|dir> --side=B [--target=web|desktop] [--port=9222|auto] [--headed]
  *        [--no-seed] [--minutes=90] [--cfg.<key>=<value>]
  *
  * Start it with run_in_background and the sandbox off; it prints "READY" and stays up until
  * killed, --minutes pass, or the window is closed. Never take timing numbers from an
  * MCP-attached page: the DevTools MCP enables the V8 debugger, which makes array spreads ~20x
- * slower. Timings come from plan.mjs/run.mjs only. Only one MCP should drive the page at a time.
+ * slower. Timings come from plan.ts/run.ts only. Only one MCP should drive the page at a time.
  *
  * Parallel runs: port 9222 is the machine's one attach point (the MCPs as configured attach to it
  * only), so the session holds its lease (shared/lock.ts `cdp`) until it closes, and waits for it
@@ -31,22 +31,45 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { RIG, parseArgs, loadRun, sideOf, resolveIn, repoRoot, writeJson, home, log, importScenario } from './lib.ts';
-import { launch } from './launch.ts';
-import { LEASES, acquire, busyWith, holderText, cloneOf, useClone, waitFree } from './locks.mjs';
+
+import { type Held, LEASES, acquire, busyWith, cloneOf, holderText, useClone, waitFree } from '../../../shared/lock.ts';
 import { HOLD_WAIT_MS } from '../../../shared/suite-env.ts';
+import { type Launched, launch } from './launch.ts';
+import {
+    RIG,
+    home,
+    importScenario,
+    loadRun,
+    log,
+    numArg,
+    parseArgs,
+    recordArg,
+    repoRoot,
+    resolveScenarioFile,
+    sideOf,
+    strArg,
+    writeJson,
+} from './lib.ts';
+
+const USAGE =
+    'usage: node open.ts --run=<name|dir> --side=B [--target=web|desktop] [--port=9222|auto] [--headed] [--no-seed] [--minutes=90] [--cfg.<key>=<value>]';
 
 const args = parseArgs();
-const run = loadRun(args.run);
-const side = sideOf(run, args.side || 'B');
-const repo = repoRoot(args.repo || run.repo);
-const target = args.target || run.target || 'web';
+if (args['help']) {
+    console.log(USAGE);
+    process.exit(0);
+}
+
+const run = loadRun(strArg(args['run']));
+const side = sideOf(run, strArg(args['side']) ?? 'B');
+const repo = repoRoot(strArg(args['repo']) ?? run.repo);
+const target = strArg(args['target']) ?? run.target ?? 'web';
 const device = run.device || 'synthetic';
 const network = run.network || (device === 'synthetic' ? 'none' : 'live');
 const RUN_ID = run.id || path.basename(run.dir);
-const scenarioFile = resolveIn(run.dir, run.scenario);
+const scenarioFile = resolveScenarioFile(run.dir, run.scenario);
 const scenario = await importScenario(scenarioFile);
-const cfg = Object.assign({}, scenario.cfg, run.cfg, args.cfg);
+const cfg: Record<string, unknown> = { ...scenario.cfg, ...run.cfg, ...recordArg(args['cfg']) };
 const pageFile = path.resolve(path.dirname(scenarioFile), scenario.page || 'page.js');
 const initScript = [
     'window.Playwright = true;',
@@ -56,7 +79,7 @@ const initScript = [
     fs.readFileSync(pageFile, 'utf8'),
 ].join('\n');
 
-const busy = port =>
+const busy = (port: number): Promise<boolean> =>
     new Promise(resolve => {
         const s = net.connect({ port, host: '127.0.0.1' });
         s.once('connect', () => {
@@ -66,14 +89,18 @@ const busy = port =>
         s.once('error', () => resolve(false));
     });
 
-const cdpInfo = () => ({ kind: 'explore', run: RUN_ID, label: `open ${side.key}` });
+const cdpInfo = (): { kind: string; run: string; label: string } => ({
+    kind: 'explore',
+    run: RUN_ID,
+    label: `open ${side.key}`,
+});
 class HeldTooLong extends Error {}
 let cdpHeld = false;
 /**
  * Port 9222's lease, waited for while another session's app or exploration has it (until `deadline`, then
  * HeldTooLong); held until this process exits.
  */
-const holdCdp = async (deadline = Infinity) => {
+const holdCdp = async (deadline = Infinity): Promise<void> => {
     let next = 0;
     await acquire('cdp', cdpInfo(), {
         onWait: w => {
@@ -89,8 +116,9 @@ const holdCdp = async (deadline = Infinity) => {
  * The CDP port: 9222 under its lease (default); with --port=auto 9222 when nobody has it, else the first free one
  * after it; with --port=<n> that one. Returns the port and a mutex to release once the browser listens on it.
  */
-const pickPort = async () => {
-    if (args.port === 'auto') {
+const pickPort = async (): Promise<{ port: number; portLock: Held | null }> => {
+    const portArg = strArg(args['port']);
+    if (portArg === 'auto') {
         // two explorations started together would both find the same port free: pick it and bind it one at a time
         const portLock = await acquire('cdp-port', cdpInfo());
         if (!busyWith('cdp') && !(await busy(9222))) {
@@ -102,7 +130,7 @@ const pickPort = async () => {
         portLock.release();
         throw new Error('no free port in 9223-9299');
     }
-    const p = args.port ? Number(args.port) : 9222;
+    const p = portArg ? Number(portArg) : 9222;
     if (p === 9222 && !cdpHeld) await holdCdp();
     if (await busy(p))
         throw new Error(
@@ -112,17 +140,18 @@ const pickPort = async () => {
     return { port: p, portLock: null };
 };
 
-const main = async () => {
+const main = async (): Promise<void> => {
     // the clone this session serves must not be rebuilt underneath it; the emulator is held while it is open
     useClone(cloneOf(target === 'desktop' ? side.desktop : side.web), {
         kind: 'explore',
         run: RUN_ID,
         label: `open ${side.key}`,
     });
-    if (device === 'emulator' && !(run.emulator && run.emulator.prepare === false)) {
+    if (device === 'emulator' && run.emulator?.prepare !== false) {
         // Q1: port 9222 waited for while holding nothing, then the emulator, then the port (the lock order), waited for
         // with the emulator held for HOLD_WAIT_MS at most: then the emulator goes back until the port is free again
-        const on9222 = args.port === undefined || Number(args.port) === 9222;
+        const portArg = strArg(args['port']);
+        const on9222 = portArg === undefined || Number(portArg) === 9222;
         for (;;) {
             if (on9222) await waitFree(LEASES.cdp, `open:${RUN_ID}:${side.key}:${process.pid}`, log);
             let next = 0;
@@ -137,7 +166,8 @@ const main = async () => {
                     },
                 },
             );
-            log('emulator', JSON.stringify(await (await import('./tenv.mjs')).prepare(run.emulator || {})));
+            const tenv = await import('./tenv.ts');
+            log('emulator', JSON.stringify(await tenv.prepare(run.emulator ?? {})));
             if (!on9222) break;
             try {
                 await holdCdp(Date.now() + HOLD_WAIT_MS);
@@ -156,50 +186,54 @@ const main = async () => {
         log(
             `CDP on ${PORT}, not 9222 — the MCPs as configured attach to 9222 only (point them at http://127.0.0.1:${PORT})`,
         );
-    let L;
+    let L: Launched;
     try {
         L = await launch(target, {
             repo,
             side,
             initScript,
-            headed: !!args.headed,
+            headed: Boolean(args['headed']),
             cdpPort: PORT,
             device,
             network,
             tag: `${RUN_ID}-open-${side.key}`,
             userDataDir: path.join(home(), 'profiles', `${RUN_ID}-web-${side.key}`),
             lateInject: true,
-            webBase: run.webBase,
+            webBase: run.webBase ?? null,
         });
     } finally {
         portLock?.release();
     }
     const { page } = L;
-    const ev = (fn, a) => page.evaluate(fn, a);
     await L.open();
     await page.waitForFunction(
-        () => window.__A && window.__H && (window.__A.ready ? window.__A.ready() : !!window.__H.store()),
+        'Boolean(window.__A && window.__H && (window.__A.ready ? window.__A.ready() : window.__H.store()))',
         null,
         { timeout: 90000 },
     );
-    if (!args.noSeed) {
-        log('seed', JSON.stringify(await ev(() => (window.__A.seed ? window.__A.seed() : null))));
-        await page.waitForFunction(() => (window.__A.isReady ? window.__A.isReady() : window.__H.suiteReady()), null, {
-            timeout: 180000,
-            polling: 250,
-        });
+    if (!args['noSeed']) {
+        log('seed', JSON.stringify(await page.evaluate('window.__A.seed ? window.__A.seed() : null')));
+        await page.waitForFunction(
+            'Boolean(window.__A.isReady ? window.__A.isReady() : window.__H.suiteReady())',
+            null,
+            {
+                timeout: 180000,
+                polling: 250,
+            },
+        );
         log(
             'postInit',
-            JSON.stringify(await ev(() => (window.__A.postInit ? window.__A.postInit() : null))).slice(0, 300),
+            JSON.stringify(await page.evaluate('window.__A.postInit ? window.__A.postInit() : null')).slice(0, 300),
         );
-        if (scenario.route)
+        if (scenario.route) {
+            const route = typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route;
             log(
                 'route',
-                await ev(
-                    r => window.__H.goto(r.name, r.params),
-                    typeof scenario.route === 'string' ? { name: scenario.route } : scenario.route,
+                await page.evaluate(
+                    `window.__H.goto(${JSON.stringify(route.name)}, ${JSON.stringify(route.params ?? undefined)})`,
                 ),
             );
+        }
     }
     const info = {
         pid: process.pid,
@@ -215,7 +249,7 @@ const main = async () => {
     const infoFile = path.join(run.dir, `open-${side.key}.json`);
     writeJson(infoFile, info);
     log(`READY ${target} side ${side.key} on ${info.cdp} — ${info.url}`);
-    if (L.probesLate && L.probesLate())
+    if (L.kind === 'desktop' && L.probesLate())
         log(
             'note: desktop with a fixed CDP port loads before the init script — probes injected after boot, React commit counts are not available in this session',
         );
@@ -223,7 +257,7 @@ const main = async () => {
         'in the page: window.__H (probes, store, findThunk, goto, runPhase), window.__A (the scenario: seed/postInit/phases/after)',
     );
     let stopping = false;
-    const stop = async why => {
+    const stop = async (why: string): Promise<void> => {
         if (stopping) return;
         stopping = true;
         log('closing:', why);
@@ -231,13 +265,22 @@ const main = async () => {
         fs.rmSync(infoFile, { force: true });
         process.exit(0);
     };
-    process.on('SIGINT', () => stop('SIGINT'));
-    process.on('SIGTERM', () => stop('SIGTERM'));
-    page.on('close', () => stop('window closed'));
-    setTimeout(() => stop(`${args.minutes || 90} minutes passed`), Number(args.minutes || 90) * 60000);
+    const minutes = numArg(args['minutes']) ?? 90;
+    process.on('SIGINT', () => {
+        void stop('SIGINT');
+    });
+    process.on('SIGTERM', () => {
+        void stop('SIGTERM');
+    });
+    page.on('close', () => {
+        void stop('window closed');
+    });
+    setTimeout(() => {
+        void stop(`${minutes} minutes passed`);
+    }, minutes * 60000);
 };
 
-await main().catch(e => {
-    console.error(e?.stack ?? e);
+await main().catch((e: unknown) => {
+    console.error(e instanceof Error ? (e.stack ?? e.message) : String(e));
     process.exit(1);
 });

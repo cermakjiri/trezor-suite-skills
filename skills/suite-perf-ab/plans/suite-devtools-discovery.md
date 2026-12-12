@@ -235,8 +235,8 @@ Each phase ships on its own and bumps `toolsVersion` only when a tool's contract
   and `suite.perf` (when its own hook saw no renderer and had no hook to wrap), with the previous
   code as fallback;
   `env.discovery` and `env.pageHook` recorded per side.
-- `rig/run.mjs`: logs the tools a session found; accepts a page-provided React hook.
-- `rig/aggregate.mjs` / `rig/report.mjs`: the tool list per side in the summary and the report, a
+- `rig/run.ts`: logs the tools a session found; accepts a page-provided React hook.
+- `rig/aggregate.ts` / `rig/report.ts`: the tool list per side in the summary and the report, a
   warning when the sides differ.
 - `references/discovery.md` (the contract from the consumer side), `references/mcp.md`,
   `references/rig.md`, `SKILL.md`, `README.md` (the MCP flag).

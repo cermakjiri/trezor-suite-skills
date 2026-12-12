@@ -5,7 +5,7 @@ Suite desktop app. Measured and verified on 2026-10-13 (Electron 43.2.0, Playwri
 
 ## Build
 
-`build.mjs --targets=desktop` runs, in the side's clone, the prep CI does for desktop
+`build.ts --targets=desktop` runs, in the side's clone, the prep CI does for desktop
 (message-system config, app assets, `@trezor/transport-bridge build:lib` — the renderer copies the
 bridge UI from it), then `yarn workspace @suite/desktop-app clean` (removes `build-electron/`,
 `build/`, `dist/` — the desktop build never cleans on its own, and stale chunks with other hashes
@@ -54,7 +54,7 @@ desktop app lost that race in every emulator session (no `--offline-mode`).
   **relaunches** (up to 3×) and records `env.desktopLaunches`. It never reloads: a renderer reload
   re-runs main's per-renderer IPC registration and can leave the app without a store for good
   (the "Attempted to register a second handler" race the QA harness hit on 6 of 14 reloads).
-- Exploration sessions (`open.mjs`, a fixed `--remote-debugging-port`: 9222, or the next free one with
+- Exploration sessions (`open.ts`, a fixed `--remote-debugging-port`: 9222, or the next free one with
   `--port=auto`):
   the window wins every time. The probes are injected after boot instead (`probesLate`) — everything works except React
   commit counts. Fine for MCP work, which is never timing-grade anyway.
@@ -129,7 +129,7 @@ Gotchas:
   same); every `create('CoinjoinBackend', …)` forks a process that lives until `disable`, a reload
   or quit.
 
-The build says it too. After both sides of a target are built, `build.mjs` compares their bundles
+The build says it too. After both sides of a target are built, `build.ts` compares their bundles
 per part — web `build/`, the desktop renderer's `build/`, main's `dist/` with `dist/threads/*`
 (`rig/bundlediff.ts`, run.json `bundles`) — and the differing files show which part the diff
 reached. In `coinjoin-address-stats` the web and renderer bundles were code-identical, and the
@@ -222,11 +222,11 @@ several hunks.
 
 Electron has no headless mode: each session opens a visible window for ~10-30 s. Do not use the
 Mac during a desktop plan; a focus change or ⌘Q aimed at another app can end a session (it then
-fails and plan.mjs retries it once). A desktop session costs ~1 GB RAM.
+fails and plan.ts retries it once). A desktop session costs ~1 GB RAM.
 
 ## MCP on desktop
 
-`open.mjs --target=desktop` → the `chrome-devtools-electron` MCP (`--browserUrl
+`open.ts --target=desktop` → the `chrome-devtools-electron` MCP (`--browserUrl
 http://127.0.0.1:9222`) lists the Electron page and runs `evaluate_script`, traces and heap
 snapshots on it; the `playwright` MCP (`--cdp-endpoint`) snapshots and drives it. See
 references/mcp.md.

@@ -23,7 +23,7 @@
  * The resources, in the order a holder of several takes them:
  *   clone-<name>, tree-<hash>  one build or revision switch per clone or checkout (queue)
  *   machine    one heavy job at a time: production builds, the installs of the measuring pipelines (suite-perf-ab
- *              build.mjs, suite-bundle-ab's clones and checkout mode), timed sessions, load boots, recordings (a
+ *              build.ts, suite-bundle-ab's clones and checkout mode), timed sessions, load boots, recordings (a
  *              worktree's setup, perf-code-splitting's prepare-worktree.sh, installs without it). The
  *              lease /private/tmp/claude/perf-heavy.lock (PERF_HEAVY_LOCK) is the authority, the `machine` queue its
  *              waiting room; acquire('machine') holds both.
@@ -31,7 +31,7 @@
  *              reset or container removal, and every session relying on the seeded state. The lease
  *              /private/tmp/claude/tenv-emulator.lock (TENV_EMULATOR_LOCK) with the `emulator` queue as waiting room.
  *   cdp        CDP port 9222, the one the MCPs (chrome-devtools-electron, playwright) and record-changes attach to:
- *              held for an app's whole life by the app it launches (web-e2e.sh serve, desktop-e2e.sh run, open.mjs),
+ *              held for an app's whole life by the app it launches (web-e2e.sh serve, desktop-e2e.sh run, open.ts),
  *              so a second launcher never leaves its agent's MCP on another session's app. The
  *              lease /private/tmp/claude/cdp-9222.lock (CDP_PORT_LOCK), bound to the launcher's process, with the
  *              `cdp` queue as waiting room. Taken last, after the device is up (the desktop app starts its own bridge
@@ -1118,7 +1118,7 @@ const sameTreeAbove = (name: Bridged, wt: string | undefined): string | null => 
 
 /**
  * Wait, taking nothing, until a lease is held by `key`, or is free (or stale) with nobody in its waiting room: a
- * launcher's wait before the machine lock. One already waiting in line (open.mjs for the port) gets it first; returning
+ * launcher's wait before the machine lock. One already waiting in line (open.ts for the port) gets it first; returning
  * before it does would only have the launcher take the machine and then lose the port to it.
  */
 export const waitFree = async (spec: LeaseSpec, key: string, log: (line: string) => void): Promise<void> => {

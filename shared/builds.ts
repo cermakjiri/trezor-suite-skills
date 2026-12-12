@@ -2,7 +2,7 @@
  * The build cache: production Suite builds of one commit, web and desktop, kept for reuse by every session.
  *
  * A build lives in an APFS clone, `$PERF_AB_HOME/clones/<sha12>.<profile>`, checked out at the commit and built in place
- * with CI's recipe (the same steps as suite-perf-ab's rig/build.mjs): the drivers in shared/e2e/ serve and run a build
+ * with CI's recipe (the same steps as suite-perf-ab's rig/build.ts): the drivers in shared/e2e/ serve and run a build
  * from inside its clone, and the desktop app needs the clone's node_modules anyway. A new clone is copied from the
  * nearest built clone (the same yarn.lock, else the fewest lines of it changed; `--from main` forces the main
  * checkout): its node_modules then stays shared, ~1-1.3 GiB of real disk instead of 6-9.5 GiB.
@@ -108,7 +108,7 @@ export const PROFILES: Record<
     },
 };
 
-/** Knobs a developer shell or .env.local can carry that change what gets built (rig/build.mjs's list). */
+/** Knobs a developer shell or .env.local can carry that change what gets built (rig/build.ts's list). */
 export const SCRUB = [
     'INSTRUMENT_CODE',
     'NODE_ENV',

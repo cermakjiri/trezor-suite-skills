@@ -43,6 +43,8 @@ import {
     type CoreMapCheck,
     type MachineCache,
     MachineCacheSchema,
+    type PcoreDiscardEntry,
+    type PcoreKeptRecord,
     PcoreCoresReplySchema,
     PcoreFindEntrySchema,
     PcoreSpinReplySchema,
@@ -654,13 +656,9 @@ export interface PcoreOptions {
     log: (...a: unknown[]) => void;
 }
 
-export interface PcoreKeptEntry {
-    rate: number;
-    cpuMs: number;
-    [key: string]: unknown;
-}
+export type PcoreKeptEntry = PcoreKeptRecord;
 
-export interface PcoreMeta {
+export type PcoreMeta = {
     enabled: boolean;
     reason: string | null;
     mode: string;
@@ -681,7 +679,7 @@ export interface PcoreMeta {
     timeouts: number;
     priFloor: number | null;
     normalPri: number | null;
-    discards: unknown[];
+    discards: PcoreDiscardEntry[];
     kept: PcoreKeptEntry[];
     machine?: {
         order: string | undefined;
@@ -689,7 +687,7 @@ export interface PcoreMeta {
         pIndices: number[] | null | undefined;
         spinGHz: number | null | undefined;
     };
-}
+};
 
 export interface ReadyCheckResult {
     pass: boolean;

@@ -40,7 +40,7 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 - **Tools by capability**: where a step names a tool, the capability comes first and Claude Code's
   tool follows in brackets; other harnesses use their own equivalent, or skip the step.
 - **Small context**: no whole log, file or table in the conversation — `tail`/`grep`,
-  `aggregate.mjs --brief`, `report.txt`, references by section (`grep '^## '`), code through a
+  `aggregate.ts --brief`, `report.txt`, references by section (`grep '^## '`), code through a
   read-only exploring subagent (Claude: Explore; read a file yourself only to edit it): a 30k-token read followed by 100 calls
   costs ~3M tokens.
 - **Every permission up front**, one batch: the sandbox-off commands below and the hosts
@@ -58,21 +58,21 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 
 ## The rig
 
-| `node <skill>/rig/…`                                                  | Does                                                                                  | Sandbox      |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------ |
-| `revs.mjs --run=<id> --pr=<n>` / `--branch=<b>`                       | pin A and B, up-to-date check                                                         | on           |
-| `preflight.mjs [--run=<id>]`                                          | machine, power, builds, bundles                                                       | either       |
-| `build.mjs --run=<id> --targets=web[,desktop]`                        | build both sides, compare bundles                                                     | on           |
-| `fingerprint.ts` · `bundlediff.ts --run=<id>`                         | what a build is · do the sides differ                                                 | on           |
-| `open.mjs --run=<id> --side=B`                                        | one side open for the MCPs                                                            | **off**, bg  |
-| `run.mjs --run=<id> --side=A --out=<f>`                               | one page session                                                                      | **off**      |
-| `plan.mjs --run=<id> [--only=counts,pilot]`                           | the plan, resumable                                                                   | **off**, bg  |
-| `status.ts --run=<id> [--watch \| --events]`                          | where it stands · events to watch                                                     | on           |
-| `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report                                                                   | on           |
-| `attr.ts <x.cpuprofile> --run=<id> --side=A`                          | CPU profile → source                                                                  | on           |
-| `boot.mjs --run=<id> [--launches=16]` · `--aggregate`                 | desktop boot milestones, launch by launch (`rig.md`, "boot.mjs")                      | **off**, bg  |
-| `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                    | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
-| `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                      | emulator · disk                                                                       | **off** · on |
+| `node <skill>/rig/…`                                                | Does                                                                                  | Sandbox      |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------ |
+| `revs.ts --run=<id> --pr=<n>` / `--branch=<b>`                      | pin A and B, up-to-date check                                                         | on           |
+| `preflight.ts [--run=<id>]`                                         | machine, power, builds, bundles                                                       | either       |
+| `build.ts --run=<id> --targets=web[,desktop]`                       | build both sides, compare bundles                                                     | on           |
+| `fingerprint.ts` · `bundlediff.ts --run=<id>`                       | what a build is · do the sides differ                                                 | on           |
+| `open.ts --run=<id> --side=B`                                       | one side open for the MCPs                                                            | **off**, bg  |
+| `run.ts --run=<id> --side=A --out=<f>`                              | one page session                                                                      | **off**      |
+| `plan.ts --run=<id> [--only=counts,pilot]`                          | the plan, resumable                                                                   | **off**, bg  |
+| `status.ts --run=<id> [--watch \| --events]`                        | where it stands · events to watch                                                     | on           |
+| `aggregate.ts --run=<id> [--brief]` · `report.ts --run=<id> --text` | statistics · report                                                                   | on           |
+| `attr.ts <x.cpuprofile> --run=<id> --side=A`                        | CPU profile → source                                                                  | on           |
+| `boot.ts --run=<id> [--launches=16]` · `--aggregate`                | desktop boot milestones, launch by launch (`rig.md`, "boot.ts")                       | **off**, bg  |
+| `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                  | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
+| `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                    | emulator · disk                                                                       | **off** · on |
 
 ## Workflow
 
@@ -85,13 +85,13 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 
 Read the context size (a usage tool (Claude: `mcp__ccd_session_mgmt__get_usage`), else estimate). Above ~150k tokens stop:
 tell the user the size, that each of the run's ~55–75 calls re-reads it (calls × size), and offer a
-fresh session with a brief (a new-session tool (Claude: `start_session`)) — or continue on their word. Then `preflight.mjs`: a
+fresh session with a brief (a new-session tool (Claude: `start_session`)) — or continue on their word. Then `preflight.ts`: a
 power BLOCK (battery, Low Power Mode) means timing will wait — ask the user to plug in. A branch
 behind its target: step 1.
 
 ### 1. Pin the revisions
 
-`revs.mjs` pins A = the target's tip, B = the head when the branch is up to date; `preflight.mjs
+`revs.ts` pins A = the target's tip, B = the head when the branch is up to date; `preflight.ts
 --run=<id>`. **Behind** (exit 3) pins nothing: never work around it yourself — ask the user, leading
 with **rebase first** (recommended: as it stands the result can be inconclusive), else
 `--accept-behind=replay` (its own commits replayed onto the tip: a rebase nobody pushed),
@@ -127,7 +127,7 @@ code has consumers the author never measured.
 
 ### 3. Build (in the background while you write the scenario)
 
-`build.mjs` — CI's recipe per side in a copy-on-write clone of the build cache every skill shares
+`build.ts` — CI's recipe per side in a copy-on-write clone of the build cache every skill shares
 (`shared/builds.ts`), `release` profile (`--profile=preview` for what CI previews are), fingerprinted,
 cached by SHA + profile. It merge-writes `run.json`
 (edit it meanwhile freely) and compares the sides' JS: **code-identical** (apart from mangled
@@ -157,15 +157,15 @@ user-visible work is done, `after()` that restores and verifies, `valid()`. Hone
   anything size-sensitive, taken from step 2's cases (the usual one and a large real one, not round
   numbers), a third at the limit when the old side can finish it; counting instrumentation in its own pass; a phase that waits on its own
   gives up before `H.RUN.phaseTimeoutMs`with`{ timedOut }`. Prototype against a live build with
-  `open.mjs` and the MCPs (`workflow-details.md`).
+  `open.ts` and the MCPs (`workflow-details.md`).
 
 ### 5. Core checks, then more only if it can change the result
 
 Template order: `counts` (AB, k 1, 1x, `fiberStats`: no timing claims), `pilot` (AB, k 1, 4x, smaller size), `main`
 (ABBAABBA, k 8, 4x + 1x), `ctl` (ABBA, k 10, 0 / 10 ms injected per unit of work in ABBA order),
 extra sizes and negative controls after; `more` only when named. Only `timing` passes carry a
-verdict (other roles: `counts`, `trial`, `control`). Run `plan.mjs --only=counts,pilot`, read the
-counts and logs, then `plan.mjs` (sandbox off, background). The plan by itself:
+verdict (other roles: `counts`, `trial`, `control`). Run `plan.ts --only=counts,pilot`, read the
+counts and logs, then `plan.ts` (sandbox off, background). The plan by itself:
 
 - runs a **size pilot** (k 1, 4x, trial, never pooled) per unmeasured timing workload: ETAs from the
   matching size (`~`: another size, re-estimated from the pass's own iterations);
@@ -179,13 +179,13 @@ counts and logs, then `plan.mjs` (sandbox off, background). The plan by itself:
 While it runs, arm `status.ts --run=<id> --events` with an event-watching tool (Claude: Monitor,
 `timeout_ms` 1800000, re-arm on expiry) and refresh the checklist on each event (each wake is one model call, ~0.15–0.25M
 tokens in a fresh session; ~6–10 a run). It ends with
-`aggregate.mjs --brief`: draft the result right after; `--only=more` only when the advice says
+`aggregate.ts --brief`: draft the result right after; `--only=more` only when the advice says
 more sessions could change a verdict. Prefer 4x for CPU totals (after idle the first ~30 ms of work
 runs 2.5–3x slower on Apple silicon, which compresses 1x deltas).
 
 ### 6. Read the result
 
-Read the brief (each line explained in `references/rig.md`, aggregate.mjs). Before believing a
+Read the brief (each line explained in `references/rig.md`, aggregate.ts). Before believing a
 delta check: the **control** landed (~70–110 %, each injected iteration against its plain
 neighbours; if not, the metric cannot see this workload); **drift** (flagged when the climb over
 a session reaches a third of the reported Δ: state builds up per iteration, the medians hold for
@@ -199,7 +199,7 @@ profile where; they disagree on promise-heavy code such as IndexedDB).
 
 ### 7. Report
 
-Write `narrative.json` (`rig/templates/`), run `report.mjs --run=<id> --text` and review
+Write `narrative.json` (`rig/templates/`), run `report.ts --run=<id> --text` and review
 **`report.txt`**, not the HTML (~8–10k vs ~40k tokens); publish `report.html` as an
 artifact (Claude: load `artifact-design`, then the Artifact tool). **Lead with the regression**; check the stated motivation
 apart from the result; fill `inputSizes` (the "Input sizes in real use" section: what `n` counts,

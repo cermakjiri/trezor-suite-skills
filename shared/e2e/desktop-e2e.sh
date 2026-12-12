@@ -10,7 +10,7 @@
 #                                       <app>/dist (~2 min, run_in_background: the wait can be long)
 #   desktop-e2e.sh chunk <string>       chunk files containing <string>; exit 1 when an initial chunk has it
 #   desktop-e2e.sh run <OUT>            re-enters the lock this OUT holds, takes CDP port 9222 (waiting while
-#                                       another session's app or open.mjs exploration has it, but only when this
+#                                       another session's app or open.ts exploration has it, but only when this
 #                                       OUT holds no lock yet: after a build that kept it, a busy port stops the
 #                                       run and frees the lock), launches Electron with a fresh profile, refreshes
 #                                       the lock while it runs and frees the lock and the port when Electron quits

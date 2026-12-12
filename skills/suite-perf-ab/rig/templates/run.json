@@ -8,7 +8,7 @@
   "scenario": "scenario/scenario.mjs",
   "cfg": {},
   "sides": {
-    "A": { "label": "develop", "rev": "<target branch sha: revs.mjs pins it>" },
-    "B": { "label": "PR head", "rev": "<PR head sha: revs.mjs pins it>" }
+    "A": { "label": "develop", "rev": "<target branch sha: revs.ts pins it>" },
+    "B": { "label": "PR head", "rev": "<PR head sha: revs.ts pins it>" }
   }
 }

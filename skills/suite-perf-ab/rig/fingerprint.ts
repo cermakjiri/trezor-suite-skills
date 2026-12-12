@@ -18,8 +18,8 @@
  *   node fingerprint.ts --run=<name|dir> [--sides=A,B] [--target=web|desktop] [--json]
  *   node fingerprint.ts <web build dir | desktop app dir> [--target=web|desktop] [--expect=<sha>] [--rev=<sha>] [--json]
  *
- * build.mjs fingerprints every target it builds (and refuses a bundle whose commit is not the clone's
- * HEAD); preflight.mjs, aggregate.mjs and report.mjs read the result from run.json. Runs in the sandbox.
+ * build.ts fingerprints every target it builds (and refuses a bundle whose commit is not the clone's
+ * HEAD); preflight.ts, aggregate.ts and report.ts read the result from run.json. Runs in the sandbox.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,7 +36,7 @@ import {
 } from './schemas.ts';
 
 export const SENTINEL = 'react.memo_cache_sentinel';
-// bumped when what a fingerprint holds or how it is read changes: build.mjs refreshes older ones of cached builds
+// bumped when what a fingerprint holds or how it is read changes: build.ts refreshes older ones of cached builds
 export const FP_VERSION = 2;
 const COVERAGE = '__coverage__';
 // <version>.<web|desktop>[.codesign].<sha>: the release string DefinePlugin inlines in every build
@@ -400,7 +400,7 @@ if (import.meta.main) {
                     side: key,
                     error: side.url
                         ? `deployed preview ${side.url}: fingerprinted in the page (env.build)`
-                        : `no ${target} build — run build.mjs`,
+                        : `no ${target} build — run build.ts`,
                 });
                 continue;
             }

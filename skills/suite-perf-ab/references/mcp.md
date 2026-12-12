@@ -2,7 +2,7 @@
 
 Three MCP servers are configured for this repo; none of them measures. They find selectors,
 prototype scenario code against a live build, take traces and heap snapshots for attribution, and
-drive device prompts. Timing comes from `run.mjs` / `plan.mjs` only.
+drive device prompts. Timing comes from `run.ts` / `plan.ts` only.
 
 | MCP                                                                                                                         | Attaches to                                 | Use it for                                                                                                                                                                                                                                   |
 | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -14,7 +14,7 @@ drive device prompts. Timing comes from `run.mjs` / `plan.mjs` only.
 ## The session
 
 ```bash
-node <skill>/rig/open.mjs --run=<id> --side=B [--target=desktop] [--minutes=90]   # sandbox off, run_in_background
+node <skill>/rig/open.ts --run=<id> --side=B [--target=desktop] [--minutes=90]   # sandbox off, run_in_background
 ```
 
 It launches the side exactly like a timing session (same build, seed, mocks, route), with CDP on
@@ -56,7 +56,7 @@ on web (the init script), `--expose-store` on desktop; an ungated page has no li
   on: a 10k-element spread loop takes ~650 ms instead of ~26 ms (slice is unaffected). Any number
   from that page is taxed, asymmetrically — the side that spreads more pays more. The env canary
   (`__H.env().canary`) shows it: spread/slice ≈ 1 normal, ≈ 25 attached.
-- **Attach is lazy and survives restarts with new ids.** Start `open.mjs` first, then call the MCP.
+- **Attach is lazy and survives restarts with new ids.** Start `open.ts` first, then call the MCP.
   After the browser restarts, the DevTools MCP says page ids changed (call `list_pages` again);
   the Playwright MCP fails one call with "Target page, context or browser has been closed" and
   reconnects on the next.
@@ -71,6 +71,6 @@ on web (the init script), `--expose-store` on desktop; an ungated page has no li
   commits and lands unevenly).
 - **Heap**: `take_heapsnapshot` on both sides after the same number of iterations, compare retained
   sizes of the suspect class; `performance.memory` alone is allocation history, not live data.
-- Port 9222 is shared machine-wide ([CDP port 9222](shared/environment.md#cdp-port-9222)): `open.mjs`
-  holds it while open and waits while another session's app or exploration has it (`preflight.mjs` says
+- Port 9222 is shared machine-wide ([CDP port 9222](shared/environment.md#cdp-port-9222)): `open.ts`
+  holds it while open and waits while another session's app or exploration has it (`preflight.ts` says
   who). `--port=auto` takes the next free port instead of waiting (point the MCP there).

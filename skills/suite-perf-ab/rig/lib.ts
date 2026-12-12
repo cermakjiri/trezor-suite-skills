@@ -15,7 +15,7 @@ import { parseArgs as parseArgv } from 'node:util';
 import { errorMessage } from '../../../shared/errors.ts';
 // the run home, process liveness, the main checkout and the build Node are the suite-skills repo's shared/ helpers
 import { alive, perfAbHome as home } from '../../../shared/lock.ts';
-import { readJsonFile, tryReadJsonFile } from '../../../shared/parse.ts';
+import { formatZodError, readJsonFile, tryReadJsonFile } from '../../../shared/parse.ts';
 import { noteUse } from '../../../shared/session.ts';
 import { mainCheckout, nvmrcNode } from '../../../shared/worktree.ts';
 import {
@@ -32,13 +32,18 @@ import {
     type RunFile,
     RunFileSchema,
     type RunSide,
+    type ScenarioModule,
+    ScenarioModuleSchema,
     type Separation,
     type SessionMetaRecord,
     type SessionProgress,
     type SessionRecordBrief,
     SessionRecordBriefSchema,
     type SessionTiming,
+    type SummaryMetric,
+    type SummaryStats,
     isPlaywrightModule,
+    metricSide,
 } from './schemas.ts';
 
 export { home, alive, mainCheckout, nvmrcNode };
@@ -63,7 +68,7 @@ const coerce = (v: string): string | number | boolean => {
 
     return v;
 };
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+export const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
     typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export const parseArgs = (args: readonly string[] = process.argv.slice(2)): ParsedArgs => {
@@ -108,6 +113,21 @@ export const parseArgs = (args: readonly string[] = process.argv.slice(2)): Pars
 /** Extract a CLI flag as a non-empty string (preserving numeric flags like `--run=12345`). */
 export const strArg = (v: ArgValue): string | undefined =>
     typeof v === 'string' ? (v.length > 0 ? v : undefined) : typeof v === 'number' ? String(v) : undefined;
+
+/** Extract a CLI flag as a finite number, or undefined when absent / non-numeric. */
+export const numArg = (v: ArgValue): number | undefined => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string' && v.length > 0) {
+        const n = Number(v);
+
+        return Number.isFinite(n) ? n : undefined;
+    }
+
+    return undefined;
+};
+
+/** Extract a nested CLI flag group (e.g. `--cfg.pages=40`) as a plain record. */
+export const recordArg = (v: ArgValue): Record<string, unknown> | undefined => (isPlainRecord(v) ? v : undefined);
 
 export const list = (v: unknown): string[] => {
     if (v === undefined || v === null || v === '') return [];
@@ -191,7 +211,7 @@ export const saveRun = (run: LoadedRun): void => {
     writeJson(file, rest);
 };
 /**
- * Merge-write run.json for a long-running writer (build.mjs): read the file again right before
+ * Merge-write run.json for a long-running writer (build.ts): read the file again right before
  * writing and let `mutate(fresh)` change only what that writer owns, so edits made meanwhile (title,
  * scenario, cfg, …) survive. Returns the fresh run (with dir and file).
  */
@@ -213,11 +233,32 @@ export function resolveIn(dir: string, p: string | null | undefined): string | n
 
     return path.isAbsolute(p) ? p : path.join(dir, p);
 }
-/** A scenario module's default export (scenario.mjs). */
-export const importScenario = async (file: string): Promise<unknown> => {
-    const mod: unknown = await import(pathToFileURL(file).href);
+/**
+ * Resolve a scenario path from run.json: accepts either `.ts` or `.mjs` when the written extension
+ * moved during migration, and throws if `run.scenario` is missing.
+ */
+export const resolveScenarioFile = (dir: string, p: string | null | undefined): string => {
+    const resolved = resolveIn(dir, p);
+    if (!resolved) throw new Error(`run.json in ${dir} has no scenario path`);
+    if (exists(resolved)) return resolved;
+    const alt = resolved.endsWith('.mjs')
+        ? `${resolved.slice(0, -4)}.ts`
+        : resolved.endsWith('.ts')
+          ? `${resolved.slice(0, -3)}.mjs`
+          : null;
+    if (alt && exists(alt)) return alt;
 
-    return typeof mod === 'object' && mod !== null && 'default' in mod ? mod.default : undefined;
+    return resolved;
+};
+
+/** A scenario module's default export (`scenario.mjs` or `scenario.ts`), validated with ScenarioModuleSchema. */
+export const importScenario = async (file: string): Promise<ScenarioModule> => {
+    const mod: unknown = await import(pathToFileURL(file).href);
+    const def = typeof mod === 'object' && mod !== null && 'default' in mod ? mod.default : undefined;
+    const parsed = ScenarioModuleSchema.safeParse(def);
+    if (!parsed.success) throw new Error(`${file}: invalid scenario module (${formatZodError(parsed.error)})`);
+
+    return parsed.data;
 };
 
 // ------------------------------------------------------------------ the checkout
@@ -263,7 +304,7 @@ export const playwright = async (repo: string): Promise<PlaywrightModule> => {
 
 // ------------------------------------------------------------------ build profiles
 /**
- * How a side is built: run.json `build.profile` for every side, or build.mjs --profile (with --sides,
+ * How a side is built: run.json `build.profile` for every side, or build.ts --profile (with --sides,
  * for some sides only: a build-config A/B of one commit). Each profile builds in its own clone, so
  * both can sit in the cache side by side.
  *   release  IS_CODESIGN_BUILD=true — what users install: no redux-logger (which logs every
@@ -292,7 +333,7 @@ export const profileOf = (run: RunFile | null | undefined, flag?: string | null)
 /**
  * A side is { label, rev, sha, buildSha, profile, clone, web, desktop, fingerprint, url, variant,
  * patch, markers }: `web` is a production web build dir, `desktop` a built suite/desktop-app dir,
- * `url` a deployed preview. revs.mjs pins rev; build.mjs fills sha, buildSha (the commit the bundle
+ * `url` a deployed preview. revs.ts pins rev; build.ts fills sha, buildSha (the commit the bundle
  * carries: sha, or the variant's own commit), profile, clone, web, desktop and fingerprint.
  */
 export const sideOf = (run: LoadedRun, key: string | null | undefined): ResolvedSide => {
@@ -310,11 +351,11 @@ export const sideOf = (run: LoadedRun, key: string | null | undefined): Resolved
     };
 };
 
-/** The commit a side's bundle carries: build.mjs's buildSha (a variant's own commit) or sha; null for a preview. */
+/** The commit a side's bundle carries: build.ts's buildSha (a variant's own commit) or sha; null for a preview. */
 export const sideCommit = (s: RunSide | null | undefined): string | null => (s ? s.buildSha || s.sha || null : null);
 /**
- * Desktop sides built with another bridge port than run.json `bridgePort` asks for (build.mjs records it per side):
- * ["A 21328", …]. Adding or removing bridgePort after building leaves the old builds on disk until build.mjs runs.
+ * Desktop sides built with another bridge port than run.json `bridgePort` asks for (build.ts records it per side):
+ * ["A 21328", …]. Adding or removing bridgePort after building leaves the old builds on disk until build.ts runs.
  */
 export const bridgePortMismatch = (run: RunFile, keys: readonly string[] = Object.keys(run.sides)): string[] => {
     const want = Number(run.bridgePort) || null;
@@ -333,15 +374,7 @@ export const sessionCommit = (d: SessionRecordBrief | null | undefined): string 
     d?.env?.build?.commit || d?.meta?.buildSha || d?.meta?.sha || null;
 
 // ------------------------------------------------------------------ statistics
-export interface SummaryStats {
-    n: number;
-    p50: number;
-    p75: number;
-    p90: number;
-    min: number;
-    max: number;
-    mean: number;
-}
+export type { SummaryStats };
 
 export const finite = (a: readonly unknown[]): number[] =>
     a.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
@@ -690,12 +723,13 @@ export const roleResolver =
 
 export interface CountRateSummary {
     sides: Record<string, unknown>;
-    metrics: Record<string, Record<string, { stats?: { p50?: number } | null } | undefined> | undefined>;
+    metrics: Record<string, SummaryMetric | undefined>;
 }
 /** Rows for a counting pass: the headline's counts, then any other count whose sides differ. */
 export const countKeys = (R: CountRateSummary, headline?: readonly { key: string }[] | null): string[] => {
     const sides = Object.keys(R.sides);
-    const differs = (k: string): boolean => new Set(sides.map(s => R.metrics[k]?.[s]?.stats?.p50 ?? null)).size > 1;
+    const differs = (k: string): boolean =>
+        new Set(sides.map(s => metricSide(R.metrics[k], s)?.stats?.p50 ?? null)).size > 1;
     const head = (headline ?? []).map(h => h.key).filter(k => Boolean(R.metrics[k]) && isCount(k));
 
     return head.concat(Object.keys(R.metrics).filter(k => !head.includes(k) && isCount(k) && differs(k))).slice(0, 20);
@@ -709,9 +743,9 @@ export const SESSION_FILE = /^(.+)-(\d+)-([A-Za-z0-9]+)\.json$/;
  * seeded wallet must not depend on any flag. Sessions record it as meta.spares.
  */
 export const SPARES = 8;
-// run.mjs flags that are not the pass's configuration: never in meta.argv, never compared
+// run.ts flags that are not the pass's configuration: never in meta.argv, never compared
 const NOT_PASS = /^--(run|side|out|repo|progress|role|slot|pcore[\w-]*|max-ecore-[\w-]+)=/;
-/** The arguments that identify a pass's configuration (meta.argv; plan.mjs compares them). */
+/** The arguments that identify a pass's configuration (meta.argv; plan.ts compares them). */
 export const passArgv = (argv: readonly string[]): string[] => argv.filter(a => !NOT_PASS.test(a));
 
 // ------------------------------------------------------------------ progress and ETA
@@ -800,7 +834,7 @@ export interface TimingHistoryEntry extends SessionTiming {
     finished: string | null | undefined;
 }
 /**
- * meta.timing of every complete session in out/ (run.mjs writes it): what the ETA learns from.
+ * meta.timing of every complete session in out/ (run.ts writes it): what the ETA learns from.
  * `pass` is the file's pass, so a pass that extends main counts as main; `roleOf(name, meta)`
  * gives its role (roleResolver of the plan's passes).
  */
@@ -863,9 +897,9 @@ export interface EtaModel {
  * Session duration: overhead (fixed + per rate) + per rate, k x the wall time of one iteration at
  * that rate (the warm-up iterations are part of k). Learned from finished sessions in pools, in
  * order: the same pass; the same role, cfg and target; the same cfg and target in any measured role
- * (the size pilot plan.mjs runs per cfg is a trial pass); any timing or trial pass; counts and
+ * (the size pilot plan.ts runs per cfg is a trial pass); any timing or trial pass; counts and
  * controls last. Iteration time follows the workload's size, so an estimate from another cfg (one
- * of the last two pools), or one that needs a rate ratio never measured, is `rough`; plan.mjs
+ * of the last two pools), or one that needs a rate ratio never measured, is `rough`; plan.ts
  * re-estimates a pass from its own first iterations as they finish.
  * A rate a pool has not run scales a rate it has by their ratio in sessions that ran both (1 if
  * none: wall time per iteration barely follows the throttle, 3.0-4.0 s at 1x vs 3.7-4.1 s at 4x).
@@ -1037,7 +1071,7 @@ export const hhmmss = (): string => new Date().toTimeString().slice(0, 8);
 export const log = (...a: unknown[]): void => console.log(hhmmss(), ...a);
 export const loadavg = (): number[] => os.loadavg().map(x => +x.toFixed(2));
 /**
- * The power source and Low Power Mode, for the timing gate (plan.mjs), each session's record and
+ * The power source and Low Power Mode, for the timing gate (plan.ts), each session's record and
  * preflight: { source: 'ac' | 'battery' | 'unknown', lowPower: true | false | null, ok, text }.
  * macOS: `pmset -g batt` ("Now drawing from 'AC Power'" / 'Battery Power') and `pmset -g`
  * (lowpowermode 1, or powermode 1 on Macs with a power-mode setting; the Bash sandbox hides those

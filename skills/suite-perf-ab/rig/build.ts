@@ -2,10 +2,10 @@
  * Production builds of every side of a run, each in its own copy-on-write clone of the checkout,
  * cached by commit, variant and build profile: a second run against the same base reuses its build.
  *
- *   node build.mjs --run=<name|dir> [--targets=web|desktop|web,desktop] [--sides=A,B]
+ *   node build.ts --run=<name|dir> [--targets=web|desktop|web,desktop] [--sides=A,B]
  *        [--profile=release|preview] [--rebuild] [--network-install] [--repo=<checkout>]
  *
- * First the revisions: run.json `base` (revs.mjs) must say the feature branch is up to date with its
+ * First the revisions: run.json `base` (revs.ts) must say the feature branch is up to date with its
  * target branch, or that being behind was accepted. Without a `base` (sides written by hand: an A/A
  * run, a variant) it says so and goes on.
  *
@@ -36,7 +36,7 @@
  * NODE_ENV, IS_CODESIGN_BUILD, TANSTACK_REACT_QUERY_DEV_TOOLS, TRANSPORT_BROWSER_PING, ASSET_PREFIX,
  * TEST_BUILD, …), the profile's variables set (shared/builds.ts PROFILES: release = IS_CODESIGN_BUILD=true,
  * the default; preview, which the shared cache calls plain = unset), by the Node the revision's .nvmrc
- * pins when nvm has it (else the newest installed Node of its major; preflight.mjs warns).
+ * pins when nvm has it (else the newest installed Node of its major; preflight.ts warns).
  *
  * Parallel runs: one build per clone at a time (another run that needs the same commit waits, then
  * finds it built), and every yarn step, the install included, holds the machine slot (shared/lock.ts), so
@@ -59,74 +59,101 @@
  * Progress: steps are numbered per side ("[A 3/7] web build … (last 0:52)", then "… done in 0:53"),
  * a heartbeat line every 30 s of a step (every step's output goes to its log file, never to stdout).
  * $PERF_AB_HOME/timings.json keeps the last durations of every step for the estimates;
- * <run dir>/build-status.json has the side, step, its estimate, any wait and the state for status.mjs.
+ * <run dir>/build-status.json has the side, step, its estimate, any wait and the state for status.ts.
  *
  * Adding a target (suite-native later): its prep, yarn steps and outputs in shared/builds.ts (TARGET_STEPS,
- * outputsOf), its output dir and check in TARGET below, a fingerprint part (fingerprint.mjs partsOf) and a
- * launcher (launch.mjs).
+ * outputsOf), its output dir and check in TARGET below, a fingerprint part (fingerprint.ts partsOf) and a
+ * launcher (launch.ts).
  *
  * Runs inside the Bash sandbox (the clone dir is under ~/.local/share).
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
+
 import {
-    parseArgs,
-    list,
-    loadRun,
-    updateRun,
-    resolveIn,
-    readJson,
-    writeJson,
-    writeJsonSafe,
-    tryJson,
-    exists,
-    home,
-    git,
-    mainCheckout,
-    repoRoot,
-    log,
-    median,
-    dur,
-    clock,
-    PROFILES,
-    profileOf,
-} from './lib.ts';
-import { appPackage } from '../../../shared/worktree.ts';
-import {
-    build,
     bridgePortLeftIn,
     bridgePortVariant,
+    build,
     cloneName,
     clonesRoot,
     plannedSteps,
     readRecord,
     variantCommit,
 } from '../../../shared/builds.ts';
-import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.ts';
+import { errorMessage } from '../../../shared/errors.ts';
+import { type Target, TargetSchema, tryReadJsonFile } from '../../../shared/parse.ts';
+import { appPackage } from '../../../shared/worktree.ts';
 import { compareRun } from './bundlediff.ts';
+import { FP_VERSION, fingerprint, fingerprintText } from './fingerprint.ts';
+import {
+    PROFILES,
+    clock,
+    dur,
+    exists,
+    git,
+    home,
+    list,
+    loadRun,
+    log,
+    mainCheckout,
+    median,
+    parseArgs,
+    profileOf,
+    repoRoot,
+    resolveIn,
+    strArg,
+    updateRun,
+    writeJson,
+    writeJsonSafe,
+} from './lib.ts';
+import {
+    type BuildStatus,
+    type CloneBuildState,
+    CloneBuildStateSchema,
+    type Fingerprint,
+    type LoadedRun,
+    type RunSide,
+    TimingsFileSchema,
+} from './schemas.ts';
+
+const USAGE =
+    'usage: node build.ts --run=<name|dir> [--targets=web|desktop|web,desktop] [--sides=A,B] [--profile=release|preview] [--rebuild] [--network-install] [--repo=<checkout>]';
 
 const args = parseArgs();
-const run = loadRun(args.run);
-const TARGETS = list(args.targets || run.target || 'web');
-const sides = list(args.sides).length ? list(args.sides) : Object.keys(run.sides);
+if (args['help']) {
+    console.log(USAGE);
+    process.exit(0);
+}
+
+let run: LoadedRun = loadRun(strArg(args['run']));
+const rawTargets = list(strArg(args['targets']) ?? run.target ?? 'web');
+const TARGETS: Target[] = rawTargets.map(t => {
+    const parsed = TargetSchema.safeParse(t);
+    if (!parsed.success) throw new Error(`unknown target ${t} (${TargetSchema.options.join(', ')})`);
+
+    return parsed.data;
+});
+const sideFlags = list(args['sides']);
+const sides = sideFlags.length ? sideFlags : Object.keys(run.sides);
 // the checkout to clone: the main one has node_modules, .yarn/cache and every fetched object
-const repo = mainCheckout(repoRoot(args.repo || run.repo)) || repoRoot(args.repo || run.repo);
-const PROFILE = profileOf(run, args.profile);
+const baseRoot = repoRoot(strArg(args['repo']) ?? run.repo);
+const repo = mainCheckout(baseRoot) || baseRoot;
+const PROFILE = profileOf(run, strArg(args['profile']));
 // the shared builds hold the machine for every yarn step and pick the revision's .nvmrc Node themselves
 for (const [flag, why] of [
     ['slot', 'builds always hold the machine'],
     ['node', "builds use the revision's .nvmrc Node (or its newest installed major)"],
-])
+] as const)
     if (args[flag] !== undefined) throw new Error(`--${flag} is gone: ${why} (shared/builds.ts)`);
-const short = s => (s ? String(s).slice(0, 10) : '–');
+const short = (s: string | null | undefined): string => (s ? s.slice(0, 10) : '–');
 
 // ------------------------------------------------------------------ what a target is
 // Where its output is and what it must hold (the build itself is shared/builds.ts's). `@app/<app>` names an app
 // workspace at the revision's layout (shared/worktree.ts appPackage).
-const jsFiles = dir => {
-    const out = [];
-    const walk = d => {
+const jsFiles = (dir: string): string[] => {
+    const out: string[] = [];
+    const walk = (d: string): void => {
         for (const e of fs.readdirSync(d, { withFileTypes: true })) {
             const p = path.join(d, e.name);
             if (e.isDirectory()) walk(p);
@@ -137,7 +164,7 @@ const jsFiles = dir => {
 
     return out;
 };
-const TARGET = {
+const TARGET_SPEC: Record<Target, { out: (clone: string) => string; check: (dir: string) => number }> = {
     web: {
         out: clone => path.join(appPackage(clone, 'web-app').dir, 'build'),
         check: dir => {
@@ -158,27 +185,16 @@ const TARGET = {
         },
     },
 };
-for (const t of TARGETS) if (!TARGET[t]) throw new Error(`unknown target ${t} (${Object.keys(TARGET).join(', ')})`);
-// the fields of a run.json side this script writes (and nothing else)
-const BUILD_OWNED = [
-    'sha',
-    'buildSha',
-    'profile',
-    'clone',
-    ...Object.keys(TARGET),
-    'fingerprint',
-    'guide',
-    'bridgePort',
-];
+const TARGET_KEYS: readonly Target[] = TargetSchema.options;
 // run.json bridgePort: every side built with the desktop app's bridge moved off 21328 (tenv's, published by Docker)
 const BRIDGE_PORT = run.bridgePort === undefined || run.bridgePort === null ? null : Number(run.bridgePort);
 if (BRIDGE_PORT !== null && !(Number.isInteger(BRIDGE_PORT) && BRIDGE_PORT >= 1024 && BRIDGE_PORT <= 65535))
     throw new Error(`run.json bridgePort is a port number (21338), not ${JSON.stringify(run.bridgePort)}`);
 
-const fileHash = f =>
+const fileHash = (f: string): string | null =>
     exists(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 12) : null;
 // what run.json keeps of a fingerprint (the clone's state file has all of it)
-const compact = fp => ({
+const compact = (fp: Fingerprint): Fingerprint => ({
     v: fp.v,
     commit: fp.commit,
     verified: fp.verified,
@@ -187,10 +203,11 @@ const compact = fp => ({
     coverageFiles: fp.coverageFiles,
     mixed: fp.mixed,
     at: fp.at,
-    compiler: Object.assign({}, fp.compiler, {
+    compiler: {
+        ...fp.compiler,
         areas: fp.compiler.areas.slice(0, 15),
         moreAreas: Math.max(0, fp.compiler.areas.length - 15),
-    }),
+    },
     parts: Object.fromEntries(
         Object.entries(fp.parts).map(([k, p]) => [
             k,
@@ -203,39 +220,49 @@ const compact = fp => ({
 const b = run.base;
 if (!b) {
     log(
-        'note: the revisions were not pinned by revs.mjs — no up-to-date check (fine for an A/A run or hand-picked SHAs)',
+        'note: the revisions were not pinned by revs.ts — no up-to-date check (fine for an A/A run or hand-picked SHAs)',
     );
 } else if (b.state === 'behind') {
     throw new Error(
-        `the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.mjs, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=replay|merge-base|merge-ref`,
+        `the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.ts, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=replay|merge-base|merge-ref`,
     );
 } else {
     log(
-        `revisions: ${b.state === 'up-to-date' ? `B up to date with origin/${b.branch}` : `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode}`} (pinned ${String(b.checkedAt).slice(0, 16).replace('T', ' ')})`,
+        `revisions: ${b.state === 'up-to-date' ? `B up to date with origin/${b.branch}` : `B ${b.behind} commits behind origin/${b.branch}, accepted as ${b.mode ?? '–'}`} (pinned ${b.checkedAt.slice(0, 16).replace('T', ' ')})`,
     );
 }
 
 // ------------------------------------------------------------------ progress
 const TIMINGS = path.join(home(), 'timings.json');
-const timings = (tryJson(TIMINGS) || {}).steps || {};
-const typical = name => (timings[name] && timings[name].length ? median(timings[name]) : null);
-const estOf = names => names.reduce((t, n) => (t === null || typical(n) === null ? null : t + typical(n)), 0);
-const record = (name, ms) => {
+const timings: Record<string, number[]> = { ...tryReadJsonFile(TimingsFileSchema, TIMINGS)?.steps };
+const typical = (name: string): number | null => {
+    const vals = timings[name];
+
+    return vals?.length ? median(vals) : null;
+};
+const estOf = (names: readonly string[]): number | null =>
+    names.reduce<number | null>((t, n) => {
+        const typ = typical(n);
+
+        return t === null || typ === null ? null : t + typ;
+    }, 0);
+const record = (name: string, ms: number): void => {
     // re-read: a build of another run may have written meanwhile
-    const steps = (tryJson(TIMINGS) || {}).steps || {};
-    steps[name] = [...(steps[name] || []), Math.round(ms)].slice(-5);
+    const steps: Record<string, number[]> = { ...tryReadJsonFile(TimingsFileSchema, TIMINGS)?.steps };
+    steps[name] = [...(steps[name] ?? []), Math.round(ms)].slice(-5);
     timings[name] = steps[name];
     // timings and status never fail a build
     writeJsonSafe(TIMINGS, { steps, updatedAt: new Date().toISOString() });
 };
-const status = {
+const sideStates: Record<string, string> = {};
+const status: BuildStatus = {
     pid: process.pid,
     state: 'running',
     startedAt: new Date().toISOString(),
     updatedAt: null,
     targets: TARGETS,
     profile: PROFILE,
-    sides: {},
+    sides: sideStates,
     side: null,
     step: null,
     waiting: null,
@@ -243,19 +270,20 @@ const status = {
     etaAt: null,
     error: null,
 };
-const saveStatus = () => {
+const saveStatus = (): void => {
     status.updatedAt = new Date().toISOString();
     writeJsonSafe(path.join(run.dir, 'build-status.json'), status);
 };
 for (const [sig, code] of [
     ['SIGINT', 130],
     ['SIGTERM', 143],
-]) {
+] as const) {
     process.once(sig, () => {
-        Object.assign(status, { state: 'interrupted', error: sig });
+        status.state = 'interrupted';
+        status.error = sig;
         saveStatus();
         log(
-            `build interrupted by ${sig}${status.step ? ` in [${status.side} ${status.step.i}/${status.step.n}] ${status.step.name}` : ''} — run it again; finished targets are cached`,
+            `build interrupted by ${sig}${status.step ? ` in [${status.side ?? '?'} ${status.step.i ?? '?'}/${status.step.n ?? '?'}] ${status.step.name}` : ''} — run it again; finished targets are cached`,
         );
         // the exit handlers drop this process's lock tickets
         process.exit(code);
@@ -263,43 +291,68 @@ for (const [sig, code] of [
 }
 
 // targets this invocation built: another side on the same clone (an A/A run) reuses them, --rebuild or not
-const builtNow = new Set();
+const builtNow = new Set<string>();
 // the shared cache (shared/builds.ts) calls the rig's preview profile plain
 const SHARED_PROFILE = PROFILES[PROFILE].shared;
+
+interface PreviewJob {
+    preview: true;
+    key: string;
+    side: RunSide;
+    steps: string[];
+}
+
+interface BuildJob {
+    preview: false;
+    key: string;
+    side: RunSide;
+    sha: string;
+    buildSha: string;
+    patch: string | null;
+    patchHash: string | null;
+    variant: string | null;
+    name: string;
+    clone: string;
+    stateFile: string;
+    todo: Target[];
+    steps: string[];
+}
+
+type Job = PreviewJob | BuildJob;
+
 // what a side needs: computed up front for the estimate, and again when its turn comes
-const jobOf = key => {
+const jobOf = (key: string): Job => {
     const side = run.sides[key];
     if (!side) throw new Error(`run.json has no side ${key}`);
-    if (side.url && !side.rev) return { key, side, steps: [] };
-    if (!side.rev || String(side.rev).startsWith('<'))
-        throw new Error(`side ${key} has no revision yet — pin the sides with revs.mjs first`);
-    let sha;
+    if (side.url && !side.rev) return { preview: true, key, side, steps: [] };
+    if (!side.rev || side.rev.startsWith('<'))
+        throw new Error(`side ${key} has no revision yet — pin the sides with revs.ts first`);
+    let sha: string;
     try {
         sha = git(['rev-parse', '--verify', `${side.rev}^{commit}`], repo);
     } catch {
         throw new Error(
-            `side ${key}: ${side.rev} is not in ${repo} — pin it with revs.mjs (or git fetch origin <branch> / pull/<n>/head)`,
+            `side ${key}: ${side.rev} is not in ${repo} — pin it with revs.ts (or git fetch origin <branch> / pull/<n>/head)`,
         );
     }
     const patch = side.patch ? resolveIn(run.dir, side.patch) : null;
     const patchHash = patch
         ? crypto.createHash('sha256').update(fs.readFileSync(patch)).digest('hex').slice(0, 8)
         : null;
-    const variant = side.variant || (patch ? `patch-${patchHash}` : null);
+    const variant = side.variant || (patchHash ? `patch-${patchHash}` : null);
     // a variant is a commit of its own (deterministic, made in the main checkout): its bundle names it. The bridge
     // port moves on top of it: a variant of the variant
-    const patched = patch ? variantCommit(repo, sha, patch, variant) : sha;
+    const patched = patch && variant ? variantCommit(repo, sha, patch, variant) : sha;
     const buildSha = BRIDGE_PORT ? bridgePortVariant(repo, patched, BRIDGE_PORT) : patched;
     const name = cloneName(buildSha, SHARED_PROFILE);
     const clone = path.join(clonesRoot(), name);
-    const record = readRecord(clone);
+    const rec = readRecord(clone);
     const todo = TARGETS.filter(
-        t =>
-            (args.rebuild && !builtNow.has(`${clone}:${t}`)) ||
-            !(record && record.sha === buildSha && record.targets[t]),
+        t => (Boolean(args['rebuild']) && !builtNow.has(`${clone}:${t}`)) || !(rec?.sha === buildSha && rec.targets[t]),
     );
 
     return {
+        preview: false,
         key,
         side,
         sha,
@@ -315,37 +368,34 @@ const jobOf = key => {
     };
 };
 
-const buildSide = async (job, later) => {
+const buildSide = async (job: BuildJob, later: readonly string[]): Promise<void> => {
     const { key, side, sha, buildSha, patch, patchHash, variant, clone, stateFile, todo } = job;
     log(
         `${key} ${short(side.rev)} = ${sha.slice(0, 12)}${variant ? ` + ${variant} (${short(buildSha)})` : ''} · ${PROFILE}: ${todo.length ? `build ${todo.join(', ')}` : 'cached'} (${clone})`,
     );
-    status.sides[key] = todo.length ? 'building' : 'cached';
+    sideStates[key] = todo.length ? 'building' : 'cached';
     let i = 0;
     // one numbered step of shared/builds.ts: "[A 2/7] yarn install … (last 0:03)" … "[A 2/7] yarn install done in 0:03"
-    const step = async (stepName, fn) => {
+    const step = async <T>(stepName: string, fn: () => Promise<T>): Promise<T> => {
         i += 1;
         const n = Math.max(job.steps.length, i);
         const tag = `[${key} ${i}/${n}]`;
         const t0 = Date.now();
         const est = typical(stepName);
         const rest = estOf(job.steps.slice(i).concat(later));
-        const eta = () => {
+        const eta = (): number | null => {
             const left = est === null || rest === null ? null : Math.max(0, est - (Date.now() - t0)) + rest;
-            Object.assign(status, {
-                etaMs: left,
-                etaAt: left === null ? null : new Date(Date.now() + left).toISOString(),
-            });
+            status.etaMs = left;
+            status.etaAt = left === null ? null : new Date(Date.now() + left).toISOString();
             saveStatus();
 
             return left;
         };
-        Object.assign(status, {
-            side: key,
-            step: { i, n, name: stepName, startedAt: new Date(t0).toISOString(), estMs: est },
-        });
+        status.side = key;
+        status.step = { i, n, name: stepName, startedAt: new Date(t0).toISOString(), estMs: est };
         eta();
-        log(`${tag} ${stepName} …${timings[stepName] ? ` (last ${dur(timings[stepName].at(-1))})` : ''}`);
+        const lastHist = timings[stepName]?.at(-1);
+        log(`${tag} ${stepName} …${lastHist !== undefined ? ` (last ${dur(lastHist)})` : ''}`);
         const beat = setInterval(() => {
             const left = eta();
             log(
@@ -365,7 +415,7 @@ const buildSide = async (job, later) => {
             clearInterval(beat);
         }
     };
-    let state = null;
+    const stateBox: { value: CloneBuildState | null } = { value: null };
     // the clone, the install and the builds are shared/builds.ts's (the build cache every skill uses); the rig adds
     // its fingerprints, under the same clone lock
     await build({
@@ -373,14 +423,17 @@ const buildSide = async (job, later) => {
         sha: buildSha,
         targets: TARGETS,
         profile: SHARED_PROFILE,
-        rebuild: !!args.rebuild && todo.length > 0,
-        // a side replayed onto a newer base (revs.mjs --accept-behind=replay, --also-pr): the cleanup judges it by its head
-        rebased: side.rebased || undefined,
-        networkInstall: !!args.networkInstall,
+        rebuild: Boolean(args['rebuild']) && todo.length > 0,
+        // a side replayed onto a newer base (revs.ts --accept-behind=replay, --also-pr): the cleanup judges it by its head
+        ...(side.rebased ? { rebased: side.rebased } : {}),
+        networkInstall: Boolean(args['networkInstall']),
         log: line => log(`   ${line}`),
         step,
         afterBuild: async built => {
-            state = Object.assign({ targets: {} }, exists(stateFile) ? readJson(stateFile) : {}, {
+            const prev = tryReadJsonFile(CloneBuildStateSchema, stateFile);
+            const targetsState = { ...prev?.targets };
+            stateBox.value = {
+                ...prev,
                 sha,
                 buildSha,
                 variant,
@@ -388,20 +441,20 @@ const buildSide = async (job, later) => {
                 patchHash,
                 profile: PROFILE,
                 node: built.node,
-            });
-            state.targets ||= {};
-            state.guide = fileHash(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json'));
-            for (const t of Object.keys(TARGET)) {
+                guide: fileHash(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json')),
+                targets: targetsState,
+            };
+            for (const t of TARGET_KEYS) {
                 const b = built.targets[t];
                 if (!b) {
-                    delete state.targets[t];
+                    delete targetsState[t];
                     continue;
                 }
-                const st = state.targets[t];
+                const st = targetsState[t];
                 // fingerprinted already: this very build (its time), by this rig's fingerprint version
-                if (st && st.ok && st.at === b.at && st.fingerprint && st.fingerprint.v === FP_VERSION) continue;
-                const dir = TARGET[t].out(clone);
-                const files = TARGET[t].check(dir);
+                if (st?.ok && st.at === b.at && st.fingerprint?.v === FP_VERSION) continue;
+                const dir = TARGET_SPEC[t].out(clone);
+                const files = TARGET_SPEC[t].check(dir);
                 // the bundle proves the build: its commit is the clone's HEAD, its release string the profile's
                 const fp = await fingerprint({ target: t, dir, expect: buildSha, repo: clone, rev: buildSha });
                 // a port variant's main bundle keeps no 21328: the app would still reach tenv's bridge there
@@ -413,60 +466,69 @@ const buildSide = async (job, later) => {
                 log(`   ${t} fingerprint: ${fingerprintText(fp)}`);
                 if (fp.verified !== true)
                     throw new Error(
-                        `${t} bundle carries ${fp.mixed ? `several commits (${fp.mixed.map(short).join(', ')})` : short(fp.commit) || 'no commit'}, but the clone is at ${short(buildSha)} — not this revision's build`,
+                        `${t} bundle carries ${fp.mixed ? `several commits (${fp.mixed.map(short).join(', ')})` : fp.commit ? short(fp.commit) : 'no commit'}, but the clone is at ${short(buildSha)} — not this revision's build`,
                     );
                 if (!fp.release || fp.release.codesign !== PROFILES[PROFILE].codesign)
                     throw new Error(
-                        `${t} bundle is ${fp.release && fp.release.codesign ? '' : 'not '}a codesign build, the ${PROFILE} profile wants ${PROFILES[PROFILE].codesign ? 'one' : 'none'} — the build did not get its environment`,
+                        `${t} bundle is ${fp.release?.codesign ? '' : 'not '}a codesign build, the ${PROFILE} profile wants ${PROFILES[PROFILE].codesign ? 'one' : 'none'} — the build did not get its environment`,
                     );
                 if (fp.coverageFiles)
                     throw new Error(
                         `${t} bundle is coverage-instrumented (${fp.coverageFiles} files) — INSTRUMENT_CODE leaked into the build`,
                     );
-                state.targets[t] = { ok: true, dir, s: b.seconds, jsFiles: files, at: b.at, fingerprint: fp };
+                targetsState[t] = { ok: true, dir, s: b.seconds, jsFiles: files, at: b.at, fingerprint: fp };
             }
-            writeJson(stateFile, state);
+            writeJson(stateFile, stateBox.value);
         },
     });
+    const builtState: CloneBuildState = stateBox.value ?? {};
     for (const t of todo) builtNow.add(`${clone}:${t}`);
-    if (todo.length) status.sides[key] = 'built';
+    if (todo.length) sideStates[key] = 'built';
     // run.json: this profile's clone only — a target this clone has not built is not taken from another profile
-    const owned = { sha, profile: PROFILE, clone, fingerprint: {}, guide: state.guide ?? null };
-    if (BRIDGE_PORT) owned.bridgePort = BRIDGE_PORT;
-    if (buildSha !== sha) owned.buildSha = buildSha;
-    for (const t of Object.keys(TARGET)) {
-        const st = state.targets[t];
-        if (!st || !st.ok) continue;
-        owned[t] = st.dir;
-        if (st.fingerprint) owned.fingerprint[t] = compact(st.fingerprint);
+    const fpByTarget: Record<string, Fingerprint> = {};
+    const targetDirs: Partial<Record<Target, string>> = {};
+    for (const t of TARGET_KEYS) {
+        const st = builtState.targets?.[t];
+        if (!st?.ok || !st.dir) continue;
+        targetDirs[t] = st.dir;
+        if (st.fingerprint) fpByTarget[t] = compact(st.fingerprint);
     }
     // the run's profile follows a build of every side; --profile with --sides builds those sides another
     // way on purpose (a build-config A/B: the same commit in two profiles)
-    const setProfile = !list(args.sides).length || !run.build || !run.build.profile;
+    const setProfile = !sideFlags.length || !run.build?.profile;
     // merge-write: run.json is read again right before writing and only what the build owns changes, so
     // edits made while it built (title, pr, device, scenario, cfg, …) survive. A side re-pinned meanwhile
     // keeps its new revision and gets no build record: this build is of the old one
-    let skipped = null;
+    const skipBox: { value: string | null } = { value: null };
     const fresh = updateRun(run, r => {
-        const s = r.sides && r.sides[key];
+        const s = r.sides[key];
         if (!s || s.rev !== side.rev) {
-            skipped = !s
+            skipBox.value = !s
                 ? `side ${key} is no longer in run.json`
                 : `side ${key} was re-pinned while it built (${short(side.rev)} → ${short(s.rev)})`;
 
             return false;
         }
-        for (const f of BUILD_OWNED) {
-            if (owned[f] !== undefined) s[f] = owned[f];
-            else delete s[f];
-        }
-        if (setProfile) r.build = Object.assign({}, r.build, { profile: PROFILE });
+        s.sha = sha;
+        if (buildSha !== sha) s.buildSha = buildSha;
+        else delete s.buildSha;
+        s.profile = PROFILE;
+        s.clone = clone;
+        if (targetDirs.web) s.web = targetDirs.web;
+        else delete s.web;
+        if (targetDirs.desktop) s.desktop = targetDirs.desktop;
+        else delete s.desktop;
+        s.fingerprint = fpByTarget;
+        s.guide = builtState.guide ?? null;
+        if (BRIDGE_PORT) s.bridgePort = BRIDGE_PORT;
+        else delete s.bridgePort;
+        if (setProfile) r.build = { ...r.build, profile: PROFILE };
+
+        return true;
     });
-    if (skipped)
-        log(`   ${skipped} — this build is not recorded in run.json; run build.mjs again for the new revision`);
-    // later sides and the last line read the file as it is now
-    for (const k of Object.keys(run)) if (!['dir', 'file'].includes(k)) delete run[k];
-    Object.assign(run, fresh);
+    if (skipBox.value)
+        log(`   ${skipBox.value} — this build is not recorded in run.json; run build.ts again for the new revision`);
+    run = fresh;
 };
 
 try {
@@ -474,19 +536,21 @@ try {
     const all = jobs.flatMap(j => j.steps);
     const total = estOf(all);
     log(
-        `build ${TARGETS.join(',')} · ${PROFILE} · ${jobs.map(j => `${j.key} ${j.side.url && !j.side.rev ? 'preview' : j.steps.length ? `${j.steps.length} steps` : 'cached'}`).join(', ')}${all.length ? ` · ${total === null ? 'no estimate yet (a step has never run here)' : `est ${dur(total)}, ≈ ${clock(Date.now() + total)}`}` : ''}`,
+        `build ${TARGETS.join(',')} · ${PROFILE} · ${jobs.map(j => `${j.key} ${j.preview ? 'preview' : j.steps.length ? `${j.steps.length} steps` : 'cached'}`).join(', ')}${all.length ? ` · ${total === null ? 'no estimate yet (a step has never run here)' : `est ${dur(total)}, ≈ ${clock(Date.now() + total)}`}` : ''}`,
     );
     saveStatus();
     for (const [ji, planned] of jobs.entries()) {
-        if (planned.side.url && !planned.side.rev) {
+        if (planned.preview) {
             log(planned.key, 'deployed preview, nothing to build:', planned.side.url);
-            status.sides[planned.key] = 'preview';
+            sideStates[planned.key] = 'preview';
             continue;
         }
         // read again: an earlier job (an A/A run) or another run may have built this very clone. One build per clone:
         // shared/builds.ts waits for a parallel run that builds the same commit, then finds it built
+        const nextJob = jobOf(planned.key);
+        if (nextJob.preview) continue;
         await buildSide(
-            jobOf(planned.key),
+            nextJob,
             jobs.slice(ji + 1).flatMap(j => j.steps),
         );
     }
@@ -500,17 +564,16 @@ try {
         log(
             `   bundle comparison in ${dur(Date.now() - t0)} → run.json bundles${compared.some(l => / code-identical between sides/.test(l)) ? ' · a code-identical target is unaffected by the change: report it so, do not time it' : ''}`,
         );
-    Object.assign(status, {
-        state: 'finished',
-        side: null,
-        step: null,
-        waiting: null,
-        etaMs: 0,
-        etaAt: new Date().toISOString(),
-    });
+    status.state = 'finished';
+    status.side = null;
+    status.step = null;
+    status.waiting = null;
+    status.etaMs = 0;
+    status.etaAt = new Date().toISOString();
     saveStatus();
 } catch (e) {
-    Object.assign(status, { state: 'failed', error: String(e?.message ?? e).slice(0, 2000) });
+    status.state = 'failed';
+    status.error = errorMessage(e).slice(0, 2000);
     saveStatus();
     throw e;
 }

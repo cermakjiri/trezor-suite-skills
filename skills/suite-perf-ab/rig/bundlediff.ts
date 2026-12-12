@@ -7,7 +7,7 @@
  *   node bundlediff.ts --run=<name|dir> [--targets=web,desktop]   the sides' builds (run.json); writes run.json `bundles`
  *   node bundlediff.ts <dirA> <dirB> [--shas=<a>,<b>]              two build dirs (a web build/, or a desktop-app dir)
  *
- * build.mjs runs it after both sides of a target are built; preflight.mjs reads run.json `bundles`.
+ * build.ts runs it after both sides of a target are built; preflight.ts reads run.json `bundles`.
  * Masked before comparing (every build differs there, whatever its code):
  *   - content-hashed names: chunks pair by name with the 8-hex hash stripped (main.1a2b3c4d.js ↔ main.9f8e7d6c.js)
  *   - every side's commit, full and short (any hex run starting with its first 7 characters): bundles inline it
@@ -267,7 +267,7 @@ if (import.meta.main) {
         const targets = list(args['targets']).length ? list(args['targets']) : Object.keys(PARTS);
         const lines = compareRun(run, targets);
         if (!lines.length)
-            log(`no target with a build on two sides (${targets.join(', ')}): build them first (build.mjs)`);
+            log(`no target with a build on two sides (${targets.join(', ')}): build them first (build.ts)`);
         for (const l of lines) log(l);
     } else {
         const [a, b] = args._;

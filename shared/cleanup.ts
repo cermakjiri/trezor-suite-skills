@@ -59,7 +59,7 @@
  *   node cleanup.ts --clone=<name> [--run=<id>] [--force]       remove one clone
  *   node cleanup.ts --clones --older-than=<days> [--run=<id>] [--force]   remove clones unused for that long
  *   node cleanup.ts --apps                        remove the desktop user-data folders nobody uses
- *   node cleanup.ts --refs [--repo DIR]           drop the refs/perf-ab/* revs.mjs fetched into the checkout
+ *   node cleanup.ts --refs [--repo DIR]           drop the refs/perf-ab/* revs.ts fetched into the checkout
  * --clone and --clones keep a clone another run pins, or the tip of a local branch other local branches are based on,
  * unless --force: the next run on that base would rebuild it. Exit codes: 0 ok, 1 failed, 2 usage.
  */
@@ -328,7 +328,7 @@ const clonesOfRun = (dir: string, run: RunJson, repo: string | null): Set<string
         const sha = [s.sha, s.rev].find((x): x is string => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x));
         const shared = RIG_PROFILES[s.profile ?? profile];
         if (!sha || !shared) continue;
-        // a variant's clone is named by its commit, which exists once build.mjs has made it
+        // a variant's clone is named by its commit, which exists once build.ts has made it
         let commit: string | null = sha;
         if (s.patch !== undefined) {
             const f = s.patch.startsWith('skill:')

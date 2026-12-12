@@ -31,7 +31,7 @@ def whole(src, dst):
     os.makedirs(dst, exist_ok=False)
     t0 = time.time()
     for name in sorted(os.listdir(src)):
-        # .env / .env.*: a developer's local settings (and a read the sandbox denies); build.mjs would set
+        # .env / .env.*: a developer's local settings (and a read the sandbox denies); build.ts would set
         # them aside anyway, and a tracked one comes back with the forced checkout
         if name in skip or name == '.env' or name.startswith('.env.'):
             continue

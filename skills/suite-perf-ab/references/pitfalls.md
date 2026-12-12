@@ -87,8 +87,8 @@ The rig fingerprints every session instead of trusting a URL: **every bundle inl
 was built from**, PR previews included — `process.env.COMMITHASH` and the release string
 `process.env.SENTRY_RELEASE` = `<version>.web[.codesign].<40-hex sha>` are DefinePlugin values
 (`packages/suite/webpack/createBaseConfig.ts`), so they need no Sentry token. Each session reads the
-commit from the modules it loaded (`env.build.commit`); `plan.mjs` stops when a preview side serves
-another commit than its earlier sessions, and `aggregate.mjs` refuses to pool a side whose sessions
+commit from the modules it loaded (`env.build.commit`); `plan.ts` stops when a preview side serves
+another commit than its earlier sessions, and `aggregate.ts` refuses to pool a side whose sessions
 ran two commits (`--allow-mixed-builds` overrides, with a warning). What exists **only on the develop
 preview** is `window.SENTRY_RELEASE` — the Sentry webpack plugin's global, gated on `!isDev &&
 sentryAuthToken`, which only `build-suite-web.yml` has: on 2026-09-14 it read `26.10.0.web.d0d87f04…`,
@@ -391,7 +391,7 @@ run is cheap; a retracted finding is not.
   never waits again (`suite-app/app/src/Preloader/useWaitForTransport.ts`). A side whose BluetoothTransport (0
   devices) registers before BridgeTransport (the device) drops the loader at once; the other side waits for the
   device. The delta then measures which transport came first, not the change: time a device boot by `ready` and the
-  device's arrival, or boot without a device (`rig/boot.mjs`, run.json `bridgePort`).
+  device's arrival, or boot without a device (`rig/boot.ts`, run.json `bridgePort`).
 - **Viewport drift.** `resize_page` applies to the current page; after navigating to the other
   branch, set it again and verify `innerWidth`/`innerHeight` _and_ the scroll container's
   `clientHeight` match. One pixel changes how many rows render.
@@ -467,9 +467,9 @@ the rest are for reading results.
 ### Builds and the environment
 
 - **zsh `time` + an env prefix silently builds a dev bundle** (the script's `NODE_ENV` is lost):
-  73 MB of JS instead of 21. `build.mjs` checks for a hashed `main.<hash>.js`.
+  73 MB of JS instead of 21. `build.ts` checks for a hashed `main.<hash>.js`.
 - **The desktop build never cleans its output**: stale chunks with other hashes mix two builds.
-  `build.mjs` runs `clean` first.
+  `build.ts` runs `clean` first.
 - **Clones**: `clonefile` follows symlinks (CLAUDE.md arrives as a file; the forced checkout fixes
   it); `git status` in a clone talks to the original's fsmonitor daemon until `core.fsmonitor` is
   off; peers switch the main checkout's branch mid-run — never build in the shared tree. A built
@@ -481,18 +481,18 @@ the rest are for reading results.
   through dotenv) carried a developer's build knobs into every build; generated, git-ignored files
   (the message-system config, browser-detection, favicon, the transport-bridge UI) were bundled as
   the checkout last generated them — on 2026-10-13 the checkout's message-system config was eight
-  days old, and two clones made on different days bundle different content. `build.mjs` sets
+  days old, and two clones made on different days bundle different content. `build.ts` sets
   `.env.local` aside and regenerates what CI regenerates; the guide content (network) is compared
   by hash in preflight.
 - **The checkout's yarn cache lags the target branch.** A develop tip newer than the checkout's last
-  install locks packages its offline cache never saw (`YN0080 … blocked`). `build.mjs` installs
+  install locks packages its offline cache never saw (`YN0080 … blocked`). `build.ts` installs
   again with the network and keeps the fetched packages for later clones. In an agent sandbox yarn
   berry ignores `HTTPS_PROXY` (handed over as `YARN_HTTPS_PROXY`), a burst of 50 downloads gets
   "The server aborted pending request" from the proxy (8 at a time), and the global mirror under
   `~/.yarn` is not writable (mirror off).
 - **The feature branch behind its target.** PR #32496 was 123 commits behind develop, 20 files
   changed on both sides, `yarn.lock` moved: measured against today's develop it would be charged with
-  all of that, measured on its fork point it runs on a base that no longer exists. `revs.mjs` stops
+  all of that, measured on its fork point it runs on a base that no longer exists. `revs.ts` stops
   and advises a rebase (`references/builds.md`).
 - **Agent tooling**: `chmod +x` prompts even in bypass mode; `rsync` is denied by a permission
   rule (use `cp -R`); `ps`, the docker socket and local WebSockets are blocked inside the Bash

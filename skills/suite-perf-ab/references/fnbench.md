@@ -58,12 +58,12 @@ node <skill>/rig/fnbench.mjs --config=<file> [--run=<name|dir>] [--repo=<checkou
 - **`--only`** runs some phases (`build`, `plan`, `run`, `aggregate`) on an existing plan.
   `--sizes` limits a run to some sizes; other sizes' plans and sessions stay. `--sessions`,
   `--rounds` and `--budget` override the config for every size.
-- **Gates.** Every session waits for AC power without Low Power Mode, like plan.mjs (unlimited;
+- **Gates.** Every session waits for AC power without Low Power Mode, like plan.ts (unlimited;
   `PERF_AB_POWER=ac` measures anyway and is recorded). It then takes the machine slot (`--slot=off`
   skips it) and starts once 2 performance cores are free (`--pcore=off` skips that). The build and
   the calibration take the slot too.
 
-Progress lines follow plan.mjs. A header gives the plan and its estimate, `== [i/n] <size>-<k>` lines
+Progress lines follow plan.ts. A header gives the plan and its estimate, `== [i/n] <size>-<k>` lines
 start sessions, a 30 s heartbeat gives the stage and ETA, and each session ends with its ratios.
 `<run>/fnbench/status.json` holds the state for an instant check.
 
@@ -201,7 +201,7 @@ instance is the fastest variant's bundle.
   process's E time beyond all its other threads' CPU. A block over max(0.5 ms, 2 % of its CPU) runs
   again, up to 3 times. The rest is reported as the E share.
 
-**Aggregate.** It works like aggregate.mjs:
+**Aggregate.** It works like aggregate.ts:
 
 - each item's session medians (one per session and metric);
 - every comparison's ratio is paired, because both sides ran in every session: the median of the

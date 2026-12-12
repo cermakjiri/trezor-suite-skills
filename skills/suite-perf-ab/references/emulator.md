@@ -25,7 +25,7 @@ run share the one emulator, so its version is not part of the comparison.
 
 ## Per session
 
-`run.mjs` calls `tenv.prepare(run.emulator)` before launching: bridge stop → emulator stop →
+`run.ts` calls `tenv.prepare(run.emulator)` before launching: bridge stop → emulator stop →
 `emulator-start { model, version, wipe: true }` → `emulator-setup { mnemonic, pin: '',
 passphrase_protection, label, needs_backup: false }` → `bridge-start { version: 'node-bridge' }` →
 bridge `/status/` with the run's origin. Every session starts from the same device state. Defaults:
@@ -72,7 +72,7 @@ The real-data counterpart of `examples/history-load`, web only (it dispatches th
   resolution from a synthetic run's control.
 - **A discarded attempt costs the session**: the performance-core gate's retry is a reload, which
   `valid` drops, so the session ends with nothing kept (4 v 3 in its pass). Delete its
-  `out/<session>.json` and run the pass again (`plan.mjs --only=<pass>`) to fill it.
+  `out/<session>.json` and run the pass again (`plan.ts --only=<pass>`) to fill it.
 - Verified 2026-10-14 (PR #33465): with BTC and ETH enabled the `all` seed discovers 35 accounts in
   ~5.5 s; the largest histories are BTC `legacy/0` 108 transactions (5 pages), ETH `normal/0` 96,
   BTC `legacy/1` 51 and `normal/0` 47, with 4 global rate keys. A session takes ~35 s. Idle CPU at
@@ -129,7 +129,7 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
   wait on `selectedDevice.buttonRequests` in the store, and press with `tenv.mjs yes`.
 - One emulator serves the whole machine ([the emulator](shared/environment.md#the-emulator)). A session
   takes the `emulator` lock after the machine slot (`references/builds.md`), so emulator runs of several
-  agents take turns, and `open.mjs` holds it while an exploration is open. `tenv.mjs down` and
+  agents take turns, and `open.ts` holds it while an exploration is open. `tenv.mjs down` and
   `tenv.mjs prepare` refuse while someone else holds it (`--force` overrides).
 - After `bridge-stop`, web Connect falls back to WebUSB until a reload: restart the session instead.
 - **Docker Desktop quit mid-plan takes every later session with it**: each one waits 90 s for the
@@ -145,14 +145,14 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
 
 The container also serves an MCP over SSE on `:9003` (registered here as `trezor-emulator`,
 `http://127.0.0.1:9003/sse`): screenshots of the emulator screen, press yes/no, swipe — for driving
-device prompts interactively while exploring with `open.mjs`. It connects only when the container
+device prompts interactively while exploring with `open.ts`. It connects only when the container
 was up as the session started ([shared/environment.md](shared/environment.md#the-tenv-container)). For
-runs it is not needed: `run.mjs` talks to the controller (`:9001`) directly.
+runs it is not needed: `run.ts` talks to the controller (`:9001`) directly.
 
 ## A physical Trezor
 
 Not automatable (PIN, confirmations), but possible for a manual exploration: stop tenv (one process
 owns 21328), run the repo's bridge on the USB device (`node packages/transport-bridge/dist/bin.js`,
-build it with `yarn workspace @trezor/transport-bridge build:lib`), and use `open.mjs` on a run
+build it with `yarn workspace @trezor/transport-bridge build:lib`), and use `open.ts` on a run
 with `"device": "emulator", "emulator": { "prepare": false }` — the rig then uses whatever device is
 on the bridge instead of wiping and seeding an emulator. Timing passes stay with the emulator.
