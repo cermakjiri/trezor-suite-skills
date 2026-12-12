@@ -360,7 +360,7 @@ const main = async () => {
                 add(
                     'revisions',
                     'fail',
-                    `B is ${b.behind} commits behind origin/${b.branch} (${String(b.checkedAt).slice(0, 16)}): rebase it, or pin with --accept-behind=merge-base|merge-ref`,
+                    `B is ${b.behind} commits behind origin/${b.branch} (${String(b.checkedAt).slice(0, 16)}): rebase it, or pin with --accept-behind=replay|merge-base|merge-ref`,
                 );
             else if (b.behind)
                 add(

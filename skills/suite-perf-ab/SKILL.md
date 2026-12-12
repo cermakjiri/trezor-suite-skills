@@ -94,8 +94,9 @@ behind its target: step 1.
 `revs.mjs` pins A = the target's tip, B = the head when the branch is up to date; `preflight.mjs
 --run=<id>`. **Behind** (exit 3) pins nothing: never work around it yourself — ask the user, leading
 with **rebase first** (recommended: as it stands the result can be inconclusive), else
+`--accept-behind=replay` (its own commits replayed onto the tip: a rebase nobody pushed),
 `--accept-behind=merge-base` (its own commits on the old base) or `--accept-behind=merge-ref`
-(GitHub's merge, no conflicts). Every bundle inlines its commit: no marker needed (`builds.md`).
+(GitHub's merge, no conflicts). Several PRs against one tip: `--also-pr=<n>,…` (sides C, D, …). Every bundle inlines its commit: no marker needed (`builds.md`).
 
 ### 2. Diff → suspects → scenarios
 

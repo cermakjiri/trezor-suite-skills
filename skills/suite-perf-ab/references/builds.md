@@ -24,10 +24,15 @@ So `revs.mjs` stops there (exit 3), prints what moved on the target (commit coun
 both sides touched, whether `yarn.lock` moved, the newest commits) and the advice: **rebase first**,
 then pin again. Only on an explicit choice by the user:
 
-| `--accept-behind=` | A                        | B                              | Says                                                                                                                                                                     |
-| ------------------ | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `merge-base`       | the fork point           | the PR head                    | the branch's own commits, on its old base; the report carries the caveat                                                                                                 |
-| `merge-ref`        | the merge's first parent | GitHub's `refs/pull/<n>/merge` | the PR applied to its target, as CI tests it. Not for a conflicting PR. GitHub recomputes the ref lazily: PR #32496's was 21 commits behind the tip — the report says so |
+| `--accept-behind=` | A                        | B                              | Says                                                                                                                                                                                             |
+| ------------------ | ------------------------ | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `replay`           | the target's tip         | the head replayed onto the tip | the branch's own commits on today's base: what a rebase without conflicts gives (`shared/builds.ts` replayOnto, as suite-env's `--rebased`; deterministic). A conflict pins nothing and names it |
+| `merge-base`       | the fork point           | the PR head                    | the branch's own commits, on its old base; the report carries the caveat                                                                                                                         |
+| `merge-ref`        | the merge's first parent | GitHub's `refs/pull/<n>/merge` | the PR applied to its target, as CI tests it. Not for a conflicting PR. GitHub recomputes the ref lazily: PR #32496's was 21 commits behind the tip — the report says so                         |
+
+`--also-pr=<n>[,<n>…]` pins more PRs on the same target as sides C, D, …, each replayed onto the same
+tip when it is behind (so A must be that tip: up to date or `replay`); the report pairs A and B and
+names the sides it leaves out; `aggregate.mjs` covers every side.
 
 `run.json` keeps the check (`base`: branch, tip, merge-base, behind, ahead, mode, state, the files both
 sides touched), `build.mjs` refuses to build a branch recorded as behind, `preflight.mjs` repeats the

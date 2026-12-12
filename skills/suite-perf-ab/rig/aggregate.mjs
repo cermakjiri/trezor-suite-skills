@@ -383,6 +383,7 @@ const baseOf = b =>
               checkedAt: b.checkedAt,
               pr: b.pr || null,
               mergeRefLag: b.mergeRefLag ?? null,
+              replayed: b.replayed ?? null,
               overlap: (b.overlap || []).length,
           }
         : null;

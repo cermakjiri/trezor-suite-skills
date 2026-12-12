@@ -5,7 +5,8 @@
  *
  *   node revs.mjs --run=<id> --pr=<number|url>                   base = the PR's target branch (gh)
  *   node revs.mjs --run=<id> --branch=<name|sha> [--base=develop]
- *        [--accept-behind=merge-base|merge-ref] [--no-fetch] [--repo=<checkout>] [--json]
+ *        [--accept-behind=replay|merge-base|merge-ref] [--also-pr=<n>[,<n>…]] [--no-fetch] [--repo=<checkout>]
+ *        [--json]
  *
  * Up to date = every commit of the target branch's tip is in the feature branch (merge-base == tip):
  * then A = the target's tip, B = the head, exactly the branch's own commits apart. Behind = the target
@@ -17,6 +18,15 @@
  *                               base (the report carries the caveat)
  *   --accept-behind=merge-ref   A = first parent, B = GitHub's refs/pull/<n>/merge: the PR applied to
  *                               the target as CI tests it (a PR only; not when it conflicts)
+ *   --accept-behind=replay      A = the target's tip, B = the branch's own commits replayed onto it
+ *                               (shared/builds.ts replayOnto, as suite-env's --rebased: the same inputs
+ *                               always give the same commit). A conflict pins nothing and names it
+ *                               (exit 3); then rebase, or --accept-behind=merge-base
+ *
+ * --also-pr=<n>[,<n>…] adds sides C, D, … for more PRs on the same target branch, each replayed onto
+ * the same tip when it is behind (A must be that tip: up to date or --accept-behind=replay). Every
+ * script but the report handles them; the report pairs A and B and says which sides it leaves out
+ * (aggregate.mjs has every side; rig/boot.mjs --aggregate shows A against each).
  *
  * Fetches into the main checkout: origin/<base> and refs/perf-ab/pull/<n>/{head,merge} (a namespace
  * of the rig's own, so the commits stay reachable until the clones are built; cleanup.mjs --refs
@@ -25,12 +35,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RIG, parseArgs, runDir, readJson, writeJson, exists, repoRoot, mainCheckout, git, log } from './lib.mjs';
+import { RIG, parseArgs, runDir, readJson, writeJson, exists, repoRoot, mainCheckout, git, log, list } from './lib.mjs';
+import { replayOnto } from '../../../shared/builds.ts';
 
 const args = parseArgs();
 const ACCEPT = args.acceptBehind ? String(args.acceptBehind) : null;
-if (ACCEPT && !['merge-base', 'merge-ref'].includes(ACCEPT))
-    throw new Error('--accept-behind is merge-base or merge-ref');
+if (ACCEPT && !['replay', 'merge-base', 'merge-ref'].includes(ACCEPT))
+    throw new Error('--accept-behind is replay, merge-base or merge-ref');
+const ALSO = list(args.alsoPr).map(n => {
+    const m = String(n).match(/(\d+)\/?$/);
+    if (!m) throw new Error(`--also-pr=${args.alsoPr}: PR numbers, comma separated`);
+
+    return Number(m[1]);
+});
 if (!args.run) throw new Error('--run=<id> is required');
 if (!args.pr && !args.branch) throw new Error('--pr=<number|url> or --branch=<name|sha> is required');
 
@@ -140,6 +157,23 @@ if (args.pr) {
         );
     }
 }
+// --also-pr: more PRs on the same target, their heads fetched like the first one's
+const also = ALSO.map(number => {
+    const gh = spawnSync(
+        'gh',
+        ['pr', 'view', String(number), '--repo', slugOf(), '--json', 'number,title,url,baseRefName,headRefName,state'],
+        { encoding: 'utf8' },
+    );
+    const j = gh.status === 0 ? JSON.parse(gh.stdout) : null;
+    if (!j) fail(`--also-pr=${number}: gh pr view failed (${(gh.stderr || '').trim().split('\n')[0]})`);
+    if (j.baseRefName !== base)
+        fail(`--also-pr=${number} targets ${j.baseRefName}, not ${base}: the sides would not share a tip`);
+    if (j.state !== 'OPEN') log(`note: PR #${number} is ${String(j.state).toLowerCase()}`);
+    const ref = `refs/perf-ab/pull/${number}/head`;
+    refspecs.push(`+refs/pull/${number}/head:${ref}`);
+
+    return { number, ref, url: j.url, title: j.title, headRefName: j.headRefName };
+});
 // a base on origin is fetched; a local-only branch (a stacked, unpushed base) is taken as it is
 const baseOnOrigin = args.noFetch
     ? !!tryGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`])
@@ -245,6 +279,32 @@ if (!behind) {
     mode = 'tip';
     A = { rev: tip, label: `${base}` };
     B = { rev: head, label: pr ? `PR #${pr.number}` : String(args.branch) };
+} else if (ACCEPT === 'replay') {
+    let replayed;
+    try {
+        replayed = replayOnto(repo, mergeBase, head, tip);
+    } catch (e) {
+        console.error(
+            [
+                `${what} does not replay onto origin/${base} ${short(tip)} without a conflict:`,
+                `  ${String(e.message || e).replace(/\n/g, '\n  ')}`,
+                `→ Rebase the branch (resolving the conflict) and pin again, or measure its own commits on its old base:`,
+                '    --accept-behind=merge-base   (caveat in the report)',
+            ].join('\n'),
+        );
+        process.exit(3);
+    }
+    mode = 'replay';
+    A = { rev: tip, label: `${base}` };
+    B = {
+        rev: replayed,
+        label: `${pr ? `PR #${pr.number}` : String(args.branch)} rebased`,
+        rebased: { head, onto: tip },
+    };
+    Object.assign(baseInfo, { replayed });
+    log(
+        `accepted: the branch's ${ahead} commit${ahead === 1 ? '' : 's'} replayed onto origin/${base} ${short(tip)} (B = ${short(replayed)}, A = the tip): what a rebase without conflicts gives, a commit nobody pushed`,
+    );
 } else if (ACCEPT === 'merge-base') {
     mode = 'merge-base';
     A = { rev: mergeBase, label: `${base} (merge-base)` };
@@ -283,6 +343,7 @@ if (!behind) {
             `  result can be inconclusive: against today's ${base} the PR would be charged with ${behind} commits it does not`,
             '  contain, and against its fork point the change is measured on a base that no longer exists.',
             '  Without a rebase, only on an explicit choice:',
+            `    --accept-behind=replay       the branch's own commits replayed onto origin/${base}'s tip (a rebase without conflicts)`,
             `    --accept-behind=merge-base   the branch's own commits on its old base (caveat in the report)`,
             conflicting
                 ? `    (no merge ref: PR #${pr.number} conflicts with ${base})`
@@ -296,24 +357,59 @@ if (!behind) {
     process.exit(3);
 }
 
+// ------------------------------------------------------------------ more PRs on the same tip
+const extra = {};
+if (also.length && mode !== 'tip' && mode !== 'replay')
+    fail(`--also-pr needs A to be origin/${base}'s tip: the branch up to date, or --accept-behind=replay`);
+for (const [i, p] of also.entries()) {
+    const key = String.fromCharCode(67 + i);
+    const h = tryGit(['rev-parse', '--verify', `${p.ref}^{commit}`]);
+    if (!h) fail(`cannot resolve ${p.ref}${args.noFetch ? ' (--no-fetch: fetch it first)' : ''}`);
+    const mb = tryGit(['merge-base', tip, h]);
+    if (!mb) fail(`PR #${p.number} shares no history with origin/${base}`);
+    const late = Number(git(['rev-list', '--count', `${h}..${tip}`], repo));
+    let rev = h;
+    if (late) {
+        try {
+            rev = replayOnto(repo, mb, h, tip);
+        } catch (e) {
+            fail(`PR #${p.number} does not replay onto origin/${base} ${short(tip)}: ${String(e.message || e)}`, 3);
+        }
+    }
+    extra[key] = {
+        rev,
+        label: `PR #${p.number}${late ? ' rebased' : ''}`,
+        ...(late ? { rebased: { head: h, onto: tip } } : {}),
+    };
+    (baseInfo.also ||= []).push({ key, pr: p.number, url: p.url, head: h, mergeBase: mb, behind: late, rev });
+    log(
+        `${key}: PR #${p.number} ${p.headRefName || ''} · head ${short(h)}${late ? ` · ${late} behind, replayed onto the tip: ${short(rev)}` : ' · up to date'}`,
+    );
+}
+
 // ------------------------------------------------------------------ write run.json
 baseInfo.mode = mode;
 baseInfo.state = behind ? 'behind-accepted' : 'up-to-date';
 // a side whose revision changed loses what build.mjs derived from the old one
-const BUILT = ['sha', 'buildSha', 'web', 'desktop', 'clone', 'profile', 'fingerprint'];
+const BUILT = ['sha', 'buildSha', 'web', 'desktop', 'clone', 'profile', 'fingerprint', 'bridgePort'];
 const pin = (key, s) => {
     const old = (run.sides && run.sides[key]) || {};
     const keep = Object.fromEntries(
         Object.entries(old).filter(
-            ([k]) => !['rev', 'label', 'url'].includes(k) && (old.rev === s.rev || !BUILT.includes(k)),
+            ([k]) => !['rev', 'label', 'url', 'rebased'].includes(k) && (old.rev === s.rev || !BUILT.includes(k)),
         ),
     );
     // template placeholders are not markers
     if (keep.markers && Object.keys(keep.markers).some(k => k.startsWith('<'))) delete keep.markers;
 
-    return Object.assign({ label: s.label, rev: s.rev }, keep);
+    return Object.assign({ label: s.label, rev: s.rev }, s.rebased ? { rebased: s.rebased } : {}, keep);
 };
-run.sides = Object.assign({}, run.sides, { A: pin('A', A), B: pin('B', B) });
+run.sides = Object.assign(
+    {},
+    run.sides,
+    { A: pin('A', A), B: pin('B', B) },
+    Object.fromEntries(Object.entries(extra).map(([k, s]) => [k, pin(k, s)])),
+);
 run.base = baseInfo;
 if (pr) {
     run.pr = pr.url;
@@ -322,7 +418,21 @@ if (pr) {
 if (!run.id || run.id.includes('<')) run.id = path.basename(dir);
 writeJson(file, run);
 log(
-    `pinned ${path.basename(dir)}: A ${short(A.rev)} (${A.label}) · B ${short(B.rev)} (${B.label}) · ${behind ? `behind ${behind}, accepted as ${mode}` : 'up to date'}`,
+    `pinned ${path.basename(dir)}: A ${short(A.rev)} (${A.label}) · B ${short(B.rev)} (${B.label})${Object.entries(
+        extra,
+    )
+        .map(([k, s]) => ` · ${k} ${short(s.rev)} (${s.label})`)
+        .join('')} · ${behind ? `behind ${behind}, accepted as ${mode}` : 'up to date'}`,
 );
 log(`next: node ${path.join(RIG, 'build.mjs')} --run=${path.basename(dir)} --targets=${run.target || 'web'}`);
-if (args.json) console.log(JSON.stringify({ base: run.base, sides: { A: run.sides.A, B: run.sides.B } }, null, 1));
+if (args.json)
+    console.log(
+        JSON.stringify(
+            {
+                base: run.base,
+                sides: Object.fromEntries(['A', 'B', ...Object.keys(extra)].map(k => [k, run.sides[k]])),
+            },
+            null,
+            1,
+        ),
+    );

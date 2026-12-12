@@ -207,7 +207,7 @@ if (!b) {
     );
 } else if (b.state === 'behind') {
     throw new Error(
-        `the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.mjs, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=merge-base|merge-ref`,
+        `the feature branch is ${b.behind} commits behind origin/${b.branch} (revs.mjs, ${b.checkedAt}): rebase it and pin again, or pin with --accept-behind=replay|merge-base|merge-ref`,
     );
 } else {
     log(
@@ -374,6 +374,8 @@ const buildSide = async (job, later) => {
         targets: TARGETS,
         profile: SHARED_PROFILE,
         rebuild: !!args.rebuild && todo.length > 0,
+        // a side replayed onto a newer base (revs.mjs --accept-behind=replay, --also-pr): the cleanup judges it by its head
+        rebased: side.rebased || undefined,
         networkInstall: !!args.networkInstall,
         log: line => log(`   ${line}`),
         step,

@@ -393,11 +393,13 @@ ${problems.length ? `<div class="callout"><p><b>${problems.length} iterations dr
 const base = S.run.base;
 const baseCaveat = !base
     ? `Revisions not checked against their target branch (sides pinned by hand).`
-    : base.mode === 'merge-ref'
-      ? `B was ${base.behind} commits behind <code>origin/${esc(base.branch)}</code>; measured as GitHub's merge of the PR into it (B = the merge commit, A = its first parent${base.mergeRefLag ? `, ${base.mergeRefLag} commits behind the tip at the time` : ''}).`
-      : base.mode === 'merge-base'
-        ? `B was ${base.behind} commits behind <code>origin/${esc(base.branch)}</code> and was measured on its own fork point (A = the merge-base): the branch's own commits, on a base ${base.behind} commits older than today's — a rebase can change the result.`
-        : `B was up to date with <code>origin/${esc(base.branch)}</code> when pinned (${esc(String(base.checkedAt).slice(0, 10))}); A is that tip, so exactly the branch's ${base.ahead} commits apart.`;
+    : base.mode === 'replay'
+      ? `B was ${base.behind} commits behind <code>origin/${esc(base.branch)}</code>; measured as its own ${base.ahead} commits replayed onto that tip (B = <code>${esc(short(base.replayed))}</code>, A = the tip): what a rebase without conflicts gives, a commit nobody pushed.`
+      : base.mode === 'merge-ref'
+        ? `B was ${base.behind} commits behind <code>origin/${esc(base.branch)}</code>; measured as GitHub's merge of the PR into it (B = the merge commit, A = its first parent${base.mergeRefLag ? `, ${base.mergeRefLag} commits behind the tip at the time` : ''}).`
+        : base.mode === 'merge-base'
+          ? `B was ${base.behind} commits behind <code>origin/${esc(base.branch)}</code> and was measured on its own fork point (A = the merge-base): the branch's own commits, on a base ${base.behind} commits older than today's — a rebase can change the result.`
+          : `B was up to date with <code>origin/${esc(base.branch)}</code> when pinned (${esc(String(base.checkedAt).slice(0, 10))}); A is that tip, so exactly the branch's ${base.ahead} commits apart.`;
 const sideProfiles = [...new Set(sideKeys.map(k => S.run.sides[k].profile).filter(Boolean))];
 const profileCaveat =
     sideProfiles.length > 1
@@ -431,6 +433,9 @@ const inputSizesSection = inputSizes
     : '';
 const autoCaveats = [
     baseCaveat,
+    sideKeys.length > 2
+        ? `This report compares ${esc(KA)} with ${esc(KB)} only; ${esc(sideKeys.slice(2).join(', '))} are in summary.json (aggregate.mjs --brief has every side).`
+        : null,
     profileCaveat,
     toolsCaveat,
     S.run.bridgePort
