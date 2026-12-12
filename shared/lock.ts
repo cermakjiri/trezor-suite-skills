@@ -69,6 +69,8 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+import { noteUse } from './session.ts';
+
 // ------------------------------------------------------------------ environment
 export const perfAbHome = (): string =>
     process.env.PERF_AB_HOME || path.join(os.homedir(), '.local', 'share', 'suite-perf-ab');
@@ -1017,9 +1019,12 @@ export const markCloneUser = (clone: string, pid: number, info: Record<string, u
         path.join(usersDir(clone), `${pid}.json`),
         JSON.stringify({ pid, start: startTimeOf(pid) ?? undefined, since: new Date().toISOString(), ...info }),
     );
+    noteUse(clone);
 };
-export const unmarkCloneUser = (clone: string, pid: number): void =>
+export const unmarkCloneUser = (clone: string, pid: number): void => {
     fs.rmSync(path.join(usersDir(clone), `${pid}.json`), { force: true });
+    noteUse(clone);
+};
 /** Register this process as serving a clone's build; returns release(). */
 export const useClone = (clone: string | null | undefined, info: Record<string, unknown> = {}): (() => void) => {
     if (!clone) return () => {};

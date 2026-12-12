@@ -179,6 +179,17 @@ only lists; removals are logged in `$PERF_AB_HOME/cleanup.log`. In suite-bundle-
 scratch (`load/apps`, `load/profiles`, `load/brcache`, `babel-cache`) after a day and its pre-shared-cache `clones/`;
 its runs, `electron/` and `logs/` stay.
 
+A session's share: `shared/cleanup.ts --session` (`suite-env.sh cleanup --session`) totals what the current agent
+session (`shared/session.ts`: `$SUITE_SKILLS_SESSION`, else the harness's `$COPILOT_AGENT_SESSION_ID` or
+`$CLAUDE_CODE_SESSION_ID`) added: the real disk of the clones it made or built in (build.json `madeBy`, `sessions`),
+and du of its runs' app, profile and suite-bundle-ab scratch folders (clones and runs record each
+session's uses in `.suite-skills-sessions`, a process with no session id as `-`). What it made goes unless it is in use,
+a KEEP or live run names it, another session or a process with no session id used it within a day, a run another one
+used within a day names it, or it is develop's tip; the decision is asked again under the
+clone's lock. Its runs stay, outside its total; a clone another session made, and a folder made before the session used
+its run, are left to the rule above. Every skill's last step shows this to the user, suggests the removal and runs
+`--session --yes` when they agree.
+
 suite-e2e (`shared/e2e-run.ts`) runs Playwright inside a clone, under its lock, with the author's `suite/e2e` mirrored
 in for the run and the clone's own put back afterwards; its desktop runs get a `--user-data-dir` under the WORK, as
 suite/e2e's own launcher removes the developer's desktop profile.

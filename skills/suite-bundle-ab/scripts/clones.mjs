@@ -38,6 +38,7 @@ import { parseArgs } from 'node:util';
 import { acquire, alive, cloneUsers, holderText, perfAbHome as perfHome, slotOff } from '../../../shared/lock.ts';
 import { mainCheckout, messageSystem } from '../../../shared/worktree.ts';
 import { build as sharedBuild, readRecord } from '../../../shared/builds.ts';
+import { noteUse } from '../../../shared/session.ts';
 
 const SCRIPTS = import.meta.dirname;
 
@@ -143,7 +144,11 @@ const rigCloneOf = (sha, busy) => {
         const rec = readRecord(clone);
         if (!rec || rec.sha !== sha || !(rec.installedAt || Object.keys(rec.targets).length)) continue;
         const users = cloneUsers(clone);
-        if (!users.length) return clone;
+        if (!users.length) {
+            noteUse(clone);
+
+            return clone;
+        }
         busy.push(servingText(clone, users));
     }
 

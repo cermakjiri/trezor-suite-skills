@@ -270,6 +270,12 @@ their last link did. Without `--yes` it lists what
 it would remove and why; every removal goes to `$PERF_AB_HOME/cleanup.log`. Runs on one base still share its clone
 while one of them is active.
 
+**A session's share** (`cleanup.mjs --session`, at the end of a task): the total this agent session added (its clones'
+real disk as build.json records per session, du of its runs' app and profile folders), and what of it goes: a clone it
+made goes unless it is in use, a KEEP or live run names it, another session (or something recording no session) used it
+since, a run another session used and active within a day names it, or it is develop's tip; runs stay, outside the
+total. Show it to the user and suggest the removal; `--yes` removes it.
+
 **Removing one clone by hand.** `cleanup.mjs --clone=<name> --run=<id>` keeps, with a warning, a clone whose commit is a
 side in another run's run.json than the one you are done with (without `--run`: a clone pinned by two or more runs,
 built or only pinned) or is the tip of a local branch of the main checkout that other local branches are based on;

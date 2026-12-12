@@ -8,7 +8,9 @@
  * checkout): its node_modules then stays shared, ~1-1.3 GiB of real disk instead of 6-9.5 GiB.
  * `<clone>/.suite-build/build.json` is the provenance: the commit, the profile and its environment, the Node, per
  * target the commit the bundle itself names and the automation tools version the revision ships, the source it was
- * copied from and the real disk each step took (`diskBytes`), which the next build's free-space check projects from.
+ * copied from and the real disk each step took (`diskBytes`), which the next build's free-space check projects from,
+ * and the agent sessions (shared/session.ts) that made, built or used it, with the real disk each added
+ * (`madeBy`, `sessions`: what shared/cleanup.ts --session reports).
  *
  * Profiles (the environment a build gets on top of a scrubbed one):
  *   e2e      what suite/e2e runs against: desktop with TEST_BUILD=true (the bundled message-system config is mocked),
@@ -38,6 +40,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { isObj } from './guards.ts';
+import { SESSIONS_FILE, noteUse, sessionId } from './session.ts';
 import { type AcquireOptions, type Held, cloneUsers, holderText, perfAbHome, tryAcquire, withLock } from './lock.ts';
 import {
     PREP,
@@ -167,7 +170,16 @@ export interface BuildRecord {
      * the step ran (`du` counts the blocks a copy-on-write clone shares again; other writers on the volume add noise).
      */
     diskBytes?: Record<string, number>;
+    /** the agent session that made the clone, when it had an id */
+    madeBy?: string;
+    /** per agent session that built or used the clone: the real disk its steps took, its first and last use */
+    sessions?: Record<string, SessionUse>;
     targets: Partial<Record<Target, TargetRecord>>;
+}
+export interface SessionUse {
+    bytes: number;
+    first: string;
+    last: string;
 }
 export interface CloneSource {
     kind: 'main' | 'clone';
@@ -191,6 +203,8 @@ const isTargetRecord = (v: unknown): v is TargetRecord =>
     typeof v.seconds === 'number' &&
     typeof v.jsFiles === 'number' &&
     (v.toolsVersion === null || typeof v.toolsVersion === 'number');
+const isSessionUse = (v: unknown): v is SessionUse =>
+    isObj(v) && typeof v.bytes === 'number' && typeof v.first === 'string' && typeof v.last === 'string';
 /** A build record as this file writes it; a damaged or foreign one counts as no build (it is rebuilt). */
 const isRecord = (v: unknown): v is BuildRecord =>
     isObj(v) &&
@@ -213,6 +227,8 @@ const isRecord = (v: unknown): v is BuildRecord =>
             (v.source.lockLines === null || typeof v.source.lockLines === 'number'))) &&
     (v.diskBytes === undefined ||
         (isObj(v.diskBytes) && Object.values(v.diskBytes).every(b => typeof b === 'number'))) &&
+    (v.madeBy === undefined || typeof v.madeBy === 'string') &&
+    (v.sessions === undefined || (isObj(v.sessions) && Object.values(v.sessions).every(isSessionUse))) &&
     isObj(v.targets) &&
     Object.entries(v.targets).every(([t, r]) => isTarget(t) && isTargetRecord(r));
 export const readRecord = (clone: string): BuildRecord | null => {
@@ -225,6 +241,7 @@ const writeRecord = (r: BuildRecord): void => {
     const tmp = `${recordFile(r.clone)}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(r, null, 2)}\n`);
     fs.renameSync(tmp, recordFile(r.clone));
+    noteUse(r.clone);
 };
 
 /** Every clone with a build record. */
@@ -914,7 +931,7 @@ const checkFreeSpace = async (
     );
 };
 /** Copies the build metadata of a source clone leaves behind: the new clone records its own. */
-const COPIED_STATE = [META, '.perf-ab-build.json', '.perf-ab-users'];
+const COPIED_STATE = [META, '.perf-ab-build.json', '.perf-ab-users', SESSIONS_FILE];
 
 /**
  * Builds the targets of one commit into its clone, unless they are cached. One build per clone at a time
@@ -930,6 +947,10 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
     // the real disk of each step, for the record and the next build's space estimate
     let disk: Record<string, number> = {};
     let stepDisk = 0;
+    // this session's share of the clone (shared/session.ts): the real disk its steps took, its first and last use
+    const sid = sessionId();
+    let sessions: Record<string, SessionUse> = {};
+    let mine: SessionUse | null = null;
     const callerStep =
         o.step ??
         (async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
@@ -948,6 +969,8 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             } finally {
                 stepDisk = before - freeBytes();
                 disk[label] = (disk[label] ?? 0) + stepDisk;
+                // a step frees nothing: less is another writer on the volume removing meanwhile
+                if (mine) mine.bytes += Math.max(0, stepDisk);
             }
         });
         if (o.step) log(`${name}: ${label}: ${gib(stepDisk)} of disk`);
@@ -977,6 +1000,12 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
         async () => {
             const previous = readRecord(clone);
             disk = { ...previous?.diskBytes };
+            sessions = { ...previous?.sessions };
+            if (sid) {
+                const at = new Date().toISOString();
+                mine = { bytes: sessions[sid]?.bytes ?? 0, first: sessions[sid]?.first ?? at, last: at };
+                sessions[sid] = mine;
+            }
             // the Node the drivers run the app with too (lib.sh shared_build_node): .nvmrc's, or its newest installed major
             const nodeOf = (): ReturnType<typeof nvmrcNode> => nvmrcNode(clone, { sameMajor: true });
             const fresh = (t: Target): boolean =>
@@ -993,11 +1022,15 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 (!!previous.installedAt || Object.keys(previous.targets).length > 0);
             if (!todo.length && installed && previous) {
                 log(`${name}: ${o.targets.length ? o.targets.join(' and ') : 'install'} cached`);
+                // a session's use is recorded (it is also the clone's last use, shared/cleanup.ts)
+                const used = sid ? { ...previous, sessions } : previous;
+                if (sid) writeRecord(used);
                 if (o.targets.includes('desktop'))
                     await ensureElectron(clone, nodeOf().bin, path.join(logsDir(clone), 'electron-install.log'), log);
-                await o.afterBuild?.(previous);
+                await o.afterBuild?.(used);
+                noteUse(clone);
 
-                return previous;
+                return used;
             }
             const users = cloneUsers(clone);
             if (users.length)
@@ -1063,13 +1096,13 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                     throw new PrepError(`checkout of ${o.sha} did not land in ${clone}`, 1);
                 // untracked files the clone copied from the checkout (a stray workspace breaks the locked install, stray
                 // sources can reach the bundle); ignored ones stay (node_modules, caches, generated assets)
-                git(['clean', '-fdq', '-e', META, '-e', '.perf-ab-*', '-e', '.env.local*'], clone);
+                git(['clean', '-fdq', '-e', META, '-e', '.perf-ab-*', '-e', SESSIONS_FILE, '-e', '.env.local*'], clone);
                 const exclude = path.join(clone, '.git', 'info', 'exclude');
-                if (
-                    exists(path.dirname(exclude)) &&
-                    !fs.readFileSync(exclude, { encoding: 'utf8', flag: 'a+' }).includes(`/${META}/`)
-                )
-                    fs.appendFileSync(exclude, `\n/${META}/\n`);
+                if (exists(path.dirname(exclude))) {
+                    const listed = fs.readFileSync(exclude, { encoding: 'utf8', flag: 'a+' });
+                    for (const p of [`/${META}/`, `/${SESSIONS_FILE}`])
+                        if (!listed.includes(p)) fs.appendFileSync(exclude, `\n${p}\n`);
+                }
                 // dotenv in the webpack config reads <repo>/.env.local: the developer's settings must not reach a build
                 const envLocal = path.join(clone, '.env.local');
                 if (exists(envLocal)) fs.renameSync(envLocal, `${envLocal}.suite-build-ignored`);
@@ -1078,6 +1111,8 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             log(
                 `${name}: node ${node.version}${node.exact ? '' : ` (.nvmrc wants ${node.want}, which is not installed)`}`,
             );
+            // the session that copies the clone made it, or that completes one whose first build left no record
+            const madeBy = source || !previous ? sid : (previous.madeBy ?? null);
             const record: BuildRecord = {
                 v: 1,
                 name,
@@ -1090,128 +1125,149 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 ...(o.rebased ? { rebased: o.rebased } : {}),
                 ...((source ?? previous?.source) ? { source: source ?? previous?.source } : {}),
                 diskBytes: disk,
+                ...(madeBy ? { madeBy } : {}),
+                sessions,
                 // a rebuild redoes the targets asked for; the clone's others stay built
                 targets: previous?.sha === o.sha && previous.node === node.version ? previous.targets : {},
             };
             for (const t of todo) delete record.targets[t];
             writeRecord(record);
-            const logs = logsDir(clone);
-            const machine = async <T>(label: string, fn: () => Promise<T>): Promise<T> =>
-                withLock('machine', { kind: 'build', label: `${name} · ${label}` }, waitLog('the machine', log), fn);
+            // a step that fails took its disk too: the record keeps it
+            try {
+                const logs = logsDir(clone);
+                const machine = async <T>(label: string, fn: () => Promise<T>): Promise<T> =>
+                    withLock(
+                        'machine',
+                        { kind: 'build', label: `${name} · ${label}` },
+                        waitLog('the machine', log),
+                        fn,
+                    );
 
-            await machine('yarn install', () =>
-                step('yarn install', async () => {
-                    // every install, offline attempt included, runs with $PERF_AB_HOME/yarn-global (one store, and
-                    // writable from an agent's sandbox), whose mirror is seeded from yarn's own
-                    const seeded = seedMirror(yarnGlobalFolder());
-                    if (seeded) log(`   ${seeded} zips of ~/.yarn/berry/cache cloned into ${yarnGlobalFolder()}/cache`);
-                    const inst = await yarnInstall({
-                        repo: clone,
-                        node: node.bin,
-                        // the offline attempt too: one store for every install
-                        baseEnv: buildEnv({ YARN_NM_MODE: nmMode(), YARN_GLOBAL_FOLDER: yarnGlobalFolder() }),
-                        offlineFirst: !o.networkInstall,
-                        fallback: 'yn0080',
-                        attempts: 3,
-                        retry: 'transient',
-                        repairManifests: true,
-                        online: {
-                            YARN_GLOBAL_FOLDER: yarnGlobalFolder(),
-                            YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
-                            ...proxyEnv(),
-                        },
-                        seedFrom: [sharedYarnCache()],
-                        keepFetchedIn: sharedYarnCache(),
-                        logFile: online => path.join(logs, online ? 'install-network.log' : 'install.log'),
-                        log: line => log(`   ${line}`),
-                    });
-                    if (!inst.ok) throw new PrepError(`yarn install failed, see ${inst.logFile}`, 1);
-                }),
-            );
-            record.installedAt = new Date().toISOString();
-            writeRecord(record);
-            const yarn = yarnPathOf(clone);
-            const yarnStep = async (
-                label: string,
-                argv: string[],
-                env: Record<string, string | null>,
-                wsDir?: string,
-            ): Promise<void> => {
-                const script = argv.at(-1) ?? '';
-                if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), script)) {
-                    log(`${name}: ${label}: no "${script}" script at this revision, skipped`);
-
-                    return;
-                }
-                await machine(label, () =>
-                    step(label, async () => {
-                        const logFile = path.join(logs, `${label.replace(/[^\w.-]+/g, '-')}.log`);
-                        const stepEnv = buildEnv({});
-                        for (const [k, v] of Object.entries(env)) {
-                            if (v === null) delete stepEnv[k];
-                            else stepEnv[k] = v;
-                        }
-                        const r = await runLogged(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
-                            cwd: clone,
-                            env: stepEnv,
-                            logFile,
+                await machine('yarn install', () =>
+                    step('yarn install', async () => {
+                        // every install, offline attempt included, runs with $PERF_AB_HOME/yarn-global (one store, and
+                        // writable from an agent's sandbox), whose mirror is seeded from yarn's own
+                        const seeded = seedMirror(yarnGlobalFolder());
+                        if (seeded)
+                            log(`   ${seeded} zips of ~/.yarn/berry/cache cloned into ${yarnGlobalFolder()}/cache`);
+                        const inst = await yarnInstall({
+                            repo: clone,
+                            node: node.bin,
+                            // the offline attempt too: one store for every install
+                            baseEnv: buildEnv({ YARN_NM_MODE: nmMode(), YARN_GLOBAL_FOLDER: yarnGlobalFolder() }),
+                            offlineFirst: !o.networkInstall,
+                            fallback: 'yn0080',
+                            attempts: 3,
+                            retry: 'transient',
+                            repairManifests: true,
+                            online: {
+                                YARN_GLOBAL_FOLDER: yarnGlobalFolder(),
+                                YARN_NETWORK_CONCURRENCY: process.env.YARN_NETWORK_CONCURRENCY || '8',
+                                ...proxyEnv(),
+                            },
+                            seedFrom: [sharedYarnCache()],
+                            keepFetchedIn: sharedYarnCache(),
+                            logFile: online => path.join(logs, online ? 'install-network.log' : 'install.log'),
+                            log: line => log(`   ${line}`),
                         });
-                        if (r.code !== 0)
-                            throw new PrepError(`${label} failed (exit ${r.code}, see ${logFile}):\n${r.tail}`, 1);
+                        if (!inst.ok) throw new PrepError(`yarn install failed, see ${inst.logFile}`, 1);
                     }),
                 );
-            };
-            const prepped = new Set<string>();
-            for (const t of todo) {
-                const t0 = Date.now();
-                for (const p of TARGET_STEPS[t].prep) {
-                    if (prepped.has(p)) continue;
-                    for (const [label, argv, env, wsDir] of PREP[p]) await yarnStep(label, argv, env, wsDir);
-                    // PREP leaves out the guide (it clones the guide repo over the network), but a checkout that never
-                    // ran build:essential has none and the bundle imports it
-                    if (
-                        p === 'app-assets' &&
-                        !exists(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json'))
-                    )
-                        await yarnStep(
-                            'prep app-assets guide',
-                            ['workspace', '@app/app-assets', 'guide-pull-content'],
-                            {},
-                            '@app/app-assets',
-                        );
-                    prepped.add(p);
-                }
-                for (const [label, argv] of TARGET_STEPS[t].steps)
-                    await yarnStep(label, argv, PROFILES[profile].env[t]);
-                if (t === 'desktop') {
-                    // not a step of its own (callers estimate by steps), but its ~0.25 GiB is part of the clone's cost
-                    const before = freeBytes();
-                    await ensureElectron(clone, node.bin, path.join(logs, 'electron-install.log'), log);
-                    disk['electron binary'] = (disk['electron binary'] ?? 0) + before - freeBytes();
-                }
-                const out = outputsOf(clone, t);
-                out.check();
-                const files = out.dirs.flatMap(jsFilesUnder);
-                const commit = bundleCommit(files, t, PROFILES[profile].codesign);
-                if (commit !== o.sha)
-                    throw new PrepError(
-                        `the ${t} bundle names ${commit.slice(0, 10)}, but the clone is at ${o.sha.slice(0, 10)}`,
-                        1,
-                    );
-                record.targets[t] = {
-                    at: new Date().toISOString(),
-                    seconds: Math.round((Date.now() - t0) / 1000),
-                    commit,
-                    jsFiles: files.length,
-                    // a codesign build never has the automation tools
-                    toolsVersion: PROFILES[profile].codesign ? null : toolsVersionAt(clone),
-                };
+                record.installedAt = new Date().toISOString();
                 writeRecord(record);
-                log(`${name}: ${t} built in ${minutes(Date.now() - t0)}, bundle commit ${commit.slice(0, 10)}`);
-            }
-            await o.afterBuild?.(record);
+                const yarn = yarnPathOf(clone);
+                const yarnStep = async (
+                    label: string,
+                    argv: string[],
+                    env: Record<string, string | null>,
+                    wsDir?: string,
+                ): Promise<void> => {
+                    const script = argv.at(-1) ?? '';
+                    if (wsDir && !hasScript(clone, resolveAppDir(clone, wsDir), script)) {
+                        log(`${name}: ${label}: no "${script}" script at this revision, skipped`);
 
-            return record;
+                        return;
+                    }
+                    await machine(label, () =>
+                        step(label, async () => {
+                            const logFile = path.join(logs, `${label.replace(/[^\w.-]+/g, '-')}.log`);
+                            const stepEnv = buildEnv({});
+                            for (const [k, v] of Object.entries(env)) {
+                                if (v === null) delete stepEnv[k];
+                                else stepEnv[k] = v;
+                            }
+                            const r = await runLogged(node.bin, [yarn, ...resolveAppArgv(clone, argv)], {
+                                cwd: clone,
+                                env: stepEnv,
+                                logFile,
+                            });
+                            if (r.code !== 0)
+                                throw new PrepError(`${label} failed (exit ${r.code}, see ${logFile}):\n${r.tail}`, 1);
+                        }),
+                    );
+                };
+                const prepped = new Set<string>();
+                for (const t of todo) {
+                    const t0 = Date.now();
+                    for (const p of TARGET_STEPS[t].prep) {
+                        if (prepped.has(p)) continue;
+                        for (const [label, argv, env, wsDir] of PREP[p]) await yarnStep(label, argv, env, wsDir);
+                        // PREP leaves out the guide (it clones the guide repo over the network), but a checkout that never
+                        // ran build:essential has none and the bundle imports it
+                        if (
+                            p === 'app-assets' &&
+                            !exists(path.join(appPackage(clone, 'app-assets').dir, 'files', 'guide', 'index.json'))
+                        )
+                            await yarnStep(
+                                'prep app-assets guide',
+                                ['workspace', '@app/app-assets', 'guide-pull-content'],
+                                {},
+                                '@app/app-assets',
+                            );
+                        prepped.add(p);
+                    }
+                    for (const [label, argv] of TARGET_STEPS[t].steps)
+                        await yarnStep(label, argv, PROFILES[profile].env[t]);
+                    if (t === 'desktop') {
+                        // not a step of its own (callers estimate by steps), but its ~0.25 GiB is part of the clone's cost
+                        const before = freeBytes();
+                        await ensureElectron(clone, node.bin, path.join(logs, 'electron-install.log'), log);
+                        const electron = before - freeBytes();
+                        disk['electron binary'] = (disk['electron binary'] ?? 0) + electron;
+                        if (mine) mine.bytes += Math.max(0, electron);
+                    }
+                    const out = outputsOf(clone, t);
+                    out.check();
+                    const files = out.dirs.flatMap(jsFilesUnder);
+                    const commit = bundleCommit(files, t, PROFILES[profile].codesign);
+                    if (commit !== o.sha)
+                        throw new PrepError(
+                            `the ${t} bundle names ${commit.slice(0, 10)}, but the clone is at ${o.sha.slice(0, 10)}`,
+                            1,
+                        );
+                    record.targets[t] = {
+                        at: new Date().toISOString(),
+                        seconds: Math.round((Date.now() - t0) / 1000),
+                        commit,
+                        jsFiles: files.length,
+                        // a codesign build never has the automation tools
+                        toolsVersion: PROFILES[profile].codesign ? null : toolsVersionAt(clone),
+                    };
+                    writeRecord(record);
+                    log(`${name}: ${t} built in ${minutes(Date.now() - t0)}, bundle commit ${commit.slice(0, 10)}`);
+                }
+                await o.afterBuild?.(record);
+                noteUse(clone);
+
+                return record;
+            } catch (e) {
+                try {
+                    writeRecord(record);
+                } catch {
+                    // the build's own error says more (a full disk fails both)
+                }
+                throw e;
+            }
         },
     );
 };

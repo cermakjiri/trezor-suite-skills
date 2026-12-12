@@ -29,6 +29,7 @@ import { parseArgs } from 'node:util';
 import { isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, type Target, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import { LEASES, rebindLease, refreshLease, withLock } from './lock.ts';
+import { noteUse } from './session.ts';
 import {
     checkWork,
     onSignals,
@@ -455,6 +456,7 @@ const sideRecord = async (
     const s = w?.sides[side] ?? { sha: await resolveRev(w?.repo ?? repoOf(undefined), side), profile: 'e2e' as const };
     const record = find(s.sha, s.profile, [target]);
     if (!record) throw new PrepError(`no ${target} build of ${side}: suite-env build ${side} --target ${target}`, 2);
+    noteUse(record.clone);
 
     return { sha: s.sha, record };
 };

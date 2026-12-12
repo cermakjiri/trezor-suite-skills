@@ -289,6 +289,7 @@ final message lists the local files and says they are not on the PR.
 another session holds the emulator). Then check
 `git status -sb`: the branch is back and the tree is clean apart from the gitignored `tmp/` and build
 folders. Keep `WORK`: the builds make the next re-record a two-minute job. Last,
-`bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --yes` removes the shared clones unused for a day whose
-branch is gone (this PR's stay while it is open). Leave the upload browser
+`bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --session` lists what this session added to the shared homes and what of
+it goes: tell the user the total and suggest the removal unless more re-records are coming (`cleanup --session --yes`
+when they agree); then `cleanup --yes` removes the shared clones unused for a day whose branch is gone. Leave the upload browser
 open only if more uploads are coming, and say so, since its profile holds the user's session.

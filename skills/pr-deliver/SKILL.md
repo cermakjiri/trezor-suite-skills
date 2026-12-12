@@ -56,5 +56,7 @@ user asked for that action; never approve or merge.
 broke, commit, `check`, `push`, and watch again. A failure the change did not cause (an infrastructure hiccup, a test
 already failing on the base branch) goes to the user with its link, not into a fix.
 
-Once CI is green and nothing more is coming, `bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --yes`
-removes the shared clones (the check's among them) unused for a day whose branch is gone.
+Once CI is green and nothing more is coming, `bash ~/.claude/skills/suite-env/scripts/suite-env.sh cleanup --session` lists what this
+session added to the shared homes (the check's clone among it) and what of it goes: tell the user the total and suggest
+the removal, `cleanup --session --yes` when they agree. Then `cleanup --yes` removes the shared clones unused for a day
+whose branch is gone.

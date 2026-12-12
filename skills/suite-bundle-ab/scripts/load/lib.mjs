@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import * as locks from '../../../../shared/lock.ts';
+import { noteUse } from '../../../../shared/session.ts';
 
 // import.meta.url is this file's real path, so the sibling skill is found however this one was reached
 export const RIG = fileURLToPath(new URL('../../../suite-perf-ab/rig', import.meta.url));
@@ -74,6 +75,8 @@ export const cli = (options, usage) => {
             process.exit(2);
         }
     }
+    // the run's uses, for a session's share of the shared homes (shared/cleanup.ts --session)
+    if (typeof out.out === 'string') noteUse(path.resolve(out.out));
     return out;
 };
 

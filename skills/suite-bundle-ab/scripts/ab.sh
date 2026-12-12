@@ -73,6 +73,8 @@ done
 OUT="${OUT:-${TMPDIR:-/tmp}/suite-bundle-ab/$(date +%Y%m%d-%H%M%S)-$$}"
 case "$OUT" in /*) ;; *) OUT="$CALLER_PWD/$OUT" ;; esac
 mkdir -p "$OUT/orig" || exit 2
+# the session's share of the shared homes (shared/cleanup.ts --session) counts the runs it made
+shared_node session note "$OUT" || true
 LOG="$OUT/run.log"
 : > "$LOG"
 say() { echo "[$(date +%T)] $*" | tee -a "$LOG"; }

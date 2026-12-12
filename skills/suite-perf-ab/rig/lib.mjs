@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 // the run home, process liveness, the main checkout and the build Node are the suite-skills repo's shared/ helpers
 import { perfAbHome as home, alive } from '../../../shared/lock.ts';
 import { mainCheckout, nvmrcNode } from '../../../shared/worktree.ts';
+import { noteUse } from '../../../shared/session.ts';
 
 export { home, alive, mainCheckout, nvmrcNode };
 
@@ -113,6 +114,8 @@ export const loadRun = ref => {
     const file = path.join(dir, 'run.json');
     if (!exists(file))
         throw new Error(`no run.json in ${dir} — copy ${path.join(RIG, 'templates', 'run.json')} there first`);
+    // the session's share of the shared home (shared/cleanup.ts --session) counts the runs it used
+    noteUse(dir);
 
     return Object.assign(readJson(file), { dir, file });
 };

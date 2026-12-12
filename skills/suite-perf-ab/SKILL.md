@@ -212,6 +212,8 @@ synthetic vs emulator, sessions and k, the base SHA, the machine; never compare 
 
 ### 8. Clean up
 
+`cleanup.mjs --session` first: what this session added (its clones, its runs' app and profile folders), its total and
+what of it goes; tell the user and suggest the removal, `--session --yes` when they agree. Then
 `cleanup.mjs --auto --yes`: the cleanup every skill shares (`references/builds.md`) removes clones
 unused for a day whose branch is gone, never a run or one in use; without `--yes` it lists what would
 go and why. A run whose app folders and clones must outlive that: `cleanup.mjs --keep=<id>`. One

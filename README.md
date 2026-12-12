@@ -49,6 +49,8 @@ shared/
   tenv.ts                trezor-user-env: the one container (suite-tenv), up/down/regtest, websocket client, status
   worktree.ts            build preparation: app layout, .nvmrc Node, yarn install, message-system config, seeding
   builds.ts              the build cache: one clone per commit and profile, built in place, with provenance
+  cleanup.ts             disk housekeeping of the shared homes: the automatic rule, and one session's share (--session)
+  session.ts             the agent session a command runs in, and the sessions a run folder records
   suite-env.ts           suite-env's CLI: variant, build, launch (the Q1 take), device, backend, quit, status
   cdp.ts, app-keeper.ts  a minimal CDP client; the per-app CDP session that sets the automation tools' gate
   mock/                  trezor-suite's BlockbookMock served outside Playwright (a @playwright/test stub)

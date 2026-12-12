@@ -61,7 +61,11 @@ bash $E quit --work $W [--target web]
   waits for the port.
 - Every app quits by itself after `--minutes` (default 90). Quit it yourself as soon as you are done: other sessions
   wait for the port, the machine and the emulator.
-- At the end of the task, `bash $E cleanup --yes`: the cleanup every skill shares removes clones unused for a day
+- At the end of the task, `bash $E cleanup --session` first: what this session added to the shared homes, its total,
+  and what of it goes and why. A clone only this session needs goes, even one used just now or of an open PR (it
+  rebuilds in minutes); one in use, named by a KEEP or live run, used by another session or a person since, or at
+  develop's tip stays, and runs stay. Tell the user the total and suggest the removal; `bash $E cleanup --session --yes` once
+  they agree (unattended: follow its marks). Then `bash $E cleanup --yes`: the cleanup every skill shares removes clones unused for a day
   whose branch is gone (no open PR's head, no live branch's tip), never one in use or a run's data. Without `--yes` it
   lists what would go and why ([references/shared/environment.md](references/shared/environment.md), "The build
   cache").

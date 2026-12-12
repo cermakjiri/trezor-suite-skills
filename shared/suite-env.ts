@@ -13,6 +13,9 @@
  *   suite-env status --work W [--json]
  *   suite-env cleanup [--yes]          the shared cleanup rule (shared/cleanup.ts --auto): what goes and why; --yes
  *                                      removes it. Run it at the end of a task.
+ *   suite-env cleanup --session [--yes]   what this agent session added to the shared homes, and what of it goes
+ *                                      (shared/cleanup.ts --session); --yes removes that. At the end of a task, before
+ *                                      the rule: show it to the user and suggest the removal.
  *
  * WORK is a scratch dir under /private/tmp/claude… (the drivers' rule for their OUT, WORK/app-<target>).
  * Exit codes: 0 ok, 1 failed, 2 usage, 3 the port or a lock is someone else's, 4/5 lock problems (shared/lock.ts).
@@ -47,6 +50,7 @@ import {
     LEASES,
     type Ticket,
     acquireLease,
+    cloneOf,
     leaseHeldBy,
     lockStatus,
     markCloneUser,
@@ -847,6 +851,9 @@ export const startMock = async (o: {
     updateWork(o.work, o.repo, ww => {
         ww.backend = state;
     });
+    // it runs from the clone's node_modules: nobody may remove or rebuild the clone under it
+    const clone = cloneOf(o.checkout);
+    if (clone) markCloneUser(clone, b.pid, { kind: 'suite-env mock', work: o.work });
     log(`mock ${o.symbol} on ${state.url} (${String(state.source)}), calls in ${String(state.calls)}`);
 
     return state;
@@ -902,6 +909,8 @@ export const stopBackend = (work: string, log: Log = say): void => {
         return;
     }
     if (b.kind === 'mock' && b.pid && isAlive(b.pid)) process.kill(b.pid, 'SIGTERM');
+    const clone = b.kind === 'mock' && b.pid && typeof b.checkout === 'string' ? cloneOf(b.checkout) : null;
+    if (clone && b.pid) unmarkCloneUser(clone, b.pid);
     updateWork(work, w.repo, ww => {
         delete ww.backend;
     });
@@ -917,7 +926,7 @@ const USAGE = `usage: suite-env <command> (see the header of shared/suite-env.ts
   quit --work W [--target web|desktop]
   backend mock <symbol> --work W [--checkout DIR] [--minutes N] | backend regtest|real|stop|drop --work W
   status --work W [--json]
-  cleanup [--yes]`;
+  cleanup [--session] [--yes]`;
 
 const oneTarget = (v: string | undefined): Target => {
     const ts = parseTargets(v);
@@ -953,6 +962,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 checkout: { type: 'string' },
                 json: { type: 'boolean', default: false },
                 yes: { type: 'boolean', default: false },
+                session: { type: 'boolean', default: false },
             },
         });
     } catch (e) {
@@ -1130,8 +1140,17 @@ export const main = async (argv: string[]): Promise<number> => {
                 break;
             }
             case 'cleanup': {
-                const { autoCleanup } = await import('./cleanup.ts');
-                await autoCleanup({ yes: o.yes, repo: o.repo ? repoOf(o.repo) : undefined });
+                const { autoCleanup, sessionCleanup } = await import('./cleanup.ts');
+                const repo = o.repo ? repoOf(o.repo) : undefined;
+                if (o.session) {
+                    const { SESSION_ENV, sessionId } = await import('./session.ts');
+                    const session = sessionId();
+                    if (!session) throw new PrepError(`no session id: none of ${SESSION_ENV.join(', ')} is set`, 2);
+                    await sessionCleanup({ session, yes: o.yes, repo });
+
+                    return 0;
+                }
+                await autoCleanup({ yes: o.yes, repo });
 
                 return 0;
             }

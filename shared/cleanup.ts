@@ -38,12 +38,23 @@
  *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
  *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
  *               clones/ are copies no build reuses (above); electron/ and logs/ stay.
+ * A session's share (--session, at the end of a task): the clones it made, kept only while in use, named by a KEEP or
+ *   live run, used within a day by another session or a process with no session id (shared/session.ts records it as
+ *   `-`), used after the session's last use by something that recorded no use, named by a run active within a day that
+ *   another session used within a day (or that records no use), or at develop's tip (the base other sessions start
+ *   from); asked again under the clone's lock before it goes. The app and profile
+ *   folders of the runs it used and their suite-bundle-ab scratch go unless KEEP, a use or another session keeps them.
+ *   Its runs stay (outside its total); a clone another session made, and a folder made before the session used its
+ *   run, are left to the rule above.
  * Every removal goes to $PERF_AB_HOME/cleanup.log: time, kind, path, the free space it gave back, the reason.
  *
  * CLI:
  *   node cleanup.ts [--du]                        list: clones with their recorded real cost (--du: du's apparent size,
  *                                                 slow, and it counts blocks a clone shares again), runs, folders, locks
  *   node cleanup.ts --auto [--yes] [--repo DIR]   the rule: lists what it would remove and why; --yes removes it
+ *   node cleanup.ts --session [--session-id ID] [--yes]   what this agent session added (shared/session.ts): its total,
+ *                                                 and per clone, run and folder whether it goes and why; --yes removes
+ *                                                 what goes. A skill's final step shows it and suggests the removal
  *   node cleanup.ts --keep=<run> [--reason TEXT]  write runs/<run>/KEEP (suite-perf-ab's run, else suite-bundle-ab's)
  *   node cleanup.ts --clone=<name> [--run=<id>] [--force]       remove one clone
  *   node cleanup.ts --clones --older-than=<days> [--run=<id>] [--force]   remove clones unused for that long
@@ -76,6 +87,7 @@ import {
     staleReason,
     tryAcquire,
 } from './lock.ts';
+import { ANONYMOUS, SESSION_ENV, type SessionUses, sessionId, usesOf } from './session.ts';
 import { mainCheckout, worktreesYarnGlobal } from './worktree.ts';
 
 type Log = (line: string) => void;
@@ -398,21 +410,22 @@ const headOf = (c: string, r: BuildRecord | null, repo: string | null): string |
 
     return head;
 };
+const cloneInfo = (c: string, repo: string | null): CloneInfo => {
+    const record = readRecord(c);
+
+    return {
+        name: path.basename(c),
+        path: c,
+        record,
+        head: headOf(c, record, repo),
+        lastUsedMs: cloneLastUsed(c),
+        inUse: inUseText(cloneUsers(c), queue(`clone-${path.basename(c)}`)),
+    };
+};
 export const clones = (repo: string | null): CloneInfo[] =>
     ls(path.join(home(), 'clones'))
         .filter(c => fs.statSync(c).isDirectory())
-        .map(c => {
-            const record = readRecord(c);
-
-            return {
-                name: path.basename(c),
-                path: c,
-                record,
-                head: headOf(c, record, repo),
-                lastUsedMs: cloneLastUsed(c),
-                inUse: inUseText(cloneUsers(c), queue(`clone-${path.basename(c)}`)),
-            };
-        });
+        .map(c => cloneInfo(c, repo));
 /**
  * A commit's change as `git patch-id --verbatim` sums it (line numbers ignored, whitespace not: an amend may change only
  * whitespace); null for a merge, whose resolution a patch id does not see (diff-tree prints nothing for it), and for an
@@ -727,7 +740,8 @@ export const repoFor = (flag: string | undefined): string | null => {
 
 // ------------------------------------------------------------------ the plan and its removal
 export interface Item {
-    kind: 'clone' | 'hidden checkout' | 'app' | 'profile' | 'bundle clone' | 'run scratch';
+    /** a run is never removed: one is listed only in a session's share */
+    kind: 'clone' | 'hidden checkout' | 'app' | 'profile' | 'bundle clone' | 'run scratch' | 'run';
     path: string;
     name: string;
     decision: Decision;
@@ -897,12 +911,14 @@ const bundleItems = (
 const logFile = (): string => path.join(home(), 'cleanup.log');
 /**
  * Removes one path and logs it with the free space it gave back. A clone is removed under its `clone-<name>` lock,
- * taken without waiting, and only while no app serves it; returns false when it was busy.
+ * taken without waiting, only while no app serves it and `recheck` (asked under the lock) finds no reason to keep it;
+ * returns false when it was kept.
  */
 export const removePath = async (
     item: Pick<Item, 'kind' | 'path' | 'name'>,
     why: string,
     log: Log,
+    recheck?: () => string | null,
 ): Promise<boolean> => {
     // asynchronous: a clone's node_modules takes 10-15 s to remove, and the lock's heartbeat must keep beating
     const doIt = async (): Promise<void> => {
@@ -930,6 +946,12 @@ export const removePath = async (
         const users = cloneUsers(item.path);
         if (users.length) {
             log(`kept ${item.name}: in use by ${users.map(u => `pid ${u.pid}`).join(', ')}`);
+
+            return false;
+        }
+        const now = recheck?.();
+        if (now) {
+            log(`kept ${item.name}: ${now}`);
 
             return false;
         }
@@ -1059,6 +1081,320 @@ export const autoCleanup = async (
     return { items, removed, freedBytes, storeFiles };
 };
 
+// ------------------------------------------------------------------ one session's share
+export interface MineFacts {
+    inUse: string | null;
+    keptBy: string[];
+    /** live runs that name it: an app open, a plan or build running, a lease holder */
+    live: string[];
+    /** other sessions that used it within a day (ANONYMOUS: a process that records no session) */
+    others: string[];
+    /** a use after this session's last that nothing recorded, or null */
+    unnamed: string | null;
+    /** runs active within a day that name it and that not only this session used */
+    namedBy: string[];
+    /** why other work starts from it (develop's tip), or null */
+    base: string | null;
+}
+/**
+ * What a session made, at its end: removed unless something else still needs it. Unlike the automatic rule it keeps
+ * nothing for this session's own use within a day or for its branch: a session's clone of a PR head, a replay or a
+ * variant serves that session, and rebuilds in minutes.
+ */
+export const decideMine = (f: MineFacts): Decision => {
+    if (f.inUse) return { keep: true, why: `in use: ${f.inUse}` };
+    if (f.keptBy.length) return { keep: true, why: `KEEP in ${f.keptBy.join(', ')}` };
+    if (f.live.length) return { keep: true, why: `named by ${f.live.join(', ')}, live` };
+    if (f.others.length) {
+        const named = f.others.filter(id => id !== ANONYMOUS).length;
+        const who = [
+            named ? `${named} other session${named === 1 ? '' : 's'}` : '',
+            f.others.includes(ANONYMOUS) ? 'a process that records no session' : '',
+        ];
+
+        return { keep: true, why: `${who.filter(Boolean).join(' and ')} used it within a day` };
+    }
+    if (f.unnamed) return { keep: true, why: f.unnamed };
+    if (f.namedBy.length) return { keep: true, why: `named by ${f.namedBy.join(', ')}, active within a day` };
+    if (f.base) return { keep: true, why: f.base };
+
+    return { keep: false, why: 'only this session needs it' };
+};
+export interface ShareItem extends Item {
+    /** a clone: the real disk this session's steps took, as shared/builds.ts recorded it; a folder: du's size */
+    bytes: number | null;
+    /** whether bytes count toward the session's total: not for runs, nor for folders made before it used their run */
+    counted: boolean;
+    /** asked again under the clone's lock right before removing it: a reason to keep it now, or null */
+    recheck?: () => string | null;
+}
+const DEVELOP_TIP =
+    "develop's tip: other sessions' A/Bs start from it (the automatic rule removes it once develop moves and nobody used it for a day)";
+const MADE_BEFORE = 'made before this session used its run: the automatic rule decides';
+/** A use this close after a session's last recorded one is its own: every use is recorded within a minute. */
+const OWN_USE_SLACK_MS = 5 * 60000;
+const otherSessions = (uses: Map<string, SessionUses>, session: string, now: number): string[] =>
+    [...uses].filter(([id, u]) => id !== session && now - u.last < DAY_MS).map(([id]) => id);
+/** A clone's uses by session: its sessions file, and its build.json's record of each session's builds. */
+const cloneUses = (c: CloneInfo): Map<string, SessionUses> => {
+    const out = usesOf(c.path);
+    for (const [id, u] of Object.entries(c.record?.sessions ?? {})) {
+        const first = Date.parse(u.first);
+        const last = Date.parse(u.last);
+        if (Number.isNaN(first) || Number.isNaN(last)) continue;
+        const had = out.get(id);
+        out.set(id, had ? { first: Math.min(had.first, first), last: Math.max(had.last, last) } : { first, last });
+    }
+
+    return out;
+};
+/** Whether another session used a run within a day; a run that records no use at all may be anyone's. */
+const othersUse = (dir: string, session: string, now: number): boolean => {
+    const uses = usesOf(dir);
+
+    return !uses.size || otherSessions(uses, session, now).length > 0;
+};
+const mineCloneFacts = (
+    c: CloneInfo,
+    o: { session: string; rs: readonly RunInfo[]; now: number; tip: string | null },
+): MineFacts => {
+    const uses = cloneUses(c);
+    const mine = uses.get(o.session)?.last ?? 0;
+    const named = o.rs.filter(r => r.clones.has(c.name));
+
+    return {
+        inUse: c.inUse,
+        keptBy: named.filter(r => r.keep).map(r => r.id),
+        live: named.filter(r => r.live).map(r => r.id),
+        others: otherSessions(uses, o.session, o.now),
+        unnamed:
+            c.lastUsedMs > mine + OWN_USE_SLACK_MS
+                ? `used ${ago(o.now - c.lastUsedMs)} ago, after this session's last use, by something that recorded no use`
+                : null,
+        namedBy: named
+            .filter(r => o.now - r.lastActiveMs < DAY_MS && othersUse(r.dir, o.session, o.now))
+            .map(r => r.id),
+        base: c.head && c.head === o.tip ? DEVELOP_TIP : null,
+    };
+};
+/** When a folder was made (macOS records it; elsewhere its inode's last change). */
+const bornMs = (p: string): number => {
+    const st = fs.statSync(p);
+
+    return st.birthtimeMs || st.ctimeMs;
+};
+/**
+ * What one session added to the shared homes: the clones it made or built in (shared/builds.ts records each session's
+ * real disk), and the runs it used (shared/session.ts) with their app and profile folders and suite-bundle-ab's run
+ * scratch. What it made goes unless decideMine keeps it; runs stay, a clone another session made and a folder made
+ * before the session used its run are left to the automatic rule.
+ */
+export const sessionShare = (o: {
+    session: string;
+    repo: string | null;
+    now?: number;
+    /** origin/develop's commit; undefined: asked of the checkout */
+    developTip?: string | null;
+}): ShareItem[] => {
+    const now = o.now ?? Date.now();
+    const tip =
+        o.developTip !== undefined
+            ? o.developTip
+            : o.repo
+              ? gitIn(o.repo, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/develop'])
+              : null;
+    const rs = runs(o.repo);
+    const lines = commandLines();
+    const facts = { session: o.session, rs, now, tip };
+    const items: ShareItem[] = [];
+    for (const c of clones(o.repo)) {
+        const use = c.record?.sessions?.[o.session];
+        if (!c.record || !use) continue;
+        const seconds = Object.values(c.record.targets).reduce((sum, t) => sum + (t?.seconds ?? 0), 0);
+        const d = decideMine(mineCloneFacts(c, facts));
+        items.push({
+            kind: 'clone',
+            path: c.path,
+            name: c.name,
+            cost: cloneCost(c.record),
+            bytes: use.bytes,
+            counted: true,
+            decision:
+                c.record.madeBy !== o.session
+                    ? { keep: true, why: 'another session made it: the automatic rule decides' }
+                    : d.keep
+                      ? d
+                      : { keep: false, why: `${d.why} (its builds took ${(seconds / 60).toFixed(1)} min)` },
+            // the lock is ours then, and the users were checked: whether a use came meanwhile
+            recheck: () => {
+                const d2 = decideMine({ ...mineCloneFacts(cloneInfo(c.path, o.repo), facts), inUse: null });
+
+                return d2.keep ? d2.why : null;
+            },
+        });
+    }
+    const mine = new Map(rs.filter(r => usesOf(r.dir).has(o.session)).map(r => [r.id, r]));
+    for (const f of folders(rs, lines)) {
+        const r = f.run ? mine.get(f.run) : undefined;
+        if (!r) continue;
+        const uses = usesOf(r.dir);
+        const others = otherSessions(uses, o.session, now);
+        const before = bornMs(f.path) < (uses.get(o.session)?.first ?? now) - OWN_USE_SLACK_MS;
+        items.push({
+            kind: f.kind,
+            path: f.path,
+            name: `${f.kind === 'app' ? 'apps' : 'profiles'}/${path.basename(f.path)}`,
+            cost: null,
+            bytes: du(f.path),
+            // made since this session used the run, but maybe by another that used it too
+            counted: !before && !others.length,
+            decision: before
+                ? { keep: true, why: MADE_BEFORE }
+                : decideMine({
+                      inUse: f.inUse,
+                      keptBy: r.keep ? [r.id] : [],
+                      live: r.live ? [r.id] : [],
+                      others,
+                      unnamed: null,
+                      namedBy: [],
+                      base: null,
+                  }),
+        });
+    }
+    for (const r of mine.values())
+        items.push({
+            kind: 'run',
+            path: r.dir,
+            name: `runs/${r.id}`,
+            cost: null,
+            bytes: du(r.dir),
+            counted: false,
+            decision: { keep: true, why: 'runs stay: its measurements (a checkout hidden in it: the automatic rule)' },
+        });
+    for (const run of ls(path.join(bundleHome(), 'runs')).filter(d => usesOf(d).has(o.session))) {
+        const id = path.basename(run);
+        const uses = usesOf(run);
+        const others = otherSessions(uses, o.session, now);
+        const first = uses.get(o.session)?.first ?? now;
+        const keep = exists(path.join(run, 'KEEP'));
+        const busy = usedOnCommandLine(run, lines);
+        let scratch = 0;
+        for (const rel of BUNDLE_SCRATCH) {
+            const p = path.join(run, rel);
+            if (!exists(p)) continue;
+            const bytes = du(p);
+            scratch += bytes ?? 0;
+            const before = bornMs(p) < first - OWN_USE_SLACK_MS;
+            items.push({
+                kind: 'run scratch',
+                path: p,
+                name: `suite-bundle-ab/runs/${id}/${rel}`,
+                cost: null,
+                bytes,
+                counted: !before && !others.length,
+                decision: before
+                    ? { keep: true, why: MADE_BEFORE }
+                    : decideMine({
+                          inUse: busy ? 'a process uses its run' : null,
+                          keptBy: keep ? [`suite-bundle-ab/runs/${id}`] : [],
+                          live: [],
+                          others,
+                          unnamed: null,
+                          namedBy: [],
+                          base: null,
+                      }),
+            });
+        }
+        const total = du(run);
+        items.push({
+            kind: 'run',
+            path: run,
+            name: `suite-bundle-ab/runs/${id}`,
+            cost: null,
+            bytes: total === null ? null : total - scratch,
+            counted: false,
+            decision: { keep: true, why: 'runs stay: its reports and the JS it compared' },
+        });
+    }
+
+    return items;
+};
+const size = (bytes: number | null): string =>
+    bytes === null ? '?' : Math.abs(bytes) < 2 ** 30 ? `${Math.round(bytes / 2 ** 20)} MiB` : gib(bytes);
+export interface SessionResult {
+    session: string;
+    items: ShareItem[];
+    removed: ShareItem[];
+    /** the real disk of its clones' steps, and du of the folders it made */
+    addedBytes: number;
+    freedBytes: number;
+}
+/**
+ * The end of a session: what it added to the shared homes, what of it goes and why; with yes, removes that. Every
+ * skill's final step shows this to the user and suggests the removal.
+ */
+export const sessionCleanup = async (o: {
+    session: string;
+    yes?: boolean;
+    repo?: string | null;
+    log?: Log;
+    now?: number;
+    developTip?: string | null;
+}): Promise<SessionResult> => {
+    const log = o.log ?? say;
+    const before = exists(home()) ? freeBytes(home()) : 0;
+    const items = sessionShare({
+        session: o.session,
+        repo: o.repo === undefined ? repoFor(undefined) : o.repo,
+        now: o.now,
+        developTip: o.developTip,
+    });
+    const sum = (xs: ShareItem[]): number => xs.reduce((total, i) => total + (i.bytes ?? 0), 0);
+    const addedBytes = sum(items.filter(i => i.counted));
+    const removed: ShareItem[] = [];
+    const result = (freedBytes: number): SessionResult => ({
+        session: o.session,
+        items,
+        removed,
+        addedBytes,
+        freedBytes,
+    });
+    if (!items.length) {
+        log(`session ${o.session} added nothing the shared homes record`);
+
+        return result(0);
+    }
+    const runBytes = sum(items.filter(i => i.kind === 'run'));
+    log(
+        `session ${o.session} added ${size(addedBytes)} to the shared homes (a clone: the real disk its steps took; a folder: du)${runBytes ? `, besides ${size(runBytes)} in the runs it used, which stay` : ''}:`,
+    );
+    for (const i of items)
+        log(
+            `  ${i.decision.keep ? 'keep  ' : 'remove'}  ${i.kind.padEnd(11)} ${i.name.padEnd(48)} ${size(i.bytes).padStart(9)}${i.counted ? ' ' : '*'} ${i.decision.why}`,
+        );
+    if (items.some(i => !i.counted && i.kind !== 'run'))
+        log('  * not in the total: made before this session used its run, or its run is shared with another');
+    const gone = items.filter(i => !i.decision.keep);
+    if (!gone.length) {
+        log('nothing to remove');
+
+        return result(0);
+    }
+    if (!o.yes) {
+        log(`removing the ${gone.length} marked remove frees about ${size(sum(gone))}: --session --yes`);
+
+        return result(0);
+    }
+    for (const i of gone)
+        if (await removePath(i, `session ${o.session}: ${i.decision.why}`, log, i.recheck)) removed.push(i);
+    const freedBytes = exists(home()) ? freeBytes(home()) - before : 0;
+    log(
+        `removed ${removed.length} of ${gone.length}, ${size(freedBytes)} freed${removed.some(i => i.kind === 'clone') ? '; the yarn store files only they linked go with the automatic rule a day later' : ''}`,
+    );
+
+    return result(freedBytes);
+};
+
 // ------------------------------------------------------------------ the older, explicit modes
 /** Why a clone is kept by --clone/--clones without --force: another run pins it, or local branches are based on it. */
 const sharedWhy = (
@@ -1160,6 +1496,8 @@ export const main = async (argv: string[]): Promise<number> => {
             args: argv,
             options: {
                 auto: { type: 'boolean', default: false },
+                session: { type: 'boolean', default: false },
+                'session-id': { type: 'string' },
                 yes: { type: 'boolean', default: false },
                 du: { type: 'boolean', default: false },
                 keep: { type: 'string' },
@@ -1181,6 +1519,17 @@ export const main = async (argv: string[]): Promise<number> => {
     }
     const o = parsed.values;
     const repo = repoFor(o.repo);
+    if (o.session || o['session-id'] !== undefined) {
+        const session = o['session-id'] ?? sessionId();
+        if (!session) {
+            console.error(`no session id: none of ${SESSION_ENV.join(', ')} is set; pass --session-id=<id>`);
+
+            return 2;
+        }
+        await sessionCleanup({ session, yes: o.yes, repo });
+
+        return 0;
+    }
     if (o.auto) {
         await autoCleanup({ yes: o.yes, repo });
 

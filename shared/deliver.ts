@@ -40,6 +40,7 @@ import { isObj, isStr } from './guards.ts';
 import { type BuildRecord, build, buildEnv, find, replayOnto, runLogged } from './builds.ts';
 import { checkoutHere } from './e2e-run.ts';
 import { withLock } from './lock.ts';
+import { noteUse } from './session.ts';
 import { checkWork } from './suite-env.ts';
 import {
     PREP,
@@ -322,6 +323,7 @@ export const check = async (o: { work: string; from: string; dest: Destination; 
             log,
         }));
     const clone = record.clone;
+    noteUse(clone);
     state.clone = clone;
     const dir = deliverDir(o.work);
     fs.mkdirSync(dir, { recursive: true });

@@ -15,11 +15,15 @@ import {
     branchState,
     decideClone,
     decideFolder,
+    decideMine,
+    removePath,
     runOfFolder,
+    sessionCleanup,
     storeOrphans,
     uniqueWork,
 } from '../cleanup.ts';
 import { LEASES, releaseLease, takeLease } from '../lock.ts';
+import { noteUse } from '../session.ts';
 
 const NOW = Date.parse('2026-12-12T12:00:00Z');
 const H = 'a'.repeat(40);
@@ -242,6 +246,193 @@ describe('app and profile folders', () => {
         assert.equal(decideFolder({ lastUsedMs: old, inUse: 'pid 1', keptBy: null }, NOW).keep, true);
         assert.equal(decideFolder({ lastUsedMs: NOW - 3600000, inUse: null, keptBy: null }, NOW).keep, true);
         assert.equal(decideFolder({ lastUsedMs: old, inUse: null, keptBy: null }, NOW).keep, false);
+    });
+});
+
+describe('decideMine', () => {
+    const mine = { inUse: null, keptBy: [], live: [], others: [], unnamed: null, namedBy: [], base: null };
+    test('what only this session needs goes, though it was used just now and its branch is alive', () => {
+        assert.deepEqual(decideMine(mine), { keep: false, why: 'only this session needs it' });
+    });
+    test('use, KEEP, a live run, another session, a use no session recorded, an active run and a base keep it', () => {
+        assert.equal(decideMine({ ...mine, inUse: 'pid 1' }).why, 'in use: pid 1');
+        assert.equal(decideMine({ ...mine, keptBy: ['retro'] }).why, 'KEEP in retro');
+        assert.equal(decideMine({ ...mine, live: ['boot'] }).why, 'named by boot, live');
+        assert.equal(decideMine({ ...mine, others: ['b', 'c'] }).why, '2 other sessions used it within a day');
+        assert.equal(decideMine({ ...mine, unnamed: 'used by a person' }).why, 'used by a person');
+        assert.equal(decideMine({ ...mine, namedBy: ['cmp'] }).why, 'named by cmp, active within a day');
+        assert.deepEqual(decideMine({ ...mine, base: "develop's tip" }), { keep: true, why: "develop's tip" });
+    });
+});
+
+describe('--session on a home', () => {
+    let home = '';
+    const env = { ...process.env };
+    const S = 'session-a';
+    const O = 'session-b';
+    const GIB = 2 ** 30;
+    const HOUR = 3600000;
+    const iso = (msAgo: number): string => new Date(Date.now() - msAgo).toISOString();
+    const clone = (n: string, profile: string, madeBy: string, sessions: Record<string, number>): string => {
+        const name = `${n.repeat(12)}.${profile}`;
+        const dir = path.join(home, 'clones', name);
+        fs.mkdirSync(path.join(dir, '.suite-build'), { recursive: true });
+        fs.writeFileSync(
+            path.join(dir, '.suite-build', 'build.json'),
+            JSON.stringify({
+                v: 1,
+                name,
+                sha: n.repeat(40),
+                profile,
+                env: { web: {}, desktop: {} },
+                repo: '/nonexistent',
+                clone: dir,
+                node: null,
+                madeBy,
+                sessions: Object.fromEntries(
+                    Object.entries(sessions).map(([id, ago]) => [id, { bytes: GIB, first: iso(ago), last: iso(ago) }]),
+                ),
+                targets: {
+                    web: { at: iso(0), seconds: 120, commit: n.repeat(40), jsFiles: 1, toolsVersion: null },
+                },
+            }),
+        );
+
+        return dir;
+    };
+    const run = (root: string, id: string, by: string[], files: Record<string, string>, at = Date.now()): string => {
+        const dir = path.join(root, 'runs', id);
+        for (const [f, text] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+            fs.writeFileSync(path.join(dir, f), text);
+        }
+        for (const s of by) noteUse(dir, s, at);
+
+        return dir;
+    };
+    before(() => {
+        home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-cleanup-test-'));
+        Object.assign(process.env, {
+            PERF_AB_HOME: home,
+            BUNDLE_AB_HOME: path.join(home, 'bundle'),
+            PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
+            TENV_EMULATOR_LOCK: path.join(home, 'emulator.lock'),
+        });
+    });
+    after(() => {
+        process.env = env;
+        fs.rmSync(home, { recursive: true, force: true });
+    });
+    test('lists what the session added; --yes removes what only it needs, never its runs or what others use', async () => {
+        const alone = clone('1', 'e2e', S, { [S]: 0 });
+        clone('2', 'e2e', S, { [S]: 0, [O]: 2 * HOUR });
+        clone('3', 'release', S, { [S]: 0 });
+        clone('4', 'e2e', O, { [O]: 0, [S]: 0 });
+        const kept = clone('5', 'e2e', S, { [S]: 0 });
+        clone('6', 'e2e', O, { [O]: 0 });
+        // its build.json was written after this session's last recorded use: someone without a session id
+        clone('7', 'e2e', S, { [S]: 2 * HOUR });
+        const shared = clone('8', 'e2e', S, { [S]: 0 });
+        // a person reused it from a terminal
+        noteUse(clone('9', 'e2e', S, { [S]: 0 }), null);
+        // made for a run another session started two days ago
+        const resumed = clone('a', 'e2e', S, { [S]: 0 });
+        // the session's own run naming its clone keeps nothing; a run nobody recorded, active now, does
+        const mineRun = run(home, 'mine', [S], { 'run.json': JSON.stringify({ sides: { A: { clone: alone } } }) });
+        run(home, 'retro', [S], { 'run.json': JSON.stringify({ sides: { A: { clone: kept } } }), KEEP: '' });
+        run(home, 'cmp', [], { 'run.json': JSON.stringify({ sides: { A: { clone: shared } } }) });
+        const r2 = run(
+            home,
+            'resumed',
+            [O],
+            { 'run.json': JSON.stringify({ sides: { A: { clone: resumed } } }) },
+            Date.now() - 2 * DAY_MS,
+        );
+        noteUse(r2, S);
+        for (const f of ['apps/mine-A', 'profiles/mine-web-B', 'apps/retro-A', 'apps/cmp-A', 'apps/old-A'])
+            fs.mkdirSync(path.join(home, f), { recursive: true });
+        // its app folder is older than this session's first use of the run
+        run(home, 'old', [S], { 'run.json': '{}' }, Date.now() + 2 * HOUR);
+        const bundle = path.join(home, 'bundle');
+        const ab = run(bundle, 'mine-ab', [S], { 'report.md': 'r', 'babel-cache/x': 'x'.repeat(4096) });
+        run(bundle, 'other-ab', [O], { 'babel-cache/x': 'x' });
+        const go = (yes: boolean) =>
+            sessionCleanup({ session: S, yes, repo: null, developTip: '3'.repeat(40), log: () => undefined });
+
+        const dry = await go(false);
+        assert.deepEqual(dry.removed, []);
+        const why = Object.fromEntries(
+            dry.items.map(i => [i.name, `${i.decision.keep ? 'keep' : 'remove'}: ${i.decision.why}`]),
+        );
+        assert.deepEqual(Object.keys(why).sort(), [
+            '111111111111.e2e',
+            '222222222222.e2e',
+            '333333333333.release',
+            '444444444444.e2e',
+            '555555555555.e2e',
+            '777777777777.e2e',
+            '888888888888.e2e',
+            '999999999999.e2e',
+            'aaaaaaaaaaaa.e2e',
+            'apps/mine-A',
+            'apps/old-A',
+            'apps/retro-A',
+            'profiles/mine-web-B',
+            'runs/mine',
+            'runs/old',
+            'runs/resumed',
+            'runs/retro',
+            'suite-bundle-ab/runs/mine-ab',
+            'suite-bundle-ab/runs/mine-ab/babel-cache',
+        ]);
+        assert.equal(why['111111111111.e2e'], 'remove: only this session needs it (its builds took 2.0 min)');
+        assert.equal(why['222222222222.e2e'], 'keep: 1 other session used it within a day');
+        assert.match(why['333333333333.release'] ?? '', /^keep: develop's tip/);
+        assert.match(why['444444444444.e2e'] ?? '', /^keep: another session made it/);
+        assert.equal(why['555555555555.e2e'], 'keep: KEEP in retro');
+        assert.match(why['777777777777.e2e'] ?? '', /^keep: used 0\.0 h ago, after this session's last use/);
+        assert.equal(why['999999999999.e2e'], 'keep: a process that records no session used it within a day');
+        assert.match(why['aaaaaaaaaaaa.e2e'] ?? '', /^remove: only this session needs it/);
+        assert.equal(why['888888888888.e2e'], 'keep: named by cmp, active within a day');
+        assert.equal(why['apps/retro-A'], 'keep: KEEP in retro');
+        assert.match(why['apps/old-A'] ?? '', /^keep: made before this session used its run/);
+        assert.match(why['runs/mine'] ?? '', /^keep: runs stay/);
+        // nine clones' recorded GiB; runs and the folder made before it are not counted
+        assert.ok(dry.addedBytes >= 9 * GIB && dry.addedBytes < 10 * GIB, String(dry.addedBytes));
+
+        // a use between the plan and the removal keeps the clone
+        assert.equal(
+            await removePath(
+                { kind: 'clone', path: alone, name: 'x' },
+                'test',
+                () => undefined,
+                () => 'used meanwhile',
+            ),
+            false,
+        );
+        assert.ok(fs.existsSync(alone));
+
+        const r = await go(true);
+        assert.deepEqual(r.removed.map(i => i.name).sort(), [
+            '111111111111.e2e',
+            'aaaaaaaaaaaa.e2e',
+            'apps/mine-A',
+            'profiles/mine-web-B',
+            'suite-bundle-ab/runs/mine-ab/babel-cache',
+        ]);
+        assert.ok(!fs.existsSync(alone) && !fs.existsSync(path.join(ab, 'babel-cache')));
+        for (const p of [
+            kept,
+            shared,
+            mineRun,
+            path.join(ab, 'report.md'),
+            path.join(home, 'apps/retro-A'),
+            path.join(home, 'apps/cmp-A'),
+            path.join(home, 'apps/old-A'),
+            path.join(home, 'clones', `${'6'.repeat(12)}.e2e`),
+            path.join(bundle, 'runs', 'other-ab', 'babel-cache'),
+        ])
+            assert.ok(fs.existsSync(p), p);
     });
 });
 
