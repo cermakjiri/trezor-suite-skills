@@ -8,6 +8,8 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { after, describe, test } from 'node:test';
 
+import type { Profile } from '../builds.ts';
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-suite-env-test-'));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 process.env.PERF_AB_HOME = path.join(dir, 'home');
@@ -149,14 +151,14 @@ describe('the build cache', () => {
         fs.mkdirSync(d, { recursive: true });
         fs.writeFileSync(path.join(d, 'build.json'), JSON.stringify(record));
     };
-    const record = (s: string, profile: string, targets: object) => ({
+    const record = (s: string, profile: Profile, targets: object) => ({
         v: 1,
-        name: builds.cloneName(s, profile as 'e2e'),
+        name: builds.cloneName(s, profile),
         sha: s,
         profile,
         env: { web: {}, desktop: {} },
         repo: '/r',
-        clone: path.join(builds.clonesRoot(), builds.cloneName(s, profile as 'e2e')),
+        clone: path.join(builds.clonesRoot(), builds.cloneName(s, profile)),
         node: '24.8.0',
         targets,
     });
@@ -248,7 +250,7 @@ describe('WORK', () => {
         });
         const got = env.readWork(w);
         assert.equal(got?.sides.base?.sha, sha('1'));
-        assert.equal(got?.backend?.kind, 'regtest');
+        assert.equal(got.backend?.kind, 'regtest');
     });
     test('seeds are names or phrases, and only their names are kept', () => {
         assert.equal(env.resolveSeed(undefined), 'mnemonic_all');

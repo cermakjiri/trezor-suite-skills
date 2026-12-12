@@ -749,10 +749,10 @@ export const main = async (argv: string[]): Promise<number> => {
                     target,
                     models,
                     repeat,
-                    grep: o.grep,
+                    ...(o.grep !== undefined ? { grep: o.grep } : {}),
                     from,
                     files,
-                    label: o.label,
+                    ...(o.label !== undefined ? { label: o.label } : {}),
                 });
                 say(summaryText(s));
 

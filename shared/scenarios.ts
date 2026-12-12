@@ -434,7 +434,9 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
         if (new RegExp(`['"]${type}['"]`).test(diffText)) networks.add(sym);
     out.push('## States', '', `Networks the diff mentions: ${[...networks].join(', ') || 'none'}`, '');
     try {
-        const states: SuiteState[] = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo }));
+        const states: SuiteState[] = await loadStates(
+            statesCheckout({ ...(o.suite !== undefined ? { suite: o.suite } : {}), work: o.work, repo }),
+        );
         for (const s of states)
             out.push(
                 `- \`${s.name}\` ${s.networks.some(n => networks.has(n)) || (networks.has('evm') && s.networks.some(n => ['eth', 'pol'].includes(n))) ? '(matches) ' : ''}· ${s.networks.join(',')} · ${s.backend.kind} · ${s.description}`,
@@ -516,7 +518,7 @@ export const explore = async (o: {
         target: o.target,
         mode: scenario.mode,
         side: o.side,
-        suite: o.suite,
+        ...(o.suite !== undefined ? { suite: o.suite } : {}),
         minutes: 60,
         log,
     });
@@ -530,7 +532,13 @@ export const explore = async (o: {
     ]);
     // the WORK may still run another state's mock: only a mock the state uses has start-up syncs to wait out
     const w = readWork(o.work);
-    const states = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo: w?.repo }));
+    const states = await loadStates(
+        statesCheckout({
+            ...(o.suite !== undefined ? { suite: o.suite } : {}),
+            work: o.work,
+            ...(w?.repo !== undefined ? { repo: w.repo } : {}),
+        }),
+    );
     if (states.find(x => x.name === scenario.state)?.backend.kind === 'mock') await settle(o.work, log);
     await observe(['mark', 'start', '--work', o.work, '--target', o.target]);
     log(`\nExploring ${o.id} on ${o.side} (${o.target}). Do, with the MCP (suite-drive):`);
@@ -658,7 +666,13 @@ export const check = async (o: { work: string; suite?: string; log?: Log }): Pro
     const log = o.log ?? say;
     const file = readScenarios(o.work);
     const w = readWork(o.work);
-    const states = await loadStates(statesCheckout({ suite: o.suite, work: o.work, repo: w?.repo }));
+    const states = await loadStates(
+        statesCheckout({
+            ...(o.suite !== undefined ? { suite: o.suite } : {}),
+            work: o.work,
+            ...(w?.repo !== undefined ? { repo: w.repo } : {}),
+        }),
+    );
     const problems: string[] = [];
     for (const s of file.scenarios) {
         const state = states.find(x => x.name === s.state);
@@ -734,16 +748,22 @@ export const main = async (argv: string[]): Promise<number> => {
         switch (cmd ?? '') {
             case 'context':
                 if (!arg || !/^\d+$/.test(arg)) break;
-                await context({ work, pr: Number(arg), suite: o.suite });
+                await context({ work, pr: Number(arg), ...(o.suite !== undefined ? { suite: o.suite } : {}) });
 
                 return 0;
             case 'check':
-                await check({ work, suite: o.suite });
+                await check({ work, ...(o.suite !== undefined ? { suite: o.suite } : {}) });
 
                 return 0;
             case 'explore':
                 if (!arg) break;
-                await explore({ work, id: arg, side: side(), target: target(), suite: o.suite });
+                await explore({
+                    work,
+                    id: arg,
+                    side: side(),
+                    target: target(),
+                    ...(o.suite !== undefined ? { suite: o.suite } : {}),
+                });
 
                 return 0;
             case 'record':

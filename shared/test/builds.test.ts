@@ -55,12 +55,20 @@ describe('rankSources', () => {
 });
 
 describe('projectNeed', () => {
-    const rec = (kind: 'main' | 'clone', lockLines: number, bytes: number, at: string): BuildRecord =>
-        ({
-            installedAt: at,
-            source: { kind, from: 'x', lockLines },
-            diskBytes: { 'yarn install': bytes },
-        }) as unknown as BuildRecord;
+    const rec = (kind: 'main' | 'clone', lockLines: number, bytes: number, at: string): BuildRecord => ({
+        v: 1,
+        name: 'aaaaaaaaaaaa.e2e',
+        sha: 'a'.repeat(40),
+        profile: 'e2e',
+        env: { web: {}, desktop: {} },
+        repo: '/r',
+        clone: '/clones/aaaaaaaaaaaa.e2e',
+        node: '24.8.0',
+        targets: {},
+        installedAt: at,
+        source: { kind, from: 'x', lockLines },
+        diskBytes: { 'yarn install': bytes },
+    });
     test('the most a recent clone of the same kind took, +25 %, never under 10 GiB', () => {
         const records = [
             rec('main', 300, 9 * GiB, '2026-12-11T10:00:00Z'),

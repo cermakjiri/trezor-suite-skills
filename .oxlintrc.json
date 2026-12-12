@@ -36,7 +36,15 @@
         "typescript/no-non-null-assertion": "error",
         "typescript/switch-exhaustiveness-check": "error",
         "typescript/no-unnecessary-type-arguments": "error",
-        "typescript/no-unnecessary-type-assertion": "error"
+        "typescript/no-unnecessary-type-assertion": "error",
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unsafe-call": "error",
+        "typescript/no-unsafe-member-access": "error",
+        "typescript/no-unsafe-return": "error",
+        "typescript/no-unsafe-argument": "error",
+        "typescript/no-unsafe-type-assertion": "error",
+        "typescript/no-unnecessary-condition": "error",
+        "typescript/require-await": "error"
       }
     },
     {

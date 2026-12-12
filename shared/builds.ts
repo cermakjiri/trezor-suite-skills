@@ -454,12 +454,13 @@ export const bridgePortVariant = (repo: string, sha: string, port: number): stri
                     .filter(Boolean)
                     .map(l => ({ file: l.slice(sha.length + 1), text }));
             });
-            if (hits.length !== 1)
+            const [hit] = hits;
+            if (!hit || hits.length !== 1)
                 throw new PrepError(
                     `bridge port variant of ${sha.slice(0, 12)}: ${place.what} is ${hits.length ? `in ${hits.length} files (${hits.map(h => h.file).join(', ')})` : 'in no file'}; the rewrite needs exactly one`,
                     1,
                 );
-            const [{ file, text }] = hits as [{ file: string; text: (p: number) => string }];
+            const { file, text } = hit;
             const before = raw(['show', `${sha}:${file}`]);
             const from = text(DEFAULT_BRIDGE_PORT);
             if (before.split(from).length !== 2)
@@ -935,7 +936,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
             return r;
         });
-    const step = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+    const step = async <T>(label: string, fn: () => Promise<T> | T): Promise<T> => {
         const r = await callerStep(label, async () => {
             const before = freeBytes();
             try {
@@ -994,7 +995,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 previous?.sha === o.sha &&
                 previous.node === nodeOf().version &&
                 (!!previous.installedAt || Object.keys(previous.targets).length > 0);
-            if (!todo.length && installed && previous) {
+            if (!todo.length && installed) {
                 log(`${name}: ${o.targets.length ? o.targets.join(' and ') : 'install'} cached`);
                 // a session's use is recorded (it is also the clone's last use, shared/cleanup.ts)
                 const used = sid ? { ...previous, sessions } : previous;
@@ -1037,7 +1038,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 const src = source;
                 try {
                     await checkFreeSpace(projectNeed(src, list()), log, { cleanup: false });
-                    await step('clone', async () => {
+                    await step('clone', () => {
                         log(
                             `${name}: cloning ${src.kind === 'main' ? `the main checkout ${repo}` : `the clone ${src.from}`} (yarn.lock ${src.lockLines === 0 ? 'the same' : src.lockLines === null ? 'differs' : `${src.lockLines} lines off`})`,
                         );
@@ -1087,6 +1088,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
             );
             // the session that copies the clone made it, or that completes one whose first build left no record
             const madeBy = source || !previous ? sid : (previous.madeBy ?? null);
+            const resolvedSource = source ?? previous?.source;
             const record: BuildRecord = {
                 v: 1,
                 name,
@@ -1097,7 +1099,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 clone,
                 node: node.version,
                 ...(o.rebased ? { rebased: o.rebased } : {}),
-                ...((source ?? previous?.source) ? { source: source ?? previous?.source } : {}),
+                ...(resolvedSource ? { source: resolvedSource } : {}),
                 diskBytes: disk,
                 ...(madeBy ? { madeBy } : {}),
                 sessions,
@@ -1253,7 +1255,7 @@ export const remove = async (name: string, log: Log = say): Promise<void> => {
         throw new PrepError(`not a clone name: ${name}`, 2);
     const clone = path.join(clonesRoot(), name);
     if (!exists(clone)) throw new PrepError(`no clone ${name}`, 1);
-    await withLock(`clone-${name}`, { kind: 'rm', label: `rm ${name}` }, {}, async () => {
+    await withLock(`clone-${name}`, { kind: 'rm', label: `rm ${name}` }, {}, () => {
         const users = cloneUsers(clone);
         if (users.length) throw new PrepError(`${name} is serving an app (pid ${users.map(u => u.pid).join(', ')})`, 1);
         fs.rmSync(clone, { recursive: true, force: true });

@@ -79,7 +79,7 @@ describe('the seed payload', () => {
         assert.equal(devices[1]?.instance, 1);
         assert.equal(selectedDevice, devices[0]);
         assert.equal(accounts.length, 5);
-        assert.equal(accounts[1]?.deviceState, devices[1]?.state.staticSessionId);
+        assert.equal(accounts[1]?.deviceState, devices[1].state.staticSessionId);
         assert.deepEqual(
             accounts.slice(2).map(a => a.index),
             [1, 2, 3],

@@ -1066,7 +1066,11 @@ export const autoCleanup = async (
 ): Promise<AutoResult> => {
     const log = o.log ?? say;
     const before = exists(home()) ? freeBytes(home()) : 0;
-    const items = plan({ repo: o.repo, now: o.now, remote: o.remote });
+    const items = plan({
+        ...(o.repo !== undefined ? { repo: o.repo } : {}),
+        ...(o.now !== undefined ? { now: o.now } : {}),
+        ...(o.remote !== undefined ? { remote: o.remote } : {}),
+    });
     const removed: Item[] = [];
     for (const it of items.filter(i => !i.decision.keep)) {
         if (!o.yes) {
@@ -1226,7 +1230,7 @@ export const sessionShare = (o: {
     for (const c of clones(o.repo)) {
         const use = c.record?.sessions?.[o.session];
         if (!c.record || !use) continue;
-        const seconds = Object.values(c.record.targets).reduce((sum, t) => sum + (t?.seconds ?? 0), 0);
+        const seconds = Object.values(c.record.targets).reduce((sum, t) => sum + t.seconds, 0);
         const d = decideMine(mineCloneFacts(c, facts));
         items.push({
             kind: 'clone',
@@ -1362,8 +1366,8 @@ export const sessionCleanup = async (o: {
     const items = sessionShare({
         session: o.session,
         repo: o.repo === undefined ? repoFor(undefined) : o.repo,
-        now: o.now,
-        developTip: o.developTip,
+        ...(o.now !== undefined ? { now: o.now } : {}),
+        ...(o.developTip !== undefined ? { developTip: o.developTip } : {}),
     });
     const sum = (xs: ShareItem[]): number => xs.reduce((total, i) => total + (i.bytes ?? 0), 0);
     const addedBytes = sum(items.filter(i => i.counted));
@@ -1573,7 +1577,12 @@ export const main = async (argv: string[]): Promise<number> => {
 
             return 2;
         }
-        await removeClone(c, '(--clone)', { rs, run: o.run, force: o.force, repo }, say);
+        await removeClone(
+            c,
+            '(--clone)',
+            { rs, ...(o.run !== undefined ? { run: o.run } : {}), force: o.force, repo },
+            say,
+        );
 
         return 0;
     }
@@ -1587,7 +1596,12 @@ export const main = async (argv: string[]): Promise<number> => {
         for (const c of clones(repo)) {
             const age = (Date.now() - c.lastUsedMs) / DAY_MS;
             if (age >= days)
-                await removeClone(c, `(${age.toFixed(1)} days)`, { rs, run: o.run, force: o.force, repo }, say);
+                await removeClone(
+                    c,
+                    `(${age.toFixed(1)} days)`,
+                    { rs, ...(o.run !== undefined ? { run: o.run } : {}), force: o.force, repo },
+                    say,
+                );
         }
 
         return 0;

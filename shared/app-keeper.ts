@@ -116,7 +116,12 @@ if (import.meta.main) {
     const pidFile = path.join(v.out, 'keeper.pid');
     fs.writeFileSync(pidFile, String(process.pid));
     try {
-        await keep({ port, init: v.init, block: v.block, navigate: v.navigate });
+        await keep({
+            port,
+            init: v.init,
+            block: v.block,
+            ...(v.navigate !== undefined ? { navigate: v.navigate } : {}),
+        });
     } catch (e) {
         console.error(`FATAL: ${errorMessage(e)}`);
         process.exitCode = 1;

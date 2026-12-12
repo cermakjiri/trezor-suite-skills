@@ -219,9 +219,9 @@ export interface SeedDevice {
     name: string;
     availableTranslations: never[];
     useEmptyPassphrase: boolean;
-    remember: true;
-    connected: false;
-    available: false;
+    remember: boolean;
+    connected: boolean;
+    available: boolean;
     instance?: number;
     ts: number;
     buttonRequests: never[];
@@ -541,14 +541,14 @@ const prepareBackend = async (o: ApplyOptions, w: Work, state: SuiteState, clone
         const outlives = !!mock?.endsAt && Date.parse(mock.endsAt) > Date.now() + o.minutes * 60000;
         // another network's mock is replaced when no app of this WORK uses it
         const otherSymbol = !!mock && mock.symbol !== state.backend.symbol && !Object.keys(w.apps).length;
-        if (mock && (!isAlive(mock.pid ?? 0) || !outlives || otherSymbol)) {
+        if (mock && (!isAlive(mock.pid) || !outlives || otherSymbol)) {
             log(
                 otherSymbol
                     ? `the WORK's mock serves ${String(mock.symbol)}, the state needs ${state.backend.symbol}: replacing it`
                     : "the WORK's mock is gone or ends before this app would: starting a new one",
             );
             stopBackend(o.work, () => {});
-            w.backend = undefined;
+            delete w.backend;
         }
         if (w.backend?.kind !== 'mock')
             await startMock({
@@ -645,7 +645,12 @@ export const apply = async (o: ApplyOptions): Promise<StateCheck> => {
     if (!record)
         throw new PrepError(`no ${o.target} build of ${o.side}: suite-env build ${o.side} --target ${o.target}`, 2);
     const states = await loadStates(
-        statesCheckout({ suite: o.suite, work: o.work, clone: record.clone, repo: w.repo }),
+        statesCheckout({
+            ...(o.suite !== undefined ? { suite: o.suite } : {}),
+            work: o.work,
+            clone: record.clone,
+            repo: w.repo,
+        }),
     );
     const state = states.find(s => s.name === o.name);
     if (!state) throw new PrepError(`no state ${o.name}; there are ${states.map(s => s.name).join(', ')}`, 2);
@@ -735,11 +740,13 @@ export const main = async (argv: string[]): Promise<number> => {
         switch (cmd ?? '') {
             case 'list': {
                 const w = o.work ? readWork(checkWork(o.work)) : null;
+                const workArg = o.work ? checkWork(o.work) : undefined;
+                const repoArg = w?.repo ?? (o.repo ? repoOf(o.repo) : undefined);
                 const states = await loadStates(
                     statesCheckout({
-                        suite: o.suite,
-                        work: o.work ? checkWork(o.work) : undefined,
-                        repo: w?.repo ?? (o.repo ? repoOf(o.repo) : undefined),
+                        ...(o.suite !== undefined ? { suite: o.suite } : {}),
+                        ...(workArg !== undefined ? { work: workArg } : {}),
+                        ...(repoArg !== undefined ? { repo: repoArg } : {}),
                     }),
                 );
                 if (o.json) say(JSON.stringify(states, null, 2));
@@ -767,7 +774,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     target,
                     mode,
                     side: o.side ?? 'pr',
-                    suite: o.suite,
+                    ...(o.suite !== undefined ? { suite: o.suite } : {}),
                     minutes,
                 });
                 say(

@@ -5,7 +5,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -97,18 +96,31 @@ before(async () => {
                     return;
                 }
                 if (opcode !== 1) continue;
-                const msg = JSON.parse(payload.toString()) as { id: string; type: string; from?: string };
-                seen.push({ type: msg.type, from: String(req.headers['x-from'] ?? ''), at: Date.now() });
-                socket.write(frame(JSON.stringify({ id: msg.id, success: true, response: msg.type })));
+                const raw: unknown = JSON.parse(payload.toString());
+                if (
+                    typeof raw !== 'object' ||
+                    raw === null ||
+                    !('id' in raw) ||
+                    !('type' in raw) ||
+                    typeof raw.id !== 'string' ||
+                    typeof raw.type !== 'string'
+                )
+                    continue;
+                seen.push({ type: raw.type, from: String(req.headers['x-from'] ?? ''), at: Date.now() });
+                socket.write(frame(JSON.stringify({ id: raw.id, success: true, response: raw.type })));
             }
         });
         socket.on('error', () => {});
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    port = (server.address() as AddressInfo).port;
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== 'string');
+    port = addr.port;
     const spare = http.createServer();
     await new Promise<void>(resolve => spare.listen(0, '127.0.0.1', resolve));
-    closedPort = (spare.address() as AddressInfo).port;
+    const spareAddr = spare.address();
+    assert.ok(spareAddr && typeof spareAddr !== 'string');
+    closedPort = spareAddr.port;
     await new Promise<void>(resolve => spare.close(() => resolve()));
 });
 after(() => server.close());

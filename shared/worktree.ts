@@ -339,7 +339,7 @@ export const spawnStep = (cmd: string, argv: string[], o: SpawnOptions): ChildPr
         });
         for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
             process.on(s, () => {
-                if (process.listenerCount(s) === 1) process.exit(128 + (os.constants.signals[s] ?? 1));
+                if (process.listenerCount(s) === 1) process.exit(128 + os.constants.signals[s]);
             });
     }
     const child = spawn(cmd, argv, { ...o, detached: true });
@@ -586,7 +586,7 @@ export const messageSystem = async (o: {
         return 'ok';
     }
     const r = await runYarn(
-        { repo: o.repo, node: o.node, env: { IS_CODESIGN_BUILD: null } },
+        { repo: o.repo, ...(o.node !== undefined ? { node: o.node } : {}), env: { IS_CODESIGN_BUILD: null } },
         argv,
         {},
         o.logFile ?? null,
@@ -603,7 +603,7 @@ export const gitFetch = async (repo: string, args: string[], { attempts = 6, log
     for (let i = 1; ; i++) {
         const r = spawnSync('git', ['-c', 'core.fsmonitor=false', 'fetch', ...args], { cwd: repo, encoding: 'utf8' });
         if (r.status === 0) return;
-        const err = `${r.stderr ?? ''}`.trim();
+        const err = r.stderr.trim();
         if (
             i >= attempts ||
             !/cannot lock ref|Unable to create '.*\.lock'|unable to update local ref|shallow\.lock/i.test(err)
@@ -717,20 +717,21 @@ export const main = async (argv: string[]): Promise<number> => {
                 const log = v.log;
                 const r = await yarnInstall({
                     repo,
-                    env: linkFolder ? linkEnv(linkFolder, worktreesZips()) : undefined,
-                    // linked, yarn reads and writes the shared zips folder: --seed fills that one
-                    cacheDir: linkFolder ? worktreesZips() : undefined,
+                    ...(linkFolder ? { env: linkEnv(linkFolder, worktreesZips()), cacheDir: worktreesZips() } : {}),
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
                     attempts,
                     retry: v.retry === 'any' ? 'any' : 'transient',
                     online,
-                    seedFrom: v.seed,
+                    ...(v.seed !== undefined ? { seedFrom: v.seed } : {}),
                     keepFetchedIn: v['keep-fetched'] ?? null,
                     repairManifests: v['repair-manifests'],
-                    logFile: log
-                        ? on => (on && v['offline-first'] ? log.replace(/(\.log)?$/, '-network.log') : log)
-                        : undefined,
+                    ...(log
+                        ? {
+                              logFile: on =>
+                                  on && v['offline-first'] ? log.replace(/(\.log)?$/, '-network.log') : log,
+                          }
+                        : {}),
                     dryRun: v['dry-run'],
                 });
                 if (v['dry-run']) return 0;
@@ -760,7 +761,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 const r = await messageSystem({
                     repo,
                     script: v.script === 'build:lib' ? 'build:lib' : 'sign-config',
-                    logFile: v.log,
+                    ...(v.log !== undefined ? { logFile: v.log } : {}),
                     dryRun: v['dry-run'],
                 });
                 if (r === 'skipped') say(`no ${v.script} script at this revision: skipped`);

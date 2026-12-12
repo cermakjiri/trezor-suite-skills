@@ -86,12 +86,12 @@ export interface Step {
     /** a `run` step's outputs are still there (a removed build, a deleted file): else it runs again */
     valid?: (c: Ctx) => boolean;
     /** an agent step's task while it is not done; for a `run` step, what has to happen before it can run */
-    blocked?: (c: Ctx) => Promise<string | null>;
+    blocked?: (c: Ctx) => Promise<string | null> | string | null;
     /** why the step does not apply: it then counts as done */
     skip?: (c: Ctx) => string | null;
     /** what it runs, as an agent would type it */
     command?: (c: Ctx) => string;
-    run?: (c: Ctx) => Promise<number>;
+    run?: (c: Ctx) => Promise<number> | number;
 }
 
 const cli = (skill: string, script: string, args: string): string =>
@@ -229,7 +229,7 @@ export const STEPS: Step[] = [
                 return 'none';
             }
         },
-        blocked: async c => {
+        blocked: c => {
             const missing: string[] = [];
             for (const x of readScenarios(c.work).scenarios)
                 for (const t of x.targets.filter(t => c.s.targets.includes(t))) {
@@ -250,7 +250,7 @@ export const STEPS: Step[] = [
         id: 'tests',
         by: 'agent',
         inputs: c => `${csv(c.s.tests)} ${e2eHash(c.s.from)}`,
-        blocked: async c => {
+        blocked: c => {
             if (!c.s.tests.length)
                 return `write the tests in ${c.s.from}/suite/e2e (the suite-e2e-author skill), then pr-e2e-workflow tests --work ${c.work} -- <files>`;
             try {
@@ -325,7 +325,7 @@ export const STEPS: Step[] = [
         id: 'check',
         by: 'run',
         inputs: c => git(['rev-parse', 'HEAD'], c.s.from),
-        blocked: async c => {
+        blocked: c => {
             const dirt = dirtOf(c.s.from);
 
             return dirt
@@ -339,7 +339,7 @@ export const STEPS: Step[] = [
         id: 'push',
         by: 'run',
         inputs: () => '',
-        blocked: async c =>
+        blocked: c =>
             c.s.push
                 ? null
                 : `ready to push: ask the user whether to push HEAD to PR ${c.s.pr}'s branch (and comment the results); with a yes, pr-e2e-workflow start ${c.s.pr} --work ${c.work} --from ${c.s.from} --push [--comment --agent "<Model> <Version>"], then run`,

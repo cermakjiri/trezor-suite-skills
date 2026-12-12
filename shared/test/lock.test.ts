@@ -11,6 +11,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { after, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { LockBlockedError, LockOrderError, acquire } from '../lock.ts';
+
 const SHARED = path.resolve(import.meta.dirname, '..');
 const LOCK_TS = path.join(SHARED, 'lock.ts');
 const FIXTURES = path.join(import.meta.dirname, 'fixtures');
@@ -295,7 +297,6 @@ describe('a non-directory at the lock path', () => {
             assert.equal(now.isSymbolicLink(), before.isSymbolicLink());
             assert.equal(now.mtimeMs, mtime, 'untouched');
             if (kind === 'file') assert.equal(fs.readFileSync(b.heavy, 'utf8'), 'something\n');
-            const { acquire, LockBlockedError } = await import(pathToFileURL(LOCK_TS).href);
             const saved = { ...process.env };
             Object.assign(process.env, b.env);
             try {
@@ -583,7 +584,6 @@ describe('lock order and inheritance', () => {
         const b = box();
         const saved = { ...process.env };
         Object.assign(process.env, b.env);
-        const { acquire, LockOrderError } = await import(pathToFileURL(LOCK_TS).href);
         try {
             const emu = await acquire('emulator', { label: 'session' });
             const free = await acquire('machine', { label: 'free machine' });

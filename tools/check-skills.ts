@@ -47,11 +47,14 @@ export const parseFrontMatter = (text: string): Record<string, string> | null =>
                 else text += `${text.endsWith('\n') ? '' : ' '}${p}`;
             });
             const quoted = /^(["'])([\s\S]*)\1$/.exec(text);
-            out[key] = quoted
-                ? quoted[1] === "'"
-                    ? (quoted[2] ?? '').replaceAll("''", "'")
-                    : JSON.parse(`"${(quoted[2] ?? '').replaceAll('\n', '\\n')}"`)
-                : text;
+            if (!quoted) {
+                out[key] = text;
+            } else if (quoted[1] === "'") {
+                out[key] = (quoted[2] ?? '').replaceAll("''", "'");
+            } else {
+                const parsed: unknown = JSON.parse(`"${(quoted[2] ?? '').replaceAll('\n', '\\n')}"`);
+                out[key] = typeof parsed === 'string' ? parsed : '';
+            }
             continue;
         }
         const body: string[] = [];

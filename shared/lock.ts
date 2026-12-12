@@ -571,15 +571,20 @@ const parseOwner = (text: string): LeaseOwner | null => {
     const num = (v: string | undefined): number | undefined =>
         v && Number.isFinite(Number(v)) ? Number(v) : undefined;
 
+    const pid = num(meta.pid);
+    const start = num(meta.start);
+    const mode = meta.mode === 'process' || meta.mode === 'lease' ? meta.mode : undefined;
+    const since = num(meta.since);
+
     return {
         key: lines[0],
         label: (lines[1] ?? '').replace(/ since \d\d:\d\d:\d\d$/, ''),
-        pid: num(meta.pid),
-        start: num(meta.start),
-        host: meta.host || undefined,
-        mode: meta.mode === 'process' || meta.mode === 'lease' ? meta.mode : undefined,
-        wt: meta.wt || undefined,
-        since: num(meta.since),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(start !== undefined ? { start } : {}),
+        ...(meta.host ? { host: meta.host } : {}),
+        ...(mode !== undefined ? { mode } : {}),
+        ...(meta.wt ? { wt: meta.wt } : {}),
+        ...(since !== undefined ? { since } : {}),
     };
 };
 const ownerFileText = (o: LeaseOwner): string => {
@@ -703,12 +708,13 @@ export const rebindLease = (p: string, key: string, pid: number): boolean => {
     if (s.state !== 'held' || s.owner?.key !== key) return false;
     const tmp = path.join(p, `.owner.${process.pid}.${rand()}`);
     try {
+        const start = startTimeOf(pid);
         fs.writeFileSync(
             tmp,
             ownerFileText({
                 ...s.owner,
                 pid,
-                start: startTimeOf(pid) ?? undefined,
+                ...(start !== null ? { start } : {}),
                 mode: 'process',
                 host: os.hostname(),
             }),
@@ -808,14 +814,15 @@ export const acquireLease = async (o: LeaseAcquireOptions): Promise<LeaseResult>
     const p = o.spec.path();
     const t0 = Date.now();
     const log = o.log ?? ((): void => {});
+    const start = o.pid ? startTimeOf(o.pid) : null;
     const owner: LeaseOwner = {
         key: o.key,
         label: o.label,
-        pid: o.pid,
-        start: o.pid ? (startTimeOf(o.pid) ?? undefined) : undefined,
+        ...(o.pid !== undefined ? { pid: o.pid } : {}),
+        ...(start !== null ? { start } : {}),
         host: os.hostname(),
         mode: o.mode,
-        wt: o.wt,
+        ...(o.wt !== undefined ? { wt: o.wt } : {}),
     };
     const keys = [o.key, process.env[o.spec.envKey]].filter((k): k is string => !!k);
     let ticket: OwnTicket | null = null;
@@ -1185,7 +1192,12 @@ export const main = async (argv: string[]): Promise<number> => {
                 const pid = Number(o.pid);
                 if (!arg1 || !Number.isInteger(pid) || pid <= 0) break;
                 if (o.drop) unmarkCloneUser(arg1, pid);
-                else markCloneUser(arg1, pid, { kind: 'record', label: o.label, run: o.run });
+                else
+                    markCloneUser(arg1, pid, {
+                        kind: 'record',
+                        ...(o.label !== undefined ? { label: o.label } : {}),
+                        ...(o.run !== undefined ? { run: o.run } : {}),
+                    });
 
                 return 0;
             }
@@ -1199,7 +1211,7 @@ export const main = async (argv: string[]): Promise<number> => {
                     label: arg2,
                     mode,
                     pid: o.pid ? Number(o.pid) : process.ppid,
-                    wt: o.wt,
+                    ...(o.wt !== undefined ? { wt: o.wt } : {}),
                     wait: !o['no-wait'],
                     refuse: above ? orderText(lockName, `${above} (held by this session)`) : null,
                     waitingRoom: lockName,

@@ -766,8 +766,12 @@ export const wsCli = async (args: string[], log: Log = say): Promise<number> => 
             }
             const { type, ...params } = command;
             const reply = await c.send(type, params, 600000);
-            const detail = reply.success ? JSON.stringify(reply.response ?? '') : JSON.stringify(reply.error);
-            log(`${type} ${reply.success ? 'ok' : 'FAIL'} ${(detail ?? '').slice(0, 300)}`);
+            const detail = reply.success
+                ? JSON.stringify(reply.response ?? '')
+                : reply.error !== undefined
+                  ? JSON.stringify(reply.error)
+                  : '';
+            log(`${type} ${reply.success ? 'ok' : 'FAIL'} ${detail.slice(0, 300)}`);
             if (!reply.success) code = 1;
             if (_out && reply.success) {
                 fs.writeFileSync(_out, Buffer.from(String(reply.response), 'base64'));

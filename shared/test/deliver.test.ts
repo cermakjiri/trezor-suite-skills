@@ -8,6 +8,7 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
 import type { DeliverState } from '../deliver.ts';
+import type { Ctx, Step, WorkflowState } from '../workflow.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-deliver-test-'));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -41,6 +42,7 @@ const repoAt = (name: string) => {
 };
 
 const deliver = await import('../deliver.ts');
+const env = await import('../suite-env.ts');
 const workflow = await import('../workflow.ts');
 
 describe('pr-deliver', () => {
@@ -234,13 +236,13 @@ describe('pr-e2e-workflow', () => {
     let agentDone = false;
     let built = false;
     let failB = false;
-    const steps = [
+    const steps: Step[] = [
         {
             id: 'env',
             by: 'run',
-            inputs: () => inputs.a,
+            inputs: () => inputs.a ?? '',
             valid: () => built,
-            run: async () => {
+            run: () => {
                 ran.push('env');
                 built = true;
 
@@ -251,36 +253,34 @@ describe('pr-e2e-workflow', () => {
             id: 'scenarios',
             by: 'agent',
             inputs: () => '',
-            blocked: async () => (agentDone ? null : 'write the scenarios'),
+            blocked: () => (agentDone ? null : 'write the scenarios'),
         },
-        { id: 'gate', by: 'run', inputs: () => inputs.b, run: async () => (ran.push('gate'), failB ? 1 : 0) },
-    ] as unknown as NonNullable<Parameters<typeof workflow.runSteps>[1]>;
+        { id: 'gate', by: 'run', inputs: () => inputs.b ?? '', run: () => (ran.push('gate'), failB ? 1 : 0) },
+    ];
     const work = path.join(dir, 'work');
-    const state = () => JSON.parse(fs.readFileSync(path.join(work, 'work.json'), 'utf8')).workflow;
-    const write = (extra: object = {}) => {
+    const state = (): WorkflowState => {
+        const w = env.readWork(work);
+        assert.ok(w?.workflow);
+
+        return w.workflow;
+    };
+    const write = (extra: Partial<WorkflowState> = {}): void => {
         fs.mkdirSync(work, { recursive: true });
-        const w = fs.existsSync(path.join(work, 'work.json'))
-            ? JSON.parse(fs.readFileSync(path.join(work, 'work.json'), 'utf8'))
-            : {
-                  v: 1,
-                  repo: dir,
-                  sides: {},
-                  apps: {},
-                  workflow: {
-                      v: 1,
-                      pr: 1,
-                      from: dir,
-                      targets: ['web'],
-                      models: ['T3W1'],
-                      repeat: 1,
-                      push: false,
-                      comment: false,
-                      tests: [],
-                      steps: {},
-                  },
-              };
-        Object.assign(w.workflow, extra);
-        fs.writeFileSync(path.join(work, 'work.json'), JSON.stringify(w));
+        const base: WorkflowState = {
+            v: 1,
+            pr: 1,
+            from: dir,
+            targets: ['web'],
+            models: ['T3W1'],
+            repeat: 1,
+            push: false,
+            comment: false,
+            tests: [],
+            steps: {},
+        };
+        env.updateWork(work, dir, w => {
+            w.workflow = { ...(w.workflow ?? base), ...extra };
+        });
     };
     const lines: string[] = [];
     const log = (l: string) => void lines.push(l);
@@ -392,10 +392,22 @@ describe('pr-e2e-workflow', () => {
                 pr: { pr: 1, head: built, baseRef: 'develop', base: built, baseTip: built, behind: 0 },
             }),
         );
-        const ctx = (live: string) =>
-            ({ work: prWork, s: { from: repo }, head: () => live }) as unknown as Parameters<
-                typeof workflow.appHead
-            >[0];
+        const ctx = (live: string): Ctx => ({
+            work: prWork,
+            s: {
+                v: 1,
+                pr: 1,
+                from: repo,
+                targets: ['web'],
+                models: ['T3W1'],
+                repeat: 1,
+                push: false,
+                comment: false,
+                tests: [],
+                steps: {},
+            },
+            head: () => live,
+        });
         assert.equal(workflow.appHead(ctx(tests)), built);
         assert.equal(workflow.appHead(ctx(app)), app);
         assert.equal(workflow.appHead(ctx('f'.repeat(40))), 'f'.repeat(40));

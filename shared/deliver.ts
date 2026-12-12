@@ -518,7 +518,7 @@ export const pushPlan = (o: { remote: string | null; head: string; contains: boo
     return o.force ? 'force' : 'refuse';
 };
 
-export const push = async (o: {
+export const push = (o: {
     work: string;
     from: string;
     dest: Destination;
@@ -526,7 +526,7 @@ export const push = async (o: {
     force: boolean;
     dryRun: boolean;
     log?: Log;
-}): Promise<number> => {
+}): number => {
     const log = o.log ?? say;
     const { from, dest } = o;
     const c = readState(o.work).check;
@@ -1012,16 +1012,24 @@ export const main = async (argv: string[]): Promise<number> => {
                 const s = await check({
                     work,
                     from,
-                    dest: destinationOf(from, { pr, branch: o.branch, base: o.base }),
+                    dest: destinationOf(from, {
+                        ...(pr !== undefined ? { pr } : {}),
+                        ...(o.branch !== undefined ? { branch: o.branch } : {}),
+                        ...(o.base !== undefined ? { base: o.base } : {}),
+                    }),
                 });
 
                 return s.ok ? 0 : 1;
             }
             case 'push':
-                return await push({
+                return push({
                     work,
                     from,
-                    dest: destinationOf(from, { pr, branch: o.branch, base: o.base }),
+                    dest: destinationOf(from, {
+                        ...(pr !== undefined ? { pr } : {}),
+                        ...(o.branch !== undefined ? { branch: o.branch } : {}),
+                        ...(o.base !== undefined ? { base: o.base } : {}),
+                    }),
                     rebase: o.rebase,
                     force: o['force-with-lease'],
                     dryRun: o['dry-run'],

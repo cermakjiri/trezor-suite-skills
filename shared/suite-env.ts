@@ -36,6 +36,7 @@ import {
     PrRevisionsSchema,
     type Profile,
     ProfileSchema,
+    TARGETS,
     type Target,
     TargetSchema,
     build,
@@ -535,7 +536,7 @@ export const onSignals = (fn: () => void): (() => void) => {
     const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
     const handler = (signal: NodeJS.Signals): void => {
         fn();
-        process.exit(128 + (os.constants.signals[signal] ?? 1));
+        process.exit(128 + os.constants.signals[signal]);
     };
     for (const s of signals) process.on(s, handler);
 
@@ -1042,12 +1043,15 @@ export const main = async (argv: string[]): Promise<number> => {
                 const work = checkWork(o.work);
                 const w = readWork(work);
                 // the app that holds the emulator: launched with --device, its driver alive, its key on the lease
-                const [target, app] =
-                    Object.entries(w?.apps ?? {}).find(
-                        ([, a]) =>
-                            a.device && isAlive(a.driverPid) && leaseHeldBy(LEASES.emulator.path(), appKey(a.out)),
-                    ) ?? [];
-                if (!w || !target || !app)
+                const foundTarget = TARGETS.find(t => {
+                    const a = w?.apps[t];
+
+                    return (
+                        !!a && !!a.device && isAlive(a.driverPid) && leaseHeldBy(LEASES.emulator.path(), appKey(a.out))
+                    );
+                });
+                const app = foundTarget ? w?.apps[foundTarget] : undefined;
+                if (!w || !foundTarget || !app)
                     throw new PrepError(
                         'no app of this WORK holds the emulator: launch with --device first (a device set up ahead of a launch would hold the emulator while the launch waits)',
                         2,
@@ -1055,7 +1059,7 @@ export const main = async (argv: string[]): Promise<number> => {
                 const seed = resolveSeed(o.seed);
                 await setUpDevice(app.clone, arg, seed, o.passphrase);
                 updateWork(work, w.repo, ww => {
-                    const a = ww.apps[target as Target];
+                    const a = ww.apps[foundTarget];
                     if (a) a.device = { model: arg, seed: seedLabel(seed), passphrase: o.passphrase };
                 });
 
@@ -1064,7 +1068,7 @@ export const main = async (argv: string[]): Promise<number> => {
             case 'quit': {
                 const work = checkWork(o.work);
                 const w = readWork(work);
-                const targets = o.target ? [oneTarget(o.target)] : (Object.keys(w?.apps ?? {}) as Target[]);
+                const targets = o.target ? [oneTarget(o.target)] : TARGETS.filter(t => w?.apps[t] !== undefined);
                 if (!targets.length) say('no app runs for this WORK');
                 for (const t of targets) await quit(work, t);
 
@@ -1135,11 +1139,11 @@ export const main = async (argv: string[]): Promise<number> => {
                     const { SESSION_ENV, sessionId } = await import('./session.ts');
                     const session = sessionId();
                     if (!session) throw new PrepError(`no session id: none of ${SESSION_ENV.join(', ')} is set`, 2);
-                    await sessionCleanup({ session, yes: o.yes, repo });
+                    await sessionCleanup({ session, yes: o.yes, ...(repo !== undefined ? { repo } : {}) });
 
                     return 0;
                 }
-                await autoCleanup({ yes: o.yes, repo });
+                await autoCleanup({ yes: o.yes, ...(repo !== undefined ? { repo } : {}) });
 
                 return 0;
             }
