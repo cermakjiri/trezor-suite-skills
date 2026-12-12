@@ -16,7 +16,7 @@ to check you actually measured every suspect you raised.
 | **Style & layout**       | A big DOM makes every recalc expensive; script reads geometry while layout is dirty                | `UpdateLayoutTree` and `Layout` count + ms, forced sync layout ms | mount, scroll           | trace category split, LoAF `forcedStyleAndLayoutDuration` |
 | **Paint & compositing**  | Frames dropped, work that could be compositor-only lands on the main thread, content jumps         | frame interval percentiles, frames over budget, paint count, CLS  | scroll, animate         | rAF deltas, `layout-shift`, trace                         |
 | **Memory**               | Repeated mount/unmount retains DOM, listeners, observers or cache entries                          | heap slope across cycles, retained-node survival                  | cycle                   | memory sampler, heap snapshot                             |
-| **Load & boot**          | Bundle parse/eval grows, boot waterfall lengthens                                                  | script eval time, FCP/LCP, transfer size                          | boot                    | trace with reload                                         |
+| **Load & boot**          | Bundle parse/eval grows, boot waterfall lengthens                                                  | script eval time, FCP/LCP, transfer size                          | boot                    | desktop: `rig/boot.mjs`; web: trace with reload           |
 
 They interact. Virtualizing a list cuts style & layout and memory but usually _raises_ React render
 volume, because the window re-renders as it moves. Memoizing a selector cuts render volume but can
@@ -104,7 +104,8 @@ Scenarios are defined by what changes and when, not by the feature being tested:
 - **navigate** — a route change tears one subtree down and builds another. Catches teardown cost and
   leaks that mount/unmount alone misses.
 - **cycle** — mount and unmount repeatedly, sampling memory. The only scenario that finds leaks.
-- **boot** — a cold page load. The only one that sees bundle parse and hydration.
+- **boot** — a cold page load. The only one that sees bundle parse and hydration. On desktop, `rig/boot.mjs`:
+  fresh processes on warm profiles, Suite's lifecycle marks per launch (`references/rig.md`, "boot.mjs").
 
 Run at **two data sizes** wherever a list or collection is involved. A change that is flat in size
 versus one that is linear in it is the most convincing result available, and it takes two points.

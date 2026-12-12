@@ -331,6 +331,38 @@ export const permutationP = (a, b) => {
 
     return +(extreme / count).toFixed(4);
 };
+/** The p-quantile of the finite values (linear interpolation), null when there are none. */
+export const quantile = (values, p) => {
+    const s = finite(values).toSorted((x, y) => x - y);
+    if (!s.length) return null;
+    const i = (s.length - 1) * p;
+    const lo = Math.floor(i);
+
+    return s[lo] + (s[Math.ceil(i)] - s[lo]) * (i - lo);
+};
+/**
+ * A 95 % bootstrap interval of median(b) − median(a): both sides resampled with replacement, seeded so the same data
+ * always gives the same interval. Null below 3 values a side.
+ */
+export const bootstrapCI = (a, b, n = 4000) => {
+    a = finite(a);
+    b = finite(b);
+    if (a.length < 3 || b.length < 3) return null;
+    let seed = 7;
+    const rnd = () => {
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+
+        return seed / 0x7fffffff;
+    };
+    const d = [];
+    for (let i = 0; i < n; i++) {
+        const ra = a.map(() => a[Math.floor(rnd() * a.length)]);
+        const rb = b.map(() => b[Math.floor(rnd() * b.length)]);
+        d.push(median(rb) - median(ra));
+    }
+
+    return [quantile(d, 0.025), quantile(d, 0.975)];
+};
 // every session median of one side beyond every session median of the other (needs >= 2 a side)
 export const separated = (a, b) => {
     a = finite(a);

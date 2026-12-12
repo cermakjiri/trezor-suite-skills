@@ -386,6 +386,12 @@ run is cheap; a retracted finding is not.
 
 ## Small things that waste a run
 
+- **A desktop boot with a device: "loader gone" times the transport order.** The Preloader waits for a device
+  only while a registered transport reports `initialDeviceCount` > 0 (up to 10 s), and once it stops waiting it
+  never waits again (`suite-app/app/src/Preloader/useWaitForTransport.ts`). A side whose BluetoothTransport (0
+  devices) registers before BridgeTransport (the device) drops the loader at once; the other side waits for the
+  device. The delta then measures which transport came first, not the change: time a device boot by `ready` and the
+  device's arrival, or boot without a device (`rig/boot.mjs`, run.json `bridgePort`).
 - **Viewport drift.** `resize_page` applies to the current page; after navigating to the other
   branch, set it again and verify `innerWidth`/`innerHeight` _and_ the scroll container's
   `clientHeight` match. One pixel changes how many rows render.

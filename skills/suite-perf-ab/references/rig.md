@@ -724,6 +724,46 @@ calibration ratio, idle CPU, debugger canary, performance cores, power), the pas
 failed, the bundle comparison, caveats, method. Load the `artifact-design` skill, then publish with
 the Artifact tool.
 
+## boot.mjs — desktop boot timing
+
+`run.mjs` cannot time boot: it starts after `isReady`, and `desktop-gate.cjs` holds Electron's `ready` until
+Playwright attaches. `boot.mjs` spawns each side's Electron itself (the side's clone's own binary), with CDP on a free
+port (never 9222) and a probe added through `Page.addScriptToEvaluateOnNewDocument`, and nothing else in the way.
+
+```bash
+node rig/boot.mjs --run=<id> [--sides=A,B] [--launches=16] [--warmup=1] [--pass=main] [--log-level=debug]
+node rig/boot.mjs --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
+```
+
+- **The launch is the unit**: one fresh process, timed from its spawn. Same switches as `launch.mjs`
+  (`--offline-mode` for a synthetic run), the machine lock held for the whole pass, each side's clone marked in use.
+- **Milestones**: the main log's `Application starting`, `All modules initialized`, `Main window initialized` and the
+  regexes of run.json `boot.logMarks` (`{ "btSpawn": "Path: .*trezor-bluetooth" }`; the lines carry ISO timestamps);
+  the page target created; renderer navigation start, first (contentful) paint, Suite's `suite:init`,
+  `suite:ready` and `suite:interactive` marks, the store exposed, lifecycle `ready`, the loader gone, each transport
+  with its initialDeviceCount, the connected devices and the route. `--aggregate` adds each one after navigation
+  start: that drops most of the main process's startup noise (2026-12-12: an A/A pass of 8 launches a side moved no
+  median by more than 5 ms; in the three-side pass the IQR of develop's `ready` was 145 ms from spawn and 52 ms from
+  navigation start).
+- **Profiles**: one warm profile per side (`$PERF_AB_HOME/apps/<run>-boot-<side>`, wiped when a pass starts unless
+  `--keep-profiles`); the warm-up launches answer the analytics consent, which holds suite init.
+- **Order**: every permutation of the sides in turn (ABBA for two, all six orders for three).
+- **Checks**: a measured launch is invalid when it did not reach `ready` and the dashboard, lacked a transport of
+  run.json `boot.expectTransports`, showed the consent screen, did not quit cleanly on SIGTERM (`Stopping (app quit)`,
+  no forced kill) or left trezor-bluetooth, trezord or tor running, ran off AC power or without the machine lock or
+  its clone mark, or failed; invalid launches are listed and left out. A synthetic launch that sees a connected device
+  or a transport with initialDeviceCount > 0 is flagged (another bridge answered: run.json `bridgePort`); a synthetic
+  boot refuses to start while :21328 answers without `bridgePort`, or with sides built on another port.
+- **Output**: `out/boot-<pass>.jsonl` (one launch a line, its main log included; a pass run again appends), and
+  `out/boot-<pass>-summary.txt|json`: per milestone and side the median, IQR and min–max, and against the first side
+  the Δ of medians with a 95 % bootstrap interval, the permutation p and whether every launch separates.
+- Checked on 2026-12-12 (`bridgePort` 21338, 16 launches a side): develop 546a6516d0 against PR #35393 replayed
+  onto it, `suite:ready` −343 ms from spawn (CI −428…−197) and −323 ms from navigation start (−340…−288), as the
+  first hand-run harness found (−310 ms).
+- Desktop only for now; a web cold load (a fresh context, the same probe) and `report.mjs` integration are follow-ups.
+  suite-bundle-ab's `load/boot-desktop.mjs` times the boot of its own bundle builds (lifecycle marks, ABBA); this one
+  times the rig's sides, any change, main process included, with the checks above.
+
 ## Other scripts
 
 - `revs.mjs --run=<id> (--pr=<n|url> | --branch=<name|sha> [--base=develop]) [--accept-behind=replay|merge-base|merge-ref] [--also-pr=<n>[,<n>…]] [--no-fetch] [--json]` — pins A (the target branch's tip) and B (the head, or with `replay` the head replayed onto the tip) after the up-to-date check, and with `--also-pr` sides C, D, … (more PRs replayed onto the same tip); exit 3 when the branch is behind or a replay conflicts (nothing pinned), 2 on an error. `references/builds.md`.

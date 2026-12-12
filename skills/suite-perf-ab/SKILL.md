@@ -3,16 +3,15 @@ name: suite-perf-ab
 description: >
   Measure and compare runtime performance of a Trezor Suite branch or PR against its target
   (develop) on web and Electron desktop with a Playwright rig: checks the branch is current,
-  builds both sides as release builds, proves which build each session ran, seeds
-  identical wallets (synthetic or emulator), replays the interaction at 4x and 1x CPU in
-  ABBA order, and compares medians of main-thread CPU, long tasks, frames, input delay, React
-  commits and memory at real-use input sizes. Use it whenever someone wants to benchmark,
-  profile or A/B a Suite branch or PR, verify a perf claim before merging, asks if a change made
-  Suite faster, slower, janky or leaky, or raises re-renders, TBT, reflow, dropped frames, INP,
-  memory growth, IndexedDB cost or DOM size, even without the word "profile". Not for writing
-  the fix, suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky tests,
-  branch summaries or exploring a build untimed (suite-drive); function-level A/B:
-  rig/fnbench.mjs.
+  builds both sides as release builds, proves which build each session ran, seeds identical
+  wallets, replays the interaction at 4x and 1x CPU in ABBA order, and compares medians of
+  main-thread CPU, long tasks, frames, input delay, React commits and memory at real-use input
+  sizes, and desktop boot milestones. Use it whenever someone wants to benchmark, profile or A/B a
+  Suite branch or PR, verify a perf claim before merging, asks if a change made Suite faster,
+  slower, janky or leaky, or raises re-renders, TBT, reflow, dropped frames, INP, memory growth,
+  IndexedDB cost or DOM size, even without the word "profile". Not for writing the fix,
+  suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky tests, branch
+  summaries or exploring a build untimed (suite-drive); function-level A/B: rig/fnbench.mjs.
 ---
 
 # Suite performance A/B
@@ -71,6 +70,7 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 | `status.mjs --run=<id> [--watch \| --events]`                         | where it stands · events to watch                                                     | on           |
 | `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report                                                                   | on           |
 | `attr.mjs <x.cpuprofile> --run=<id> --side=A`                         | CPU profile → source                                                                  | on           |
+| `boot.mjs --run=<id> [--launches=16]` · `--aggregate`                 | desktop boot milestones, launch by launch (`rig.md`, "boot.mjs")                      | **off**, bg  |
 | `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                    | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
 | `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                      | emulator · disk                                                                       | **off** · on |
 

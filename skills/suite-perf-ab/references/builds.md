@@ -32,7 +32,7 @@ then pin again. Only on an explicit choice by the user:
 
 `--also-pr=<n>[,<n>…]` pins more PRs on the same target as sides C, D, …, each replayed onto the same
 tip when it is behind (so A must be that tip: up to date or `replay`); the report pairs A and B and
-names the sides it leaves out; `aggregate.mjs` covers every side.
+names the sides it leaves out; `aggregate.mjs` and `rig/boot.mjs --aggregate` cover every side.
 
 `run.json` keeps the check (`base`: branch, tip, merge-base, behind, ahead, mode, state, the files both
 sides touched), `build.mjs` refuses to build a branch recorded as behind, `preflight.mjs` repeats the
