@@ -498,6 +498,33 @@ const session = async () => {
         sideLog(
             `ready ${Date.now() - t0} ms after seeding${L.launches && L.launches() > 1 ? ` (desktop: ${L.launches()} launches until the probes caught the first load)` : ''}`,
         );
+        if (device === 'synthetic') {
+            // a synthetic session sees no device: one here came over another bridge (tenv's on :21328), and the numbers
+            // include it (preflight.mjs; run.json bridgePort builds the sides with their bridge moved)
+            const seen = await ev(() => {
+                const s = window.__H.state();
+                const tr = (s.suite && s.suite.transport && s.suite.transport.transports) || [];
+
+                return {
+                    devices: ((s.device && s.device.devices) || []).length,
+                    transports: tr.map(x => ({
+                        type: x.type || x.apiType || '?',
+                        initialDeviceCount: x.initialDeviceCount ?? null,
+                    })),
+                };
+            }).catch(() => null);
+            out.bridge = seen;
+            if (seen && !(seen.devices > 0 || seen.transports.some(x => x.initialDeviceCount > 0)))
+                sideLog(
+                    `bridge: ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount ?? '?'}`).join(', ') || 'no transport yet'}, 0 devices${run.bridgePort ? ` (sides built with the bridge on :${run.bridgePort})` : ''}`,
+                );
+            if (seen && (seen.devices > 0 || seen.transports.some(x => x.initialDeviceCount > 0))) {
+                out.syntheticSawDevice = seen;
+                sideLog(
+                    `WARNING: this synthetic session sees ${seen.devices} device(s) (transports ${seen.transports.map(x => `${x.type} ${x.initialDeviceCount}`).join(', ')}): another bridge answers on its port (tenv's :21328?), so its numbers include a device — set run.json "bridgePort": 21338 (preflight.mjs)`,
+                );
+            }
+        }
         out.post = await ev(() => (window.__A.postInit ? window.__A.postInit() : null));
         sideLog('postInit', JSON.stringify(out.post).slice(0, 400));
         // page-provided tools (devtoolstooldiscovery, references/discovery.md): asked once here, lazily by the helpers that prefer them

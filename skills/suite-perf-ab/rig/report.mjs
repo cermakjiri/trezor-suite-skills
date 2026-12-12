@@ -433,6 +433,9 @@ const autoCaveats = [
     baseCaveat,
     profileCaveat,
     toolsCaveat,
+    S.run.bridgePort
+        ? `Every side is a build variant with the desktop app's bridge on :${esc(S.run.bridgePort)} instead of 21328 (run.json <code>bridgePort</code>: three one-line port edits, its main bundle checked to keep no 21328), so trezor-user-env's bridge, which Docker publishes on 21328, never reached a session. The variant is the measured code; the change under test is the same on every side.`
+        : null,
     S.run.device === 'synthetic'
         ? 'Synthetic state: seeded store and mocked backend, identical on both sides; no device and no network.'
         : `Device: ${esc(S.run.device)} (trezor-user-env emulator) — real connect flow; backend latency adds noise to wall times, CPU totals are less affected.`,

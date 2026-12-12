@@ -6,7 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 
-import { type BuildRecord, type SourceCandidate, projectNeed, rankSources, repoOf } from '../builds.ts';
+import {
+    type BuildRecord,
+    type SourceCandidate,
+    bridgePortVariant,
+    projectNeed,
+    rankSources,
+    repoOf,
+} from '../builds.ts';
 
 const GiB = 2 ** 30;
 const target = { lockBlob: 'L', yarnPath: '.yarn/releases/yarn-4.18.0.cjs', nodeMajor: 24 };
@@ -105,6 +112,72 @@ describe('repoOf', () => {
             if (before === undefined) delete process.env.SUITE_REPO;
             else process.env.SUITE_REPO = before;
             fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('bridgePortVariant', () => {
+    const FILES: Record<string, string> = {
+        'packages/transport-common/src/transports/bridge.ts':
+            "const DEFAULT_URL = 'http://127.0.0.1';\nconst DEFAULT_PORT = 21328;\n",
+        'packages/transport-bridge/src/http.ts': '    {\n        port = 21328,\n    }\n',
+        'suite-app/desktop-app-main/src/modules/bridge.ts': 'fetch(`http://127.0.0.1:21328/`, {});\n',
+        // not a place: tests and suite-native keep theirs
+        'suite-native-app/state/src/x.ts': 'const DEFAULT_PORT = 21328;\n',
+        'packages/transport-bridge/src/http.test.ts': 'port = 21328,\n',
+    };
+    const repoWith = (files: Record<string, string>): { repo: string; sha: string } => {
+        const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-variant-'));
+        const git = (...a: string[]): string => {
+            const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], {
+                cwd: repo,
+                encoding: 'utf8',
+            });
+            assert.equal(r.status, 0, r.stderr);
+
+            return r.stdout.trim();
+        };
+        git('init', '-q');
+        for (const [f, text] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+            fs.writeFileSync(path.join(repo, f), text);
+        }
+        git('add', '-A');
+        git('commit', '-qm', 'c');
+
+        return { repo, sha: git('rev-parse', 'HEAD') };
+    };
+    test('moves the three places, nothing else, into the same commit every time', () => {
+        const { repo, sha } = repoWith(FILES);
+        try {
+            const v = bridgePortVariant(repo, sha, 21338);
+            assert.equal(bridgePortVariant(repo, sha, 21338), v);
+            const diff = spawnSync('git', ['diff', '--name-only', sha, v], { cwd: repo, encoding: 'utf8' }).stdout;
+            assert.deepEqual(diff.trim().split('\n').sort(), Object.keys(FILES).slice(0, 3).sort());
+            const show = (f: string): string =>
+                spawnSync('git', ['show', `${v}:${f}`], { cwd: repo, encoding: 'utf8' }).stdout;
+            assert.equal(show('packages/transport-bridge/src/http.ts'), '    {\n        port = 21338,\n    }\n');
+            assert.match(show('suite-app/desktop-app-main/src/modules/bridge.ts'), /127\.0\.0\.1:21338\//);
+        } finally {
+            fs.rmSync(repo, { recursive: true, force: true });
+        }
+    });
+    test('a place missing, or found in two files, stops it naming the place', () => {
+        const missing = repoWith({ ...FILES, 'suite-app/desktop-app-main/src/modules/bridge.ts': 'nothing\n' });
+        const twice = repoWith({ ...FILES, 'packages/other/src/bridge.ts': 'const DEFAULT_PORT = 21328;\n' });
+        try {
+            assert.throws(
+                () => bridgePortVariant(missing.repo, missing.sha, 21338),
+                /desktop main's bridge .* in no file/,
+            );
+            assert.throws(
+                () => bridgePortVariant(twice.repo, twice.sha, 21338),
+                /BridgeTransport default is in 2 files/,
+            );
+            assert.throws(() => bridgePortVariant(missing.repo, missing.sha, 21328), /other than 21328/);
+        } finally {
+            fs.rmSync(missing.repo, { recursive: true, force: true });
+            fs.rmSync(twice.repo, { recursive: true, force: true });
         }
     });
 });

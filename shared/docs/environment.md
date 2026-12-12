@@ -119,6 +119,23 @@ under a lock, so sessions starting at once get one container.
 - **"This Trezor is being used by another app"**: another session's app polls the same bridge.
   `lsof -nP -iTCP:21328` names it (sandbox off). A Playwright "Chrome for Testing" is another session's
   e2e run, a `Claude` process another session's `trezor-emulator` MCP.
+- **A desktop app without a device must not reach 21328 while tenv runs.** There it would use tenv's
+  bridge: with the emulator up, a "no device" app sees a device (`initialDeviceCount` 1); with it
+  stopped, the bridge's enumerate takes about 4 s and BridgeTransport never registers during boot
+  (it flipped the sign of a boot A/B's "loader gone" on 2026-12-11). So each such app runs its own
+  bridge elsewhere:
+  - **builds with Suite's `--bridge-port` switch** (trezor-suite 46181c7f25; e2e and plain profiles,
+    launched with `--automation-tools`): `suite-env launch` without `--device` (and so suite-states'
+    seed mode) and `rc.sh run` with `RC_DEVICE=none` pass `--bridge-port=21338` (`E2E_BRIDGE_PORT` to
+    `desktop-e2e.sh run`) and check the main log for `Starting (Test: No, port: 21338)`. The switch is
+    ignored in codesigned builds and without `--automation-tools`; a build has it when its `dist/`
+    names `bridge-port`.
+  - **older builds** fall back to holding the emulator with the emulator stopped for the app's life.
+  - **suite-perf-ab's timed runs** (codesigned `release` builds, and no automation tools during
+    timing): run.json `"bridgePort": 21338` builds every side as a variant with the port moved (three
+    one-line edits found by their text, `shared/builds.ts` bridgePortVariant; the main bundle checked to
+    keep no 21328). `preflight.mjs` blocks a synthetic desktop run while 21328 answers without it, and
+    `run.mjs` warns when a synthetic session sees a device anyway.
 
 ## CDP port 9222
 
@@ -146,8 +163,8 @@ under a lock, so sessions starting at once get one container.
 `$PERF_AB_HOME/clones/<sha12>.e2e`, `.plain` or `.release` (codesign, suite-perf-ab's timed builds; its untimed
 `preview` builds are `.plain`), built in place with CI's recipe; suite-bundle-ab and record-changes use the same clones. A clone is built by one session at a time (queue `clone-<name>`), each install and
 yarn step holds the machine, and a clone serving an app (`.perf-ab-users/`) is never rebuilt or removed under it.
-A new clone is copied from the nearest built clone (the same yarn.lock: ~1.3 GiB of real disk; from the main checkout
-6–9.5 GiB), and its build.json records what each step took (`diskBytes`). `shared/cleanup.ts --auto` is the cleanup
+A new clone is copied from the nearest built clone of the same checkout (1.0–1.3 GiB of real disk; from the main
+checkout, which has had no node_modules, 6–9.5 GiB), and its build.json records what each step took (`diskBytes`). `shared/cleanup.ts --auto` is the cleanup
 every skill runs at its end and `builds.ts build` runs when a build lacks space: runs and a `KEEP` run's apps,
 profiles and clones stay; a clone (or a checkout hidden in a run) goes once it is unused for a day, no run active within
 a day names it and its branch is dead (no open PR's head, no live branch's tip); unknown means keep. Without `--yes` it

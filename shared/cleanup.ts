@@ -265,23 +265,26 @@ const clonesOfRun = (dir: string, run: Record<string, unknown>, repo: string | n
         const sha = [s.sha, s.rev].find((x): x is string => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x));
         const shared = RIG_PROFILES[typeof s.profile === 'string' ? s.profile : profile];
         if (!sha || !shared) continue;
-        if (typeof s.patch !== 'string') {
-            out.add(`${sha.slice(0, 12)}.${shared}`);
-            continue;
-        }
         // a variant's clone is named by its commit, which exists once build.mjs has made it
-        const f = s.patch.startsWith('skill:')
-            ? path.join(RIG, s.patch.slice(6))
-            : path.isAbsolute(s.patch)
-              ? s.patch
-              : path.join(dir, s.patch);
-        const variant =
-            typeof s.variant === 'string'
-                ? s.variant
-                : exists(f)
-                  ? `patch-${createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
-                  : null;
-        const commit = variant && repo ? gitIn(repo, ['rev-parse', '--verify', '-q', variantRef(sha, variant)]) : null;
+        let commit: string | null = sha;
+        if (typeof s.patch === 'string') {
+            const f = s.patch.startsWith('skill:')
+                ? path.join(RIG, s.patch.slice(6))
+                : path.isAbsolute(s.patch)
+                  ? s.patch
+                  : path.join(dir, s.patch);
+            const variant =
+                typeof s.variant === 'string'
+                    ? s.variant
+                    : exists(f)
+                      ? `patch-${createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
+                      : null;
+            commit = variant && repo ? gitIn(repo, ['rev-parse', '--verify', '-q', variantRef(sha, variant)]) : null;
+        }
+        // run.json bridgePort: the port moves on top (shared/builds.ts bridgePortVariant)
+        const port = Number(run.bridgePort);
+        if (commit && Number.isInteger(port) && port > 0)
+            commit = repo ? gitIn(repo, ['rev-parse', '--verify', '-q', variantRef(commit, `bridge-${port}`)]) : null;
         if (commit) out.add(`${commit.slice(0, 12)}.${shared}`);
     }
 

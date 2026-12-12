@@ -189,6 +189,16 @@ quit_apps() {
 # A label names a build of one commit in the build cache every skill shares (shared/builds.ts): a clone of the main
 # checkout per commit, built there, reused by any WORK and session. <WORK>/builds/<target>/<label>.rev and .clone say
 # which; this checkout is never switched or rebuilt.
+# Whether a kept desktop build has Suite's --bridge-port switch (trezor-suite 46181c7f25): its main bundle names it.
+has_bridge_port_switch() {
+  local d
+  [ -n "${1:-}" ] || return 1
+  for d in "$1/suite-app/desktop-app/dist" "$1/suite/desktop-app/dist" "$1/packages/suite-desktop/dist"; do
+    [ -d "$d" ] && grep -rqsF -- bridge-port "$d" && return 0
+  done
+  return 1
+}
+
 label_clone() {
   local clone
   [ -f "$STORE/$LABEL.clone" ] || { echo "FATAL: no kept $TARGET build $LABEL (rc.sh ls $WORK; rc.sh pair or build makes one)" >&2; return 1; }
@@ -470,8 +480,17 @@ case "$CMD" in
     if [ "$DEVICE" != none ] || [ -n "$CHAIN" ]; then NEED_EMULATOR=1; fi
     # RC_DEVICE=none keeps the app off the bridge, so another session's emulator never shows up in it (as suite-states'
     # seed mode does): web blocks the bridge's URLs below; desktop, whose main process reaches the bridge where CDP
-    # cannot block it, holds the emulator with the emulator stopped.
-    if [ "$DEVICE" = none ] && [ "$TARGET" = desktop ]; then NEED_EMULATOR=1; fi
+    # cannot block it, runs its own bridge on 21338 when its build has the --bridge-port switch (the driver passes
+    # E2E_BRIDGE_PORT), else holds the emulator with the emulator stopped.
+    OWN_BRIDGE=""
+    if [ "$DEVICE" = none ] && [ "$TARGET" = desktop ]; then
+      if has_bridge_port_switch "$(cat "$STORE/$LABEL.clone" 2>/dev/null)"; then
+        OWN_BRIDGE=21338
+        export E2E_BRIDGE_PORT="$OWN_BRIDGE"
+      else
+        NEED_EMULATOR=1
+      fi
+    fi
     hold_machine_and_emulator "$APP_KEY" "$NEED_EMULATOR"
     step "build"
     CLONE="$(label_clone)" || exit 1
@@ -505,6 +524,8 @@ case "$CMD" in
       step "device $DEVICE (wiped, all-all seed)"
       bash "$E2E/tenv.sh" device "$DEVICE" 2>&1 | tail -1
       [ "${PIPESTATUS[0]}" -eq 0 ] || die "the emulator did not start" 1
+    elif [ "$TARGET" = desktop ] && [ -n "$OWN_BRIDGE" ]; then
+      step "no device: the app's own bridge on :$OWN_BRIDGE (--bridge-port), off tenv's :21328"
     elif [ "$TARGET" = desktop ] && [ -n "$(tenv_name)" ]; then
       step "no device: the emulator stopped while this run holds it (the app finds none on the bridge)"
       ws '{"type":"emulator-stop"}' >/dev/null || die "could not stop the emulator" 1
@@ -553,6 +574,15 @@ case "$CMD" in
     fi
     # The driver holds the machine (and the emulator) from here, and frees them when its app quits.
     handed_over
+    if [ -n "$OWN_BRIDGE" ]; then
+      # the main log proves the port: `bridge: Starting (Test: No, port: 21338)`
+      own_bridge_logged() { grep -qE "Starting \(Test: [A-Za-z]+, port: $OWN_BRIDGE\)" "$OUT/electron.log" 2>/dev/null; }
+      for _ in $(seq 1 20); do own_bridge_logged && break; sleep 0.5; done
+      if ! own_bridge_logged; then
+        stop_driver "$OUT"
+        die "the app did not log its bridge starting on :$OWN_BRIDGE ($OUT/electron.log): it may be on tenv's :21328" 1
+      fi
+    fi
     if [ "$DEVICE" = none ] && [ "$TARGET" = web ]; then
       # Before setup opens the app: the keeper blocks the bridge's URLs in every page of this Chrome for its lifetime
       # (shared/app-keeper.ts, as suite-env launch does for a seeded state). It ends with the app.

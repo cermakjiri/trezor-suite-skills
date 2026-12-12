@@ -35,6 +35,7 @@ import {
     type Target,
     build,
     find,
+    hasBridgePortSwitch,
     parseProfile,
     parseTargets,
     prRevisions,
@@ -67,7 +68,7 @@ import {
     tcpOpen,
     up,
 } from './tenv.ts';
-import { PrepError, nvmrcNode } from './worktree.ts';
+import { PrepError, appPackage, nvmrcNode } from './worktree.ts';
 
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
@@ -115,6 +116,8 @@ export interface AppState {
     device: { model: string; seed: string; passphrase: boolean } | null;
     /** kept off the bridge (a seeded app): no device of another session shows up in it */
     isolated?: boolean;
+    /** a desktop app kept off it by its own bridge on this port (the build's --bridge-port switch), not the emulator */
+    bridgePort?: number;
     tools: ToolsCheck | null;
 }
 export interface BackendState {
@@ -340,6 +343,25 @@ export const setUpDevice = async (
     }
 };
 
+/** The port a desktop app without a device runs its own bridge on (the --bridge-port switch), off tenv's 21328. */
+export const ISOLATED_BRIDGE_PORT = 21338;
+/**
+ * A switched app proves its port in its main log (`bridge: Starting (Test: No, port: 21338)`): without that line its
+ * bridge, and so whatever device another session's emulator shows, could be tenv's.
+ */
+const checkBridgePort = async (out: string, port: number, log: Log): Promise<void> => {
+    const file = path.join(out, 'electron.log');
+    for (let i = 0; i < 40; i++) {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+        if (new RegExp(`Starting \\(Test: \\w+, port: ${port}\\)`).test(text)) {
+            log(`bridge: the app's own on :${port} (--bridge-port), off tenv's :21328`);
+
+            return;
+        }
+        await sleep(500);
+    }
+    throw new PrepError(`the app did not log its bridge starting on :${port} (${file}): it may be on tenv's :21328`, 1);
+};
 /** Web Suite's bridge transport (transport-common BridgeTransport: http://127.0.0.1:21328), by both host names. */
 export const BRIDGE_URLS = ['http://127.0.0.1:21328/*', 'http://localhost:21328/*'];
 /** The emulator off, the bridge left answering: an app on it finds no device. Without a tenv container: nothing. */
@@ -535,8 +557,8 @@ export interface LaunchOptions {
     device: { model: string; seed: string; passphrase: boolean } | null;
     /**
      * Keep the app off the bridge (issue #1 Q3), for a state seeded without a device: web blocks the bridge's URL in
-     * the keeper; desktop, whose main process reaches the bridge where CDP cannot block it, holds the emulator with
-     * the emulator stopped instead.
+     * the keeper; desktop, whose main process reaches the bridge where CDP cannot block it, runs its own bridge on
+     * ISOLATED_BRIDGE_PORT when the build has the --bridge-port switch, else holds the emulator with it stopped.
      */
     isolate?: boolean;
     minutes: number;
@@ -568,7 +590,12 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
     const driver = DRIVER[o.target];
     const machineKey = driver.key(out);
     const key = appKey(out);
-    const emuKey = o.device || (o.isolate && o.target === 'desktop') ? key : null;
+    // a desktop build with the --bridge-port switch keeps itself off tenv's bridge: no emulator hold needed for that
+    const bridgePort =
+        o.isolate && o.target === 'desktop' && hasBridgePortSwitch(appPackage(record.clone, 'desktop-app').dir)
+            ? ISOLATED_BRIDGE_PORT
+            : null;
+    const emuKey = o.device || (o.isolate && o.target === 'desktop' && !bridgePort) ? key : null;
     // Until the driver holds them, the machine and the emulator are this process's, taken mode=lease (stale by age
     // only, after 45 min): a kill meanwhile (a tool's timeout, Ctrl-C) frees them here instead.
     let handedOver = false;
@@ -594,6 +621,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
             TENV_EMULATOR_KEY: key,
             E2E_APP_MINUTES: String(o.minutes),
             E2E_AUTOMATION_TOOLS: '1',
+            ...(bridgePort ? { E2E_BRIDGE_PORT: String(bridgePort) } : {}),
             ...(o.keepProfile ? { PERF_E2E_KEEP_PROFILE: '1' } : {}),
         };
         delete env.PERF_HEAVY_KEY;
@@ -609,6 +637,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
             url,
             device: o.device ? { ...o.device, seed: seedLabel(o.device.seed) } : null,
             ...(o.isolate ? { isolated: true } : {}),
+            ...(bridgePort ? { bridgePort } : {}),
             tools: null,
         };
         for (;;) {
@@ -684,6 +713,7 @@ export const launch = async (o: LaunchOptions): Promise<AppState> => {
                 await sleep(500);
             }
             app.tools = await checkTools(url, log);
+            if (bridgePort) await checkBridgePort(out, bridgePort, log);
         } catch (e) {
             log('launch failed: quitting the app it started');
             await quit(o.work, o.target, log).catch((q: unknown) => log(`quit failed too: ${(q as Error).message}`));

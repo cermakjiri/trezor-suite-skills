@@ -367,6 +367,125 @@ export const variantCommit = (repo: string, sha: string, patch: string, name: st
     }
 };
 
+/** A revision's bridge port, as a port variant moves it (bridgePortVariant). */
+export const DEFAULT_BRIDGE_PORT = 21328;
+/**
+ * The places a revision fixes the bridge on 21328, each found by its text (a fixed diff breaks when files move): one
+ * file in the tree must hold one of a place's strings, exactly once. Moving all of them takes the desktop app (its
+ * bundled bridge, the status check, Connect's BridgeTransport) off tenv's bridge, which Docker publishes on 21328.
+ */
+const BRIDGE_PLACES: { what: string; texts: ((p: number) => string)[] }[] = [
+    { what: "Connect's BridgeTransport default", texts: [p => `const DEFAULT_PORT = ${p};`] },
+    { what: "the bundled bridge's default (transport-bridge http.ts)", texts: [p => `port = ${p},`] },
+    {
+        what: "desktop main's bridge (the status check, or the --bridge-port switch's default)",
+        texts: [p => `http://127.0.0.1:${p}/`, p => `export const DEFAULT_BRIDGE_PORT = ${p};`],
+    },
+];
+const BRIDGE_PATHSPEC = ['--', '*.ts', ':!*.test.ts', ':!**/tests/**', ':!**/e2e/**', ':!suite-native*/**'];
+/**
+ * A variant of a commit with the bridge on `port` instead of 21328: the places above rewritten in a temporary index
+ * and committed like variantCommit (fixed identity, the commit's own date), so the same port on the same commit is
+ * always the same commit. Throws naming a place that is missing or ambiguous at this revision.
+ */
+export const bridgePortVariant = (repo: string, sha: string, port: number): string => {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === DEFAULT_BRIDGE_PORT)
+        throw new PrepError(`bridge port ${port}: a free port from 1024 to 65535 other than ${DEFAULT_BRIDGE_PORT}`, 2);
+    const index = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'suite-variant-')), 'index');
+    const date = git(['show', '-s', '--format=%cI', sha], repo);
+    const env = {
+        ...process.env,
+        GIT_INDEX_FILE: index,
+        GIT_AUTHOR_NAME: 'suite-perf-ab',
+        GIT_AUTHOR_EMAIL: 'perf-ab@localhost',
+        GIT_COMMITTER_NAME: 'suite-perf-ab',
+        GIT_COMMITTER_EMAIL: 'perf-ab@localhost',
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+    };
+    const raw = (args: string[], input?: string): string => {
+        const r = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
+            cwd: repo,
+            env,
+            encoding: 'utf8',
+            input,
+            maxBuffer: 1 << 28,
+        });
+        if (r.status !== 0)
+            throw new PrepError(
+                `bridge port variant of ${sha.slice(0, 12)}: git ${args[0]} failed: ${r.stderr.trim()}`,
+                1,
+            );
+
+        return r.stdout;
+    };
+    const run = (args: string[], input?: string): string => raw(args, input).trim();
+    try {
+        run(['read-tree', sha]);
+        for (const place of BRIDGE_PLACES) {
+            const hits = place.texts.flatMap(text => {
+                const r = spawnSync(
+                    'git',
+                    [
+                        '-c',
+                        'core.fsmonitor=false',
+                        'grep',
+                        '-l',
+                        '-F',
+                        text(DEFAULT_BRIDGE_PORT),
+                        sha,
+                        ...BRIDGE_PATHSPEC,
+                    ],
+                    { cwd: repo, encoding: 'utf8' },
+                );
+
+                return r.stdout
+                    .split('\n')
+                    .filter(Boolean)
+                    .map(l => ({ file: l.slice(sha.length + 1), text }));
+            });
+            if (hits.length !== 1)
+                throw new PrepError(
+                    `bridge port variant of ${sha.slice(0, 12)}: ${place.what} is ${hits.length ? `in ${hits.length} files (${hits.map(h => h.file).join(', ')})` : 'in no file'}; the rewrite needs exactly one`,
+                    1,
+                );
+            const [{ file, text }] = hits as [{ file: string; text: (p: number) => string }];
+            const before = raw(['show', `${sha}:${file}`]);
+            const from = text(DEFAULT_BRIDGE_PORT);
+            if (before.split(from).length !== 2)
+                throw new PrepError(
+                    `bridge port variant of ${sha.slice(0, 12)}: ${file} holds "${from}" more than once`,
+                    1,
+                );
+            const blob = run(['hash-object', '-w', '--stdin'], before.replace(from, text(port)));
+            const mode = run(['ls-tree', sha, '--', file]).split(/\s+/)[0] ?? '100644';
+            run(['update-index', '--cacheinfo', `${mode},${blob},${file}`]);
+        }
+        // a variant's subject starts "variant of": shared/cleanup.ts decides by the revision it varies
+        const commit = run([
+            'commit-tree',
+            run(['write-tree']),
+            '-p',
+            sha,
+            '-m',
+            `variant of ${sha.slice(0, 12)}: the bridge on ${port}`,
+        ]);
+        git(['update-ref', variantRef(sha, `bridge-${port}`), commit], repo);
+
+        return commit;
+    } finally {
+        fs.rmSync(path.dirname(index), { recursive: true, force: true });
+    }
+};
+/** The desktop main bundle's own port text: none of 21328 may be left in a port variant's `dist/`. */
+export const bridgePortLeftIn = (desktopApp: string): string[] =>
+    jsFilesUnder(path.join(desktopApp, 'dist')).filter(f =>
+        fs.readFileSync(f, 'utf8').includes(String(DEFAULT_BRIDGE_PORT)),
+    );
+/** Whether a desktop build has the --bridge-port switch (trezor-suite 46181c7f25): its main bundle names it. */
+export const hasBridgePortSwitch = (desktopApp: string): boolean =>
+    jsFilesUnder(path.join(desktopApp, 'dist')).some(f => fs.readFileSync(f, 'utf8').includes('bridge-port'));
+
 /** A PR's commits: head, the base it branched from, the target branch's tip, and optionally head rebased onto it. */
 export const prRevisions = async (
     repo: string,

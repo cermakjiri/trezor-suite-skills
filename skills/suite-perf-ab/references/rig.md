@@ -82,6 +82,7 @@ Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as 
   "webBase": "http://localhost:8000/",        // optional: origin the local web build is served at (default http://suite.localhost/); earn.trezor.io answers CORS only for this one
   "emulator": { "model": "T3T1", "fw": "2-latest", "mnemonic": "mnemonic_all" },  // "prepare": false = use the device already on the bridge
   "build": { "profile": "release" },          // release (IS_CODESIGN_BUILD=true, default) | preview
+  "bridgePort": 21338,                        // desktop synthetic: every side built with its bridge moved off tenv's 21328
   "scenario": "scenario/scenario.mjs",
   "cfg": {},                                  // scenario cfg overrides for every pass
   "base": { "branch": "develop", "tip": "…", "mergeBase": "…", "behind": 0, "ahead": 3, "mode": "tip", "state": "up-to-date", … },  // revs.mjs
@@ -101,6 +102,15 @@ Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as 
   `profile`, `clone`, `web` (the build dir), `desktop` (the `suite/desktop-app` dir), `fingerprint`
   per target (commit, release, coverage, React Compiler coverage) and `guide` (the inherited guide
   content's hash).
+- `bridgePort` (desktop, synthetic): tenv's Docker publishes 21328, and a desktop app uses whatever bridge
+  answers there: a "no device" session would see tenv's emulator, or wait ~4 s on its enumerate.
+  `build.mjs` builds each side (after its `patch`) as a variant with the port moved
+  (`shared/builds.ts` bridgePortVariant: Connect's BridgeTransport default, the bundled bridge's default,
+  desktop main's status check or the `--bridge-port` switch's default, each found by its text) and fails
+  when the main bundle still names 21328; sides get `bridgePort`, the report a caveat. Timing builds are
+  codesigned, where Suite's own `--bridge-port` switch is ignored by design, hence the variant.
+  `preflight.mjs` blocks a synthetic desktop run while 21328 answers without it, and an emulator run
+  with it (the emulator is on tenv's bridge). `run.mjs` warns when a synthetic session sees a device.
 - `markers` (optional): a source string and the number of bundle modules expected to contain it.
   The commit proves which build ran; a marker proves a given piece of code is in it (not
   tree-shaken, not behind a flag). `run.mjs` aborts a session whose build does not match;

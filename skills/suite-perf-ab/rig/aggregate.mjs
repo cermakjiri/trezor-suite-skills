@@ -395,6 +395,7 @@ const summary = {
         device: run.device || 'synthetic',
         scenario: scenario.name || run.scenario,
         profile: (run.build && run.build.profile) || null,
+        bridgePort: run.bridgePort || null,
         base: baseOf(run.base),
         sides: Object.fromEntries(
             Object.entries(run.sides).map(([k, s]) => [

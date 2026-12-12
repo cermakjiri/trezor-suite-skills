@@ -167,7 +167,7 @@ const main = async () => {
         add(
             'disk free',
             freeGb < 10 ? 'fail' : freeGb < 30 ? 'warn' : 'ok',
-            `${freeGb.toFixed(0)} GiB on the run home's volume (a new clone takes ~1.3 GiB copied from a built clone with the same yarn.lock, up to ~9.5 GiB from the main checkout; cleanup.mjs --auto frees stale ones)`,
+            `${freeGb.toFixed(0)} GiB on the run home's volume (a new clone takes ~1.3 GiB copied from a built clone, up to ~9.5 GiB from the main checkout; cleanup.mjs --auto frees stale ones)`,
         );
     }
     const ncpu = os.cpus().length;
@@ -257,6 +257,45 @@ const main = async () => {
             'dev server :8000',
             'warn',
             'a dev server is running — fine for the rig (builds are separate), but it costs CPU during timing',
+        );
+    // A desktop app talks to whatever bridge answers on its port: tenv's Docker publishes 21328, so a synthetic session
+    // there would use tenv's bridge (and its emulator: a device in a "no device" run) instead of its bundled one
+    const bridgePort = run && run.bridgePort ? Number(run.bridgePort) : null;
+    const listener = port => {
+        const r = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], { encoding: 'utf8' });
+        const pid = (r.stdout.match(/^p(\d+)/m) || [])[1];
+        const cmd = (r.stdout.match(/^c(.+)/m) || [])[1];
+
+        return pid ? `${cmd || '?'} (pid ${pid})` : 'a process lsof cannot name (another user, or the sandbox)';
+    };
+    if (target.split(',').includes('desktop') && device === 'synthetic') {
+        if (bridgePort) {
+            const o = await portOpen(bridgePort);
+            add(
+                'bridge port',
+                o ? 'fail' : o === null ? 'warn' : 'ok',
+                o
+                    ? `:${bridgePort} answers (${listener(bridgePort)}): the sides' bundled bridge needs it free`
+                    : `the sides are built with the bridge on :${bridgePort} (run.json bridgePort): tenv's :21328 is not theirs`,
+            );
+        } else {
+            const o = await portOpen(21328);
+            add(
+                'bridge :21328',
+                o ? 'fail' : o === null ? 'warn' : 'ok',
+                o === null
+                    ? 'unknown (sandbox): run preflight outside it before timing'
+                    : o
+                      ? `${listener(21328)} answers on :21328: a synthetic desktop session would use that bridge and see its emulator instead of its own. Set run.json "bridgePort": 21338 (build.mjs builds every side with the bridge moved), or stop tenv (node tenv.mjs down) when no other session needs it`
+                      : 'free: the sides start their own bridge',
+            );
+        }
+    }
+    if (device === 'emulator' && bridgePort)
+        add(
+            'bridge port',
+            'fail',
+            `run.json bridgePort ${bridgePort} moves the app off tenv's bridge on 21328, which an emulator run needs: remove it`,
         );
     if (device === 'emulator') {
         const d = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], { encoding: 'utf8' });

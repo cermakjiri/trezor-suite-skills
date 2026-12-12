@@ -40,7 +40,8 @@
 # the session for an approval, the subcommands here do not. Env: CDP_PORT_KEY (the port's lease key; default
 # cdp:<worktree>), PERF_E2E_WAIT_MIN, E2E_APP_MINUTES on `run` (the app quits by itself after that many minutes,
 # default 90), E2E_AUTOMATION_TOOLS=1 on `run` (turns the app's automation tools on: --automation-tools),
-# heavy-lock.sh's variables.
+# E2E_BRIDGE_PORT=<port> on `run` with the tools on (--bridge-port: the app's own bridge there, off tenv's 21328; a
+# build without the switch, or a codesigned one, ignores it), heavy-lock.sh's variables.
 set -uo pipefail
 
 CMD="${1:-}"
@@ -195,6 +196,10 @@ case "$CMD" in
     if [ "${PERF_E2E_KEEP_PROFILE:-}" = 1 ]; then FRESH=(); echo "keeping the profile from the previous run"; fi
     TOOLS=()
     if [ "${E2E_AUTOMATION_TOOLS:-}" = 1 ]; then TOOLS=(--automation-tools); echo "automation tools on (--automation-tools)"; fi
+    if [ -n "${E2E_BRIDGE_PORT:-}" ] && [ ${#TOOLS[@]} -gt 0 ]; then
+      TOOLS+=("--bridge-port=$E2E_BRIDGE_PORT")
+      echo "the app's own bridge on :$E2E_BRIDGE_PORT (--bridge-port)"
+    fi
     app_watchdog "$OUT" "$0"
     echo "launching $APP (profile $OUT/userdata)"
     # ${FRESH[@]+…}: macOS bash 3.2 treats an empty array as unbound under `set -u`.

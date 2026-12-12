@@ -13,6 +13,9 @@
  * clone of the main checkout, by the build cache every skill shares (shared/builds.ts):
  *   clone         clonefile.py (suite-skills shared/): APFS clonefile of the nearest built clone (the same
  *                 yarn.lock, else the fewest lines of it changed), else of the main checkout, ~20 s
+ *   bridge port   run.json `bridgePort` (21338): each side is built as a variant with the desktop app's bridge
+ *                 moved off 21328, where tenv's Docker publishes its own (shared/builds.ts bridgePortVariant: the
+ *                 places found by their text, checked); its main bundle must keep no 21328
  *   checkout      git checkout --force --detach <sha>. A `patch` (a variant: a reverted hunk, a tweaked
  *                 constant) is first committed in the main checkout with a fixed author, message and date,
  *                 so the variant has a deterministic commit of its own, and that is what its bundle
@@ -50,7 +53,7 @@
  * two profiles); run.json's build.profile then stays the run's, and preflight and the report say the
  * sides differ.
  * Clones live in $PERF_AB_HOME/clones/<sha12 of the build commit>.<release|plain>, next to the other skills'
- * clones, each copied from the nearest built clone (~1.3 GiB of real disk with the same yarn.lock; 6–9.5 GiB from the
+ * clones, each copied from the nearest built clone (~1.3 GiB of real disk; 6–9.5 GiB from the
  * main checkout); cleanup.mjs --auto removes stale ones.
  *
  * Progress: steps are numbered per side ("[A 3/7] web build … (last 0:52)", then "… done in 0:53"),
@@ -90,7 +93,16 @@ import {
     profileOf,
 } from './lib.mjs';
 import { appPackage } from '../../../shared/worktree.ts';
-import { build, cloneName, clonesRoot, plannedSteps, readRecord, variantCommit } from '../../../shared/builds.ts';
+import {
+    build,
+    bridgePortLeftIn,
+    bridgePortVariant,
+    cloneName,
+    clonesRoot,
+    plannedSteps,
+    readRecord,
+    variantCommit,
+} from '../../../shared/builds.ts';
 import { fingerprint, fingerprintText, FP_VERSION } from './fingerprint.mjs';
 import { compareRun } from './bundlediff.mjs';
 
@@ -148,7 +160,20 @@ const TARGET = {
 };
 for (const t of TARGETS) if (!TARGET[t]) throw new Error(`unknown target ${t} (${Object.keys(TARGET).join(', ')})`);
 // the fields of a run.json side this script writes (and nothing else)
-const BUILD_OWNED = ['sha', 'buildSha', 'profile', 'clone', ...Object.keys(TARGET), 'fingerprint', 'guide'];
+const BUILD_OWNED = [
+    'sha',
+    'buildSha',
+    'profile',
+    'clone',
+    ...Object.keys(TARGET),
+    'fingerprint',
+    'guide',
+    'bridgePort',
+];
+// run.json bridgePort: every side built with the desktop app's bridge moved off 21328 (tenv's, published by Docker)
+const BRIDGE_PORT = run.bridgePort === undefined || run.bridgePort === null ? null : Number(run.bridgePort);
+if (BRIDGE_PORT !== null && !(Number.isInteger(BRIDGE_PORT) && BRIDGE_PORT >= 1024 && BRIDGE_PORT <= 65535))
+    throw new Error(`run.json bridgePort is a port number (21338), not ${JSON.stringify(run.bridgePort)}`);
 
 const fileHash = f =>
     exists(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 12) : null;
@@ -261,8 +286,10 @@ const jobOf = key => {
         ? crypto.createHash('sha256').update(fs.readFileSync(patch)).digest('hex').slice(0, 8)
         : null;
     const variant = side.variant || (patch ? `patch-${patchHash}` : null);
-    // a variant is a commit of its own (deterministic, made in the main checkout): its bundle names it
-    const buildSha = patch ? variantCommit(repo, sha, patch, variant) : sha;
+    // a variant is a commit of its own (deterministic, made in the main checkout): its bundle names it. The bridge
+    // port moves on top of it: a variant of the variant
+    const patched = patch ? variantCommit(repo, sha, patch, variant) : sha;
+    const buildSha = BRIDGE_PORT ? bridgePortVariant(repo, patched, BRIDGE_PORT) : patched;
     const name = cloneName(buildSha, SHARED_PROFILE);
     const clone = path.join(clonesRoot(), name);
     const record = readRecord(clone);
@@ -375,6 +402,12 @@ const buildSide = async (job, later) => {
                 const files = TARGET[t].check(dir);
                 // the bundle proves the build: its commit is the clone's HEAD, its release string the profile's
                 const fp = await fingerprint({ target: t, dir, expect: buildSha, repo: clone, rev: buildSha });
+                // a port variant's main bundle keeps no 21328: the app would still reach tenv's bridge there
+                const left = t === 'desktop' && BRIDGE_PORT ? bridgePortLeftIn(dir) : [];
+                if (left.length)
+                    throw new Error(
+                        `the desktop main bundle still names 21328 (${left.map(f => path.relative(dir, f)).join(', ')}): the bridge port variant missed a place — see shared/builds.ts BRIDGE_PLACES`,
+                    );
                 log(`   ${t} fingerprint: ${fingerprintText(fp)}`);
                 if (fp.verified !== true)
                     throw new Error(
@@ -397,6 +430,7 @@ const buildSide = async (job, later) => {
     if (todo.length) status.sides[key] = 'built';
     // run.json: this profile's clone only — a target this clone has not built is not taken from another profile
     const owned = { sha, profile: PROFILE, clone, fingerprint: {}, guide: state.guide ?? null };
+    if (BRIDGE_PORT) owned.bridgePort = BRIDGE_PORT;
     if (buildSha !== sha) owned.buildSha = buildSha;
     for (const t of Object.keys(TARGET)) {
         const st = state.targets[t];
