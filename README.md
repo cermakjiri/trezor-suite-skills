@@ -196,5 +196,8 @@ TypeScript in `shared/`, `skills/` and `tools/`:
   runtime dependencies;
 - no `*/` inside a comment, which ends it early.
 
-The skills' JavaScript is not type-checked yet (`checkJs: false`). One commit reformatted everything with oxfmt; set
+All Node scripts in `shared/`, `skills/` and `tools/` are strict TypeScript (`strict`, `noUncheckedIndexedAccess`,
+`exactOptionalPropertyTypes`, and type-aware `oxlint` forbidding `any` and unsafe casts). Only runtime-constrained
+loaders (`node-version.mjs`, `tools/run.mjs`, Playwright/`tsx`/Electron hooks), copied flow templates, browser-injected
+`.js` scripts and frozen pre-monorepo test fixtures remain plain JS. One commit reformatted everything with oxfmt; set
 `git config blame.ignoreRevsFile .git-blame-ignore-revs` so `git blame` skips it.

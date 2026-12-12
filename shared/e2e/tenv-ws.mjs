@@ -1,3 +1,4 @@
+// @ts-check
 // Drive trezor-user-env's websocket API (ws://127.0.0.1:9001): node tenv-ws.mjs '<json cmd>' ['<json cmd>' ...]
 // Each command is sent with an `id`; the reply carries the same id. A command with `_out: "/abs/file.png"` saves
 // a base64 response (emulator-get-screenshot) to that file. With no commands it only connects and prints the

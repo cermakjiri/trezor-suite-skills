@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Preloaded into the desktop app's main process (`electron -r desktop-hook.cjs <app dir> …`, see
  * desktop.ts launchBoot) before the app's own entry runs. It times one launch and writes what it
@@ -22,15 +23,79 @@
  */
 'use strict';
 
-if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
+/**
+ * @typedef {{
+ *   result: string;
+ *   initScript: string;
+ *   timeoutMs: number;
+ *   settleMs: number;
+ *   inject?: { file: string; ms: number };
+ * }} BootHookConfig
+ * @typedef {{
+ *   pid: number;
+ *   type: string;
+ *   serviceName?: string;
+ *   name?: string;
+ *   creationTime: number;
+ *   cpu?: { cumulativeCPUUsage?: number };
+ * }} ElectronAppMetric
+ * @typedef {{
+ *   getType: () => string;
+ *   isDestroyed: () => boolean;
+ *   on: (event: string, listener: (...args: any[]) => void) => void;
+ *   executeJavaScript: (code: string) => Promise<any>;
+ *   executeJavaScriptInIsolatedWorld: (worldId: number, scripts: { code: string }[]) => Promise<any>;
+ * }} ElectronWebContents
+ * @typedef {{
+ *   on: (event: string, listener: (...args: any[]) => void) => void;
+ *   whenReady: () => Promise<void>;
+ *   getAppMetrics: () => ElectronAppMetric[];
+ *   quit: () => void;
+ *   exit: (code: number) => void;
+ * }} ElectronApp
+ * @typedef {{
+ *   handle: (scheme: string, handler: (req: { url: string }) => Promise<unknown>) => void;
+ * }} ElectronProtocol
+ * @typedef {{ fetch: (req: unknown, opts: { bypassCustomProtocolHandlers: boolean }) => Promise<unknown> }} ElectronNet
+ * @typedef {{
+ *   defaultSession: {
+ *     registerPreloadScript?: (opts: { type: string; id: string; filePath: string }) => void;
+ *     getPreloads: () => string[];
+ *     setPreloads: (paths: string[]) => void;
+ *   };
+ * }} ElectronSession
+ * @typedef {{
+ *   hookStart: number;
+ *   spawn: number | null;
+ *   pid: number;
+ *   events: Record<string, number>;
+ *   errors: string[];
+ *   injected: number;
+ *   initScriptRegistered: number | null;
+ *   initScriptMissed: boolean | null;
+ *   timedOut: string | null;
+ *   collected?: { T?: unknown; missed?: boolean } & Record<string, unknown>;
+ *   finishedBy?: string;
+ *   navUrl?: string;
+ *   processes?: { pid: number; type: string; service: string | null; creationTime: number; cpuS: number | null }[];
+ *   mainCpuMs?: number;
+ *   transportsSeen?: Record<string, number>;
+ * }} BootHookResult
+ */
+
+if (/** @type {{ type?: string }} */ (process).type === 'browser' && process.env.BOOT_AB_CONFIG) {
     const fs = require('fs');
+    /** @type {{ app: ElectronApp; protocol: ElectronProtocol; net: ElectronNet; session: ElectronSession }} */
+    // @ts-expect-error -- 'electron' is resolved inside Electron's runtime
     const { app, protocol, net, session } = require('electron');
+    /** @type {BootHookConfig} */
     const cfg = JSON.parse(fs.readFileSync(process.env.BOOT_AB_CONFIG, 'utf8'));
     // the preload world of a context-isolated renderer (Electron's ISOLATED_WORLD_ID)
     const PRELOAD_WORLD = 999;
     const preloadFile = `${cfg.result}.preload.js`;
     fs.writeFileSync(preloadFile, cfg.initScript);
     const epoch = () => performance.timeOrigin + performance.now();
+    /** @type {BootHookResult} */
     const R = {
         hookStart: epoch(),
         spawn: Number(process.env.BOOT_AB_SPAWN) || null,
@@ -42,6 +107,7 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
         initScriptMissed: null,
         timedOut: null,
     };
+    /** @param {string} k */
     const mark = k => {
         if (R.events[k] === undefined) R.events[k] = epoch();
     };
@@ -51,12 +117,13 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
         written = true;
         fs.writeFileSync(cfg.result, JSON.stringify(R));
     };
+    /** @param {number} ms */
     const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     app.on('will-finish-launching', () => mark('willFinishLaunching'));
     app.on('ready', () => mark('ready'));
     // registered before the app's own whenReady handlers (this hook ran first), so before its window
-    app.whenReady().then(() => {
+    void app.whenReady().then(() => {
         try {
             if (typeof session.defaultSession.registerPreloadScript === 'function') {
                 session.defaultSession.registerPreloadScript({
@@ -69,15 +136,16 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
             }
             R.initScriptRegistered = epoch();
         } catch (e) {
-            R.errors.push(`preload: ${e.message}`);
+            R.errors.push(`preload: ${e instanceof Error ? e.message : String(e)}`);
         }
     });
     if (cfg.inject) {
-        app.whenReady().then(() => {
+        const inject = cfg.inject;
+        void app.whenReady().then(() => {
             protocol.handle('file', async req => {
-                if (cfg.inject.ms > 0 && req.url.endsWith(`/${cfg.inject.file}`)) {
+                if (inject.ms > 0 && req.url.endsWith(`/${inject.file}`)) {
                     R.injected += 1;
-                    await sleep(cfg.inject.ms);
+                    await sleep(inject.ms);
                 }
                 return net.fetch(req, { bypassCustomProtocolHandlers: true });
             });
@@ -138,11 +206,24 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
             cpuS: m.cpu ? (m.cpu.cumulativeCPUUsage ?? null) : null,
         }));
 
+    /**
+     * @param {ElectronWebContents} wc
+     * @param {string} code
+     */
     const inPreloadWorld = (wc, code) => wc.executeJavaScriptInIsolatedWorld(PRELOAD_WORLD, [{ code }]);
     let finishing = false;
+    /**
+     * @param {ElectronWebContents} wc
+     * @param {string} why
+     */
     const finish = async (wc, why) => {
         if (written || finishing) return;
         finishing = true;
+        /**
+         * @template T
+         * @param {Promise<T>} p
+         * @param {number} ms
+         */
         const within = (p, ms) => Promise.race([p, sleep(ms).then(() => undefined)]);
         try {
             R.collected = await within(wc.executeJavaScript(COLLECT), 5000);
@@ -152,7 +233,7 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
                 R.collected.missed = !T;
             }
         } catch (e) {
-            R.errors.push(`collect: ${e.message}`);
+            R.errors.push(`collect: ${e instanceof Error ? e.message : String(e)}`);
         }
         if (!R.collected) R.errors.push('collect: no answer from the page');
         else if (R.collected.missed) R.initScriptMissed = true;
@@ -161,21 +242,26 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
         app.quit();
     };
 
+    /** @type {ElectronWebContents | null} */
     let mainWc = null;
-    app.on('web-contents-created', (_, wc) => {
+    app.on('web-contents-created', (_, /** @type {ElectronWebContents} */ wc) => {
         if (mainWc || wc.getType() !== 'window') return;
         mainWc = wc;
         mark('webContentsCreated');
-        wc.on('did-start-navigation', d => {
+        wc.on('did-start-navigation', (/** @type {{ isMainFrame?: boolean; url?: string }} */ d) => {
             if (d.isMainFrame && !String(d.url).startsWith('about:') && !R.events.navigationStart) {
                 R.events.navigationStart = epoch();
-                R.navUrl = d.url;
+                if (typeof d.url === 'string') R.navUrl = d.url;
             }
         });
         wc.on('dom-ready', () => mark('domReady'));
         wc.on('did-finish-load', () => mark('didFinishLoad'));
-        wc.on('render-process-gone', (__, d) => R.errors.push(`renderer gone: ${d.reason}`));
-        wc.on('preload-error', (__, p, e) => R.errors.push(`preload error: ${e && e.message}`));
+        wc.on('render-process-gone', (__, /** @type {{ reason?: string }} */ d) =>
+            R.errors.push(`renderer gone: ${String(d.reason)}`),
+        );
+        wc.on('preload-error', (__, _p, /** @type {Error | undefined} */ e) =>
+            R.errors.push(`preload error: ${String(e && e.message)}`),
+        );
 
         // poll like the web boots (250 ms); a script waits until the page has loaded
         const poll = async () => {
@@ -195,6 +281,7 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
                     const settleEnd = Date.now() + cfg.settleMs;
                     while (Date.now() < settleEnd) {
                         try {
+                            /** @type {string[] | null} */
                             const types = await wc.executeJavaScript(TRANSPORT_TYPES);
                             const at = epoch();
                             for (const t of types || []) if (!(t in R.transportsSeen)) R.transportsSeen[t] = at;
@@ -207,6 +294,7 @@ if (process.type === 'browser' && process.env.BOOT_AB_CONFIG) {
                 }
                 await sleep(250);
             }
+            return undefined;
         };
         void poll();
     });

@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * The machine-wide locks are the suite-skills repo's shared/lock.ts: the same queue locks under $PERF_AB_HOME/locks,
  * with `machine` and `emulator` bridged to the locks the other skills' bash scripts take, so a page session or build

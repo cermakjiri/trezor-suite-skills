@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Disk housekeeping for the run home: a wrapper around shared/cleanup.ts (suite-skills), one implementation for every
  * skill. Its header has the rule and every flag:

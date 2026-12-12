@@ -338,3 +338,30 @@ updated path in `SKILL.md`, `references/`, and `.sh` scripts; pre-monorepo compa
   and CLI numeric/enum flag validated through a single Zod schema that is also the source of its TypeScript type.
 - **Zero disruption to running skills**: `pnpm check` stays green at every commit, `tools/` stays zero-dep for external
   consumers, and legacy `skills/` JS migrates incrementally without breaking documented CLI paths.
+
+## Applied (2026-12-12)
+
+All phases (1–5e) executed on branch `type-hardening` with `pnpm run check` passing after every phase (180 tests):
+
+- **Phase 1**: enabled zero-error `tsconfig.json` strict flags (`noUncheckedIndexedAccess`, `noImplicitReturns`,
+  `noUnusedLocals`, `noUnusedParameters`, `noUncheckedSideEffectImports`, `allowUnreachableCode: false`,
+  `allowUnusedLabels: false`) and 20 strict `oxlint` rules on `**/*.ts`; added `shared/errors.ts` (`errorMessage`,
+  `errorCode`).
+- **Phase 2**: pinned `zod@4.6.7` (`+17 ms` cold start vs bare Node, same as `zod/mini`), moved `PrepError` to
+  `shared/errors.ts`, added `shared/parse.ts` + `shared/test/parse.test.ts`, added `depsProblem` preflight to
+  `shared/node-version.mjs` (exit 3 if `node_modules/zod` missing), updated `README.md` and `package.json`.
+- **Phase 3 (3a–3d)**: replaced all hand-written parsers and casts across `shared/` with schema-first Zod v4 schemas
+  (`workflow-state.ts`, `builds.ts`, `suite-env.ts`, `workflow.ts`, `deliver.ts`, `e2e-run.ts`, `abverify.ts`,
+  `states.ts`, `scenarios.ts`, `observe.ts`, `cdp.ts`, `app-keeper.ts`, `drive.ts`, `mock/blockbook.ts`, `lock.ts`,
+  `tenv.ts`, `worktree.ts`, `cleanup.ts`), retired `shared/guards.ts`, added regression tests for previously
+  unvalidated holes.
+- **Phase 4**: enabled `exactOptionalPropertyTypes: true` and the remaining 8 strict `oxlint` rules (`no-unsafe-*`,
+  `no-unsafe-type-assertion`, `no-unnecessary-condition`, `require-await`) across all `**/*.ts`; cleaned up all
+  remaining narrowing and test casts.
+- **Phase 5 (5a–5e)**: converted `shared/e2e/cdp-evidence.ts`, `skills/record-changes/scripts/{lib,compare}.ts`, all 14
+  `skills/suite-bundle-ab/scripts/` Node scripts (4 CJS → ESM + `scripts/schemas.ts`), and all 34 `skills/suite-perf-ab/`
+  Node scripts (3 waves: foundation + `rig/schemas.ts`, runners/reporting, `fnbench.ts` with `vm.compileFunction` +
+  `scripts/*.ts` + `rig/templates/scenario.ts` + `examples/*/*.ts`); switched `suite-bundle-ab/scripts/load/lib.ts` to
+  static `import * as rig from '../../../suite-perf-ab/rig/lib.ts'`; added `// @ts-check` + JSDoc to all permanent
+  `.mjs`/`.cjs` loaders and forwarders and narrowed `.oxlintrc.json`'s legacy JS override to browser-injected `.js`,
+  copied flow templates, and frozen fixtures.

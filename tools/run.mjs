@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 /**
  * Run suite-skills's TypeScript check tools when installed under node_modules/ (where Node refuses direct
  * type-stripping with ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING).
@@ -39,5 +40,6 @@ registerHooks({
     },
 });
 
+/** @type {{ main: (argv: string[]) => Promise<number> | number }} */
 const mod = await import(pathToFileURL(path.join(import.meta.dirname, target)).href);
 process.exitCode = await mod.main(rest);
