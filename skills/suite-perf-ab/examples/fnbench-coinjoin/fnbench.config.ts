@@ -3,16 +3,24 @@
 // the new code walks the transactions once. It runs in the coinjoin backend's Electron utility
 // process, which the page rig never sees, so it is measured here, function against function.
 //
-//   node <skill>/rig/fnbench.mjs --config=<skill>/examples/fnbench-coinjoin/fnbench.config.mjs --run=fnbench-coinjoin
+//   node <skill>/rig/fnbench.ts --config=<skill>/examples/fnbench-coinjoin/fnbench.config.ts --run=fnbench-coinjoin
 //
 // Measured 2026-10-17 (Apple M4, AC power, settled inputs): S 381 ms → 1.65 ms (235×), M 6.19 s →
 // 3.64 ms (1693×), both called 6 v 6 at p 0.0022; A/A 0.996–1.000, 2x 1.93–2.00, the hybrid AU/A
 // 0.997–0.998 (inside the A/A spread: the getAccountUtxo hunk alone changes nothing). L and XL run
 // the new side only (8.1 ms, 53 ms); the model, fitted on S and 7.7 % low on M, puts the old side
 // at ≥ 62 s and ≥ 63 min. ~13 min in all. Numbers and how to read them: references/fnbench.md.
-import { makeInput, describe } from './data.mjs';
+import type { FnbenchConfigInput } from '../../rig/fnbench.ts';
+import {
+    type CoinjoinInput,
+    type CoinjoinMod,
+    type CoinjoinOutput,
+    type CoinjoinShape,
+    describe,
+    makeInput,
+} from './data.ts';
 
-export default {
+const config: FnbenchConfigInput<CoinjoinShape, CoinjoinInput, CoinjoinOutput, CoinjoinMod> = {
     name: 'coinjoin-getAccountInfo',
     revs: { A: '04caace736', B: '9ae5eeea9b' },
     variants: {
@@ -45,3 +53,5 @@ export default {
     // the old cost, fitted on S: checked against M, extrapolated to L and XL
     model: { variant: 'A', fit: ['S'], cost: ({ T, V, receive, change }) => (receive + change) * T * V ** 2 },
 };
+
+export default config;

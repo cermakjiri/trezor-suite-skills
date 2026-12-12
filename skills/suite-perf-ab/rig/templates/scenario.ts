@@ -1,9 +1,11 @@
 /**
- * <scenario name> — Node part. Copy rig/templates/{scenario.mjs,page.js} to <run>/scenario/ and
+ * <scenario name> — Node part. Copy rig/templates/{scenario.ts,page.js} to <run>/scenario/ and
  * fill them in; everything else (launch, seeding order, throttling, probes, CDP thread time,
  * sessions, statistics, report) is the rig's. Worked example: examples/history-load/.
  */
-export default {
+import type { ScenarioModule } from '../schemas.ts';
+
+const scenario: ScenarioModule = {
     name: 'my-scenario',
     description: "<one sentence: what one iteration does, from the user's point of view>",
     page: 'page.js',
@@ -30,9 +32,11 @@ export default {
         { key: 'act.commits', label: 'React commits', unit: 'n', dir: 'lower' },
     ],
     // per-iteration validity: true, or a string saying what went wrong (the iteration is dropped)
-    valid: rec => (rec.phases.act && rec.phases.act.ok === false ? 'act did not complete' : true),
+    valid: rec => (rec.phases['act']?.['ok'] === false ? 'act did not complete' : true),
     // optional: extra text on the progress line of every iteration
-    line: rec => '',
+    line: _rec => '',
     // optional: env + session checks before measuring; return a string to abort the session
-    check: env => null,
+    check: _env => null,
 };
+
+export default scenario;

@@ -1,6 +1,6 @@
 /**
  * emulator-history-load — Node part (page.js is the in-page part). Needs run.json
- * `"device": "emulator", "network": "live"` and trezor-user-env up (node rig/tenv.mjs up); run.mjs
+ * `"device": "emulator", "network": "live"` and trezor-user-env up (node rig/tenv.ts up); run.ts
  * wipes and seeds the emulator before every session. Web only: the scenario dispatches the real
  * fetchAllTransactionsForAccountThunk from the bundle, and desktop bundles do not export it.
  *
@@ -11,7 +11,15 @@
  * whatever history the seed's accounts have (the `all` seed's BTC accounts: tens of transactions);
  * cfg.networks and cfg.maxTxs choose it, and postInit reports every account's history size.
  */
-export default {
+import type { ScenarioModule } from '../../rig/schemas.ts';
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
+
+const scenario: ScenarioModule = {
     name: 'emulator-history-load',
     description:
         'Real device, real data: full transaction-history load of the emulator wallet account with the most history through the real fetchAllTransactionsForAccountThunk and live backends, then IndexedDB catching up (txs rows and the historicRates row).',
@@ -34,21 +42,23 @@ export default {
         { key: 'total.taskMs', label: 'Main-thread CPU, whole window', unit: 'ms', dir: 'lower' },
     ],
     check: env =>
-        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
+        isRec(env.verify) && env.verify['connected'] ? null : 'the emulator is not connected — node rig/tenv.ts status',
     valid(rec) {
-        const load = rec.phases.load || {};
-        const drain = rec.phases.drain || {};
-        if (load.loadError) return `load error: ${load.loadError}`;
-        if (load.firstLoad !== 1)
+        const load = rec.phases['load'];
+        const drain = rec.phases['drain'];
+        if (load?.['loadError']) return `load error: ${textVal(load['loadError'])}`;
+        if (load?.['firstLoad'] !== 1)
             return 'not a first load: the account was fully loaded already (a retried iteration?)';
-        if (!drain.persisted) return `persisted ${drain.rows}/${drain.expected}`;
+        if (!drain?.['persisted']) return `persisted ${textVal(drain?.['rows'])}/${textVal(drain?.['expected'])}`;
 
         return true;
     },
     line: rec => {
-        const l = rec.phases.load || {};
-        const d = rec.phases.drain || {};
+        const l = rec.phases['load'];
+        const d = rec.phases['drain'];
 
-        return `txs ${l.txsBefore}→${l.txs}/${l.historyTotal} rows ${d.rows}/${d.expected} rates ${d.ratePoints}/${d.expectedRates} persist ${d.persistMs} rates@${d.ratesMs}`;
+        return `txs ${textVal(l?.['txsBefore'])}→${textVal(l?.['txs'])}/${textVal(l?.['historyTotal'])} rows ${textVal(d?.['rows'])}/${textVal(d?.['expected'])} rates ${textVal(d?.['ratePoints'])}/${textVal(d?.['expectedRates'])} persist ${textVal(d?.['persistMs'])} rates@${textVal(d?.['ratesMs'])}`;
     },
 };
+
+export default scenario;

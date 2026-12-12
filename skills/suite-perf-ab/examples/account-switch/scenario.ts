@@ -6,9 +6,20 @@
  *
  *   sizes: --cfg.txs=50 vs --cfg.txs=500 (does opening an account scale with its history?)
  */
-const accountOf = (it, cfg) => it.n % (cfg.accounts || 6);
+import type { ScenarioIterInfo, ScenarioModule } from '../../rig/schemas.ts';
 
-export default {
+const accountOf = (it: ScenarioIterInfo, cfg: Record<string, unknown>): number => {
+    const accounts = typeof cfg['accounts'] === 'number' && cfg['accounts'] > 0 ? cfg['accounts'] : 6;
+
+    return it.n % accounts;
+};
+const numVal = (v: unknown): number => (typeof v === 'number' ? v : 0);
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
+
+const scenario: ScenarioModule = {
     name: 'account-switch',
     description:
         'Open an account from the account menu until its transaction list is on screen, then go back to the dashboard (trusted clicks).',
@@ -25,7 +36,7 @@ export default {
                 const index = accountOf(it, cfg);
                 await page.click(`[data-testid="@account-menu/btc/normal/${index}"]`);
 
-                return ev(i => window.__A.accountShown(i), index);
+                return ev(`window.__A.accountShown(${JSON.stringify(index)})`);
             },
         },
         {
@@ -33,7 +44,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click('[data-testid="@suite/menu/suite-index"]');
 
-                return ev(() => window.__A.dashboardShown());
+                return ev('window.__A.dashboardShown()');
             },
         },
     ],
@@ -45,6 +56,8 @@ export default {
         { key: 'back.ms', label: 'Back to dashboard', unit: 'ms', dir: 'lower' },
         { key: 'back.taskMs', label: 'Main-thread CPU, back', unit: 'ms', dir: 'lower' },
     ],
-    valid: rec => (rec.phases.open && rec.phases.open.rows > 0 ? true : 'transaction list did not render'),
-    line: rec => `rows ${rec.phases.open && rec.phases.open.rows} inp ${rec.phases.open && rec.phases.open.inpMs}`,
+    valid: rec => (numVal(rec.phases['open']?.['rows']) > 0 ? true : 'transaction list did not render'),
+    line: rec => `rows ${textVal(rec.phases['open']?.['rows'])} inp ${textVal(rec.phases['open']?.['inpMs'])}`,
 };
+
+export default scenario;

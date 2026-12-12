@@ -1,6 +1,6 @@
 # fnbench: function-level A/B in Node
 
-`rig/fnbench.mjs` times one function of two Suite revisions against each other in Node, without the
+`rig/fnbench.ts` times one function of two Suite revisions against each other in Node, without the
 app. It builds one esbuild bundle per variant from the checkout's real paths and gives every variant
 its own module instance in each session process. It adds A/A and 2x controls, runs ABBA rounds and
 treats the session as the unit. Use it for what the page rig cannot see. The workflow (when to
@@ -26,7 +26,7 @@ from esbuild, not webpack. Ratios carry over; absolute times are indicative.
 ## Running it
 
 ```
-node <skill>/rig/fnbench.mjs --config=<file> [--run=<name|dir>] [--repo=<checkout>] [--sizes=S,M]
+node <skill>/rig/fnbench.ts --config=<file> [--run=<name|dir>] [--repo=<checkout>] [--sizes=S,M]
      [--only=build,plan,run,aggregate] [--dry] [--fresh] [--rebuild] [--sessions=<n>]
      [--rounds=<n>] [--budget=<minutes per size>] [--inputs=settled|fresh] [--slot=off] [--pcore=off]
 ```
@@ -69,7 +69,7 @@ start sessions, a 30 s heartbeat gives the stage and ETA, and each session ends 
 
 ## The config
 
-An ES module that default-exports an object. `examples/fnbench-coinjoin/fnbench.config.mjs` is a
+An ES module that default-exports an object. `examples/fnbench-coinjoin/fnbench.config.ts` is a
 complete one.
 
 | Key                       | Default                                  | Meaning                                                                                                                                                                                                                                                                                                                                  |
@@ -304,7 +304,7 @@ closures one factory hands out. On Node 24, the sibling of an optimized closure 
 on its first call. A harness that imports a module once and swaps inputs, or one shared `call`
 wrapper for every variant, measures a megamorphic mix. fnbench gives every item its own module
 instance (`import('<bundle>?<item>')`); two instances of one file did not share optimized code. It
-also compiles `call` and the block loop per item with a `new Function` of their own. A `call` that
+also compiles `call` and the block loop per item with `vm.compileFunction`. A `call` that
 uses a binding from the config module's scope cannot be copied: it falls back to the shared one,
 and the summary warns. Keep `call` self-contained (`(mod, input) => mod.fn(input)`).
 
@@ -434,7 +434,7 @@ almost no pauses, so its A/B ratios carry no such bias.
   plan.json          per size: sessions, rounds, items, reps, sacrificial, dropped (why), estimate,
                      the keys it was planned under
   specs/             what each child process got (rerun one by hand:
-                     node --expose-gc fnbench.mjs --child=<spec>; it overwrites the session's file)
+                     node --expose-gc fnbench.ts --child=<spec>; it overwrites the session's file)
   sessions/<size>-<n>.json   one session: check, warm-up, priming, per-block samples (cpu, wall,
                      gc, e), medians, placement, load, power
   summary.json, table.txt    the aggregate
@@ -446,12 +446,12 @@ almost no pauses, so its A/B ratios carry no such bias.
 
 `examples/fnbench-coinjoin/`: commit 9ae5eeea9b computes coinjoin address stats in one pass over the
 account's transactions instead of one pass per address. It runs in the coinjoin backend's utility
-process. `data.mjs` builds a deterministic account per shape: real regtest addresses derived with
+process. `data.ts` builds a deterministic account per shape: real regtest addresses derived with
 the bundle's own `CoinjoinAddressController` (cached), and wide `joint` transactions with a few owned
 inputs and outputs.
 
 ```
-node <skill>/rig/fnbench.mjs --config=<skill>/examples/fnbench-coinjoin/fnbench.config.mjs --run=fnbench-coinjoin
+node <skill>/rig/fnbench.ts --config=<skill>/examples/fnbench-coinjoin/fnbench.config.ts --run=fnbench-coinjoin
 ```
 
 One run took 13 min on the M4 with the machine slot free: build 3 s, calibration 2 min (L's old

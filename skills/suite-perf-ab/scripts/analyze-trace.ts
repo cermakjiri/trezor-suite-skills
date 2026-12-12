@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 
 /**
- * analyze-trace.mjs - hard numbers out of raw Chrome DevTools performance traces.
+ * analyze-trace.ts - hard numbers out of raw Chrome DevTools performance traces.
  *
  * Input: the JSON written by chrome-devtools-mcp `performance_stop_trace --filePath`
  * (or DevTools "Save profile..."). Accepts `{"traceEvents":[...], ...}` or a bare
- * array, plain `.json` or gzipped `.json.gz`. Zero npm dependencies.
+ * array, plain `.json` or gzipped `.json.gz`.
  *
  * Usage
- *   node analyze-trace.mjs <trace-file...> [--json] [--from=<ms>] [--to=<ms>] [--label=<name>]
- *   node analyze-trace.mjs --aggregate [--p=75] <trace-file...>
- *   node analyze-trace.mjs --compare '<a-glob>' '<b-glob>' [--p=75]
+ *   node analyze-trace.ts <trace-file...> [--json] [--from=<ms>] [--to=<ms>] [--label=<name>]
+ *   node analyze-trace.ts --aggregate [--p=75] <trace-file...>
+ *   node analyze-trace.ts --compare '<a-glob>' '<b-glob>' [--p=75]
  *
  * ---------------------------------------------------------------------------
  * METHOD (read this before trusting a number)
@@ -120,13 +120,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { z } from 'zod';
+
+import { errorMessage } from '../../../shared/errors.ts';
+import { formatZodError } from '../../../shared/parse.ts';
 
 // ---------------------------------------------------------------------------
 // Category tables (mirrors devtools-frontend EventStyles, trimmed to what we sum)
 // ---------------------------------------------------------------------------
 
-const CAT = new Map();
-const put = (category, names) => names.forEach(n => CAT.set(n, category));
+type Category = 'scripting' | 'rendering' | 'painting' | 'loading' | 'toplevel' | 'other';
+type ThreadKind = 'main' | 'renderer-other' | 'raster' | 'compositor' | 'gpu' | 'worker' | 'browser' | 'other';
+
+const CAT = new Map<string, Category>();
+const put = (category: Category, names: readonly string[]): void => {
+    for (const n of names) CAT.set(n, category);
+};
 
 const GC_NAMES = new Set([
     'GCEvent',
@@ -279,24 +288,42 @@ const TREE_SKIP_CATS = ['blink.user_timing', 'blink.console', 'latencyInfo', 'de
 const LONG_TASK_US = 50_000;
 const TBT_THRESHOLD_MS = 50;
 
-const categoryOf = name => CAT.get(name) || 'other';
+const categoryOf = (name: string): Category => CAT.get(name) ?? 'other';
 
 // ---------------------------------------------------------------------------
-// Loading
+// Loading & structural event helpers
 // ---------------------------------------------------------------------------
 
-const readTraceFile = file => {
-    let buf = fs.readFileSync(file);
+const TraceContainerSchema = z.union([z.array(z.unknown()), z.looseObject({ traceEvents: z.array(z.unknown()) })]);
 
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const strField = (r: Record<string, unknown> | null | undefined, key: string): string | undefined => {
+    const v = r?.[key];
+
+    return typeof v === 'string' ? v : undefined;
+};
+const numField = (r: Record<string, unknown> | null | undefined, key: string): number | undefined => {
+    const v = r?.[key];
+
+    return typeof v === 'number' ? v : undefined;
+};
+const recField = (r: Record<string, unknown> | null | undefined, key: string): Record<string, unknown> | null => {
+    const v = r?.[key];
+
+    return isRec(v) ? v : null;
+};
+
+const readTextFile = (file: string): string => {
+    const raw = fs.readFileSync(file);
     // Trust the gzip magic over the extension; either is produced in practice.
-    if (buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
-        buf = zlib.gunzipSync(buf);
-    }
-    let text = buf.toString('utf8');
+    const buf = raw.length > 2 && raw[0] === 0x1f && raw[1] === 0x8b ? zlib.gunzipSync(raw) : raw;
 
-    buf = null; // let the buffer go before JSON.parse doubles our footprint
+    return buf.toString('utf8');
+};
 
-    let parsed;
+const readTraceFile = (file: string): { events: Record<string, unknown>[] } => {
+    const text = readTextFile(file);
+    let parsed: unknown;
     try {
         parsed = JSON.parse(text);
     } catch (err) {
@@ -308,26 +335,32 @@ const readTraceFile = file => {
         parsed = JSON.parse(repaired.replace(/,\s*(\]|\})/g, '$1'));
         process.stderr.write(`warning: ${path.basename(file)} was truncated; parsed the recoverable prefix\n`);
     }
-    text = null;
+    const checked = TraceContainerSchema.safeParse(parsed);
+    if (!checked.success) throw new Error(`no traceEvents array found (${formatZodError(checked.error)})`);
+    const rawEvents = Array.isArray(checked.data) ? checked.data : checked.data.traceEvents;
 
-    const events = Array.isArray(parsed) ? parsed : parsed && parsed.traceEvents;
-    if (!Array.isArray(events)) {
-        throw new Error('no traceEvents array found');
-    }
-
-    return { events };
+    return { events: rawEvents.filter(isRec) };
 };
 
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
 
-const us2ms = us => us / 1000;
-const round = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? null : Number(n.toFixed(d)));
-const has = (cat, needle) => typeof cat === 'string' && cat.indexOf(needle) !== -1;
-const bump = (map, key, delta) => map.set(key, (map.get(key) || 0) + delta);
+const us2ms = (us: number): number => us / 1000;
+const round = (n: number | null | undefined, d = 1): number | null =>
+    n === null || n === undefined || Number.isNaN(n) ? null : Number(n.toFixed(d));
+const has = (cat: string, needle: string): boolean => cat.includes(needle);
+const bump = <K>(map: Map<K, number>, key: K, delta: number): void => {
+    map.set(key, (map.get(key) ?? 0) + delta);
+};
 
-const nameStat = (map, name) => {
+interface NameStat {
+    count: number;
+    durUs: number;
+    selfUs: number;
+}
+
+const nameStat = (map: Map<string, NameStat>, name: string): NameStat => {
     let stat = map.get(name);
     if (!stat) {
         stat = { count: 0, durUs: 0, selfUs: 0 };
@@ -337,24 +370,30 @@ const nameStat = (map, name) => {
     return stat;
 };
 
-const threadKindOf = (threadName, pid, mainPid) => {
-    const name = threadName || '';
-    if (name === 'CrRendererMain') return pid === mainPid ? 'main' : 'renderer-other';
-    if (name.startsWith('CompositorTileWorker')) return 'raster';
-    if (name === 'Compositor') return 'compositor';
-    if (name === 'CrGpuMain' || name === 'VizCompositorThread' || name === 'CrGpuHostThread') return 'gpu';
-    if (name.includes('Worker') || name.includes('worker')) return 'worker';
-    if (name === 'CrBrowserMain') return 'browser';
+const threadKindOf = (threadName: string, pid: number, mainPid: number | null): ThreadKind => {
+    if (threadName === 'CrRendererMain') return pid === mainPid ? 'main' : 'renderer-other';
+    if (threadName.startsWith('CompositorTileWorker')) return 'raster';
+    if (threadName === 'Compositor') return 'compositor';
+    if (threadName === 'CrGpuMain' || threadName === 'VizCompositorThread' || threadName === 'CrGpuHostThread')
+        return 'gpu';
+    if (threadName.includes('Worker') || threadName.includes('worker')) return 'worker';
+    if (threadName === 'CrBrowserMain') return 'browser';
 
     return 'other';
 };
+
+interface MainTask {
+    startMs: number;
+    endMs: number;
+    durMs: number;
+}
 
 /**
  * Lighthouse's calculateSumOfBlockingTime, verbatim in behaviour: a long task
  * contributes (clippedDuration - 50ms), and is skipped entirely when less than
  * 50ms of it falls inside the interval.
  */
-const sumOfBlockingTime = (tasks, startMs, endMs) => {
+const sumOfBlockingTime = (tasks: readonly MainTask[], startMs: number, endMs: number): number => {
     if (endMs < startMs) return 0;
     let sum = 0;
     for (const task of tasks) {
@@ -383,86 +422,143 @@ const NAV_NAMES = new Set(['navigationStart', 'NavigationStart']);
 // React's performance tracks prefix measures with the atom glyph (U+269B).
 const REACT_MEASURE_RE = /react|⚛|commit|render|suite|trezor/i;
 
-const scanEvents = events => {
-    const threadNames = new Map(); // `${pid}:${tid}` -> name
-    const processNames = new Map();
-    const milestonesUs = { navigationStart: null, firstPaint: null, fcp: null, lcp: null, dcl: null, load: null };
+interface CpuProfileNodeLite {
+    id: number;
+    callFrame: {
+        functionName?: string;
+        url?: string;
+        lineNumber?: number;
+    };
+}
+
+interface TraceProfileAcc {
+    startUs: number | null;
+    nodes: Map<number, CpuProfileNodeLite>;
+    samples: number[];
+    deltas: number[];
+}
+
+interface ScanResult {
+    threadNames: Map<string, string>;
+    processNames: Map<number, string>;
+    milestonesUs: {
+        navigationStart: number | null;
+        firstPaint: number | null;
+        fcp: number | null;
+        lcp: number | null;
+        dcl: number | null;
+        load: number | null;
+    };
+    measures: { name: string; startUs: number; durUs: number }[];
+    marks: { name: string; startUs: number }[];
+    frames: { drawFrame: number[]; dropped: number[]; partialDropped: number[]; beginFrame: number[] };
+    animationFrames: { startUs: number; durUs: number }[];
+    invalidation: { layout: number[]; style: number[] };
+    profiles: Map<string, TraceProfileAcc>;
+    mainPid: number | null;
+    mainFrameId: string | null;
+    traceStartUs: number;
+    traceEndUs: number;
+}
+
+const eventKeyId = (event: Record<string, unknown>): string => {
+    const id2 = event['id2'];
+    if (id2 !== undefined && id2 !== null) return JSON.stringify(id2);
+    const id = event['id'];
+
+    return typeof id === 'string' || typeof id === 'number' ? String(id) : '0';
+};
+
+const scanEvents = (events: readonly Record<string, unknown>[]): ScanResult => {
+    const threadNames = new Map<string, string>(); // `${pid}:${tid}` -> name
+    const processNames = new Map<number, string>();
+    const milestonesUs: ScanResult['milestonesUs'] = {
+        navigationStart: null,
+        firstPaint: null,
+        fcp: null,
+        lcp: null,
+        dcl: null,
+        load: null,
+    };
     // Everything point-anchored is collected with its timestamp and filtered
     // against the window later (the window is only known once we have an origin).
-    const measures = []; // {name, startUs, durUs}
-    const marks = []; // {name, startUs}
-    const openAsync = new Map(); // key -> ts (for async b/e pairing)
-    const frames = { drawFrame: [], dropped: [], partialDropped: [], beginFrame: [] };
-    const animationFrames = []; // {startUs, durUs}
-    const invalidation = { layout: [], style: [] };
-    const profiles = new Map(); // profile id -> {startUs, nodes, samples, deltas}
-    let mainPid = null;
-    let mainFrameId = null;
+    const measures: { name: string; startUs: number; durUs: number }[] = [];
+    const marks: { name: string; startUs: number }[] = [];
+    const openAsync = new Map<string, number>(); // key -> ts (for async b/e pairing)
+    const frames: ScanResult['frames'] = { drawFrame: [], dropped: [], partialDropped: [], beginFrame: [] };
+    const animationFrames: { startUs: number; durUs: number }[] = [];
+    const invalidation: ScanResult['invalidation'] = { layout: [], style: [] };
+    const profiles = new Map<string, TraceProfileAcc>();
+    let mainPid: number | null = null;
+    let mainFrameId: string | null = null;
     let minUs = Infinity;
     let maxUs = -Infinity;
 
     for (const event of events) {
-        const ph = event.ph;
+        const ph = strField(event, 'ph') ?? '';
+        const name = strField(event, 'name') ?? '';
+        const args = recField(event, 'args');
+        const pid = numField(event, 'pid');
+        const tid = numField(event, 'tid');
 
         if (ph === 'M') {
-            if (event.name === 'thread_name' && event.args && event.args.name) {
-                threadNames.set(`${event.pid}:${event.tid}`, event.args.name);
-            } else if (event.name === 'process_name' && event.args && event.args.name) {
-                processNames.set(event.pid, event.args.name);
+            const argName = strField(args, 'name');
+            if (name === 'thread_name' && argName && pid !== undefined && tid !== undefined) {
+                threadNames.set(`${pid}:${tid}`, argName);
+            } else if (name === 'process_name' && argName && pid !== undefined) {
+                processNames.set(pid, argName);
             }
             continue;
         }
 
-        if (typeof event.ts === 'number' && event.ts > 0) {
-            if (event.ts < minUs) minUs = event.ts;
-            const end = event.ts + (typeof event.dur === 'number' ? event.dur : 0);
+        const ts = numField(event, 'ts');
+        const dur = numField(event, 'dur');
+        if (ts !== undefined && ts > 0) {
+            if (ts < minUs) minUs = ts;
+            const end = ts + (dur ?? 0);
             if (end > maxUs) maxUs = end;
         }
 
-        const name = event.name;
-        const cat = event.cat || '';
+        const cat = strField(event, 'cat') ?? '';
+        const data = recField(args, 'data');
 
-        if (
-            name === 'TracingStartedInBrowser' &&
-            event.args &&
-            event.args.data &&
-            Array.isArray(event.args.data.frames)
-        ) {
-            const main = event.args.data.frames.find(frame => !frame.parent) || event.args.data.frames[0];
+        if (name === 'TracingStartedInBrowser' && data && Array.isArray(data['frames'])) {
+            const frameList = data['frames'].filter(isRec);
+            const main = frameList.find(frame => !frame['parent']) ?? frameList[0];
             if (main) {
-                mainFrameId = main.frame || null;
-                if (typeof main.processId === 'number') mainPid = main.processId;
+                mainFrameId = strField(main, 'frame') ?? null;
+                const mainProcessId = numField(main, 'processId');
+                if (mainProcessId !== undefined) mainPid = mainProcessId;
             }
         }
 
         // --- navigation milestones -------------------------------------------
-        const frameOk =
-            !mainFrameId ||
-            !event.args ||
-            !event.args.frame ||
-            event.args.frame === mainFrameId ||
-            (event.args.data && event.args.data.frame === mainFrameId);
+        const argFrame = strField(args, 'frame');
+        const dataFrame = strField(data, 'frame');
+        const frameOk = !mainFrameId || !args || !argFrame || argFrame === mainFrameId || dataFrame === mainFrameId;
 
-        if (frameOk) {
-            if (NAV_NAMES.has(name) && milestonesUs.navigationStart === null) milestonesUs.navigationStart = event.ts;
-            else if (FP_NAMES.has(name) && milestonesUs.firstPaint === null) milestonesUs.firstPaint = event.ts;
-            else if (FCP_NAMES.has(name) && milestonesUs.fcp === null) milestonesUs.fcp = event.ts;
-            else if (DCL_NAMES.has(name) && milestonesUs.dcl === null) milestonesUs.dcl = event.ts;
-            else if (LOAD_NAMES.has(name) && milestonesUs.load === null) milestonesUs.load = event.ts;
-            else if (name === 'largestContentfulPaint::Candidate') milestonesUs.lcp = event.ts;
+        if (frameOk && ts !== undefined) {
+            if (NAV_NAMES.has(name) && milestonesUs.navigationStart === null) milestonesUs.navigationStart = ts;
+            else if (FP_NAMES.has(name) && milestonesUs.firstPaint === null) milestonesUs.firstPaint = ts;
+            else if (FCP_NAMES.has(name) && milestonesUs.fcp === null) milestonesUs.fcp = ts;
+            else if (DCL_NAMES.has(name) && milestonesUs.dcl === null) milestonesUs.dcl = ts;
+            else if (LOAD_NAMES.has(name) && milestonesUs.load === null) milestonesUs.load = ts;
+            else if (name === 'largestContentfulPaint::Candidate') milestonesUs.lcp = ts;
             else if (name === 'largestContentfulPaint::Invalidate') milestonesUs.lcp = null;
         }
 
+        if (ts === undefined) continue;
+
         // --- invalidation tracking -------------------------------------------
-        if (name === 'LayoutInvalidationTracking' || name === 'InvalidateLayout') invalidation.layout.push(event.ts);
+        if (name === 'LayoutInvalidationTracking' || name === 'InvalidateLayout') invalidation.layout.push(ts);
         else if (name === 'ScheduleStyleRecalculation' || name === 'StyleRecalcInvalidationTracking')
-            invalidation.style.push(event.ts);
+            invalidation.style.push(ts);
 
         // --- frames ----------------------------------------------------------
-        if (name === 'DrawFrame') frames.drawFrame.push(event.ts);
-        else if (name === 'DroppedFrame') frames.dropped.push(event.ts);
-        else if (name === 'PartialDroppedFrame') frames.partialDropped.push(event.ts);
-        else if (name === 'BeginFrame') frames.beginFrame.push(event.ts);
+        if (name === 'DrawFrame') frames.drawFrame.push(ts);
+        else if (name === 'DroppedFrame') frames.dropped.push(ts);
+        else if (name === 'PartialDroppedFrame') frames.partialDropped.push(ts);
+        else if (name === 'BeginFrame') frames.beginFrame.push(ts);
 
         // --- user timing (X, async b/e pairs, marks) --------------------------
         const isMilestoneName =
@@ -472,47 +568,75 @@ const scanEvents = events => {
             FCP_NAMES.has(name) ||
             FP_NAMES.has(name);
         if (has(cat, 'blink.user_timing') && !isMilestoneName) {
-            const key = `ut|${name}|${event.id2 ? JSON.stringify(event.id2) : event.id}`;
-            if (ph === 'X' && typeof event.dur === 'number')
-                measures.push({ name, startUs: event.ts, durUs: event.dur });
-            else if (ph === 'b' || ph === 'S') openAsync.set(key, event.ts);
+            const key = `ut|${name}|${eventKeyId(event)}`;
+            if (ph === 'X' && dur !== undefined) measures.push({ name, startUs: ts, durUs: dur });
+            else if (ph === 'b' || ph === 'S') openAsync.set(key, ts);
             else if (ph === 'e' || ph === 'F') {
                 const start = openAsync.get(key);
                 if (start !== undefined) {
                     openAsync.delete(key);
-                    measures.push({ name, startUs: start, durUs: Math.max(0, event.ts - start) });
+                    measures.push({ name, startUs: start, durUs: Math.max(0, ts - start) });
                 }
-            } else if (ph === 'R' || ph === 'I' || ph === 'i') marks.push({ name, startUs: event.ts });
+            } else if (ph === 'R' || ph === 'I' || ph === 'i') marks.push({ name, startUs: ts });
         }
 
         // --- animation frames -------------------------------------------------
         if (name === 'AnimationFrame' || name === 'LongAnimationFrame' || name === 'AnimationFrame::Presentation') {
-            const key = `af|${name}|${event.id2 ? JSON.stringify(event.id2) : event.id}`;
-            if (ph === 'b' || ph === 'S') openAsync.set(key, event.ts);
+            const key = `af|${name}|${eventKeyId(event)}`;
+            if (ph === 'b' || ph === 'S') openAsync.set(key, ts);
             else if (ph === 'e' || ph === 'F') {
                 const start = openAsync.get(key);
                 if (start !== undefined) {
                     openAsync.delete(key);
-                    animationFrames.push({ startUs: start, durUs: Math.max(0, event.ts - start) });
+                    animationFrames.push({ startUs: start, durUs: Math.max(0, ts - start) });
                 }
-            } else if (ph === 'X' && typeof event.dur === 'number') {
-                animationFrames.push({ startUs: event.ts, durUs: event.dur });
+            } else if (ph === 'X' && dur !== undefined) {
+                animationFrames.push({ startUs: ts, durUs: dur });
             }
         }
 
         // --- v8 cpu profile ---------------------------------------------------
-        if (name === 'Profile' && event.args && event.args.data) {
-            const id = String(event.id || event.id2 || '0');
-            const profile = profiles.get(id) || { startUs: null, nodes: new Map(), samples: [], deltas: [] };
-            profile.startUs = typeof event.args.data.startTime === 'number' ? event.args.data.startTime : event.ts;
+        if (name === 'Profile' && data) {
+            const id = eventKeyId(event);
+            const profile: TraceProfileAcc = profiles.get(id) ?? {
+                startUs: null,
+                nodes: new Map(),
+                samples: [],
+                deltas: [],
+            };
+            profile.startUs = numField(data, 'startTime') ?? ts;
             profiles.set(id, profile);
-        } else if (name === 'ProfileChunk' && event.args && event.args.data) {
-            const id = String(event.id || event.id2 || '0');
-            const profile = profiles.get(id) || { startUs: event.ts, nodes: new Map(), samples: [], deltas: [] };
-            const chunk = event.args.data.cpuProfile || {};
-            for (const node of chunk.nodes || []) profile.nodes.set(node.id, node);
-            for (const sample of chunk.samples || []) profile.samples.push(sample);
-            for (const delta of event.args.data.timeDeltas || []) profile.deltas.push(delta);
+        } else if (name === 'ProfileChunk' && data) {
+            const id = eventKeyId(event);
+            const profile: TraceProfileAcc = profiles.get(id) ?? {
+                startUs: ts,
+                nodes: new Map(),
+                samples: [],
+                deltas: [],
+            };
+            const chunk = recField(data, 'cpuProfile');
+            const rawNodes = chunk && Array.isArray(chunk['nodes']) ? chunk['nodes'] : [];
+            for (const rawNode of rawNodes) {
+                if (!isRec(rawNode)) continue;
+                const nodeId = numField(rawNode, 'id');
+                if (nodeId === undefined) continue;
+                const cf = recField(rawNode, 'callFrame');
+                const fnName = strField(cf, 'functionName');
+                const url = strField(cf, 'url');
+                const lineNumber = numField(cf, 'lineNumber');
+                profile.nodes.set(nodeId, {
+                    id: nodeId,
+                    callFrame: {
+                        ...(fnName !== undefined ? { functionName: fnName } : {}),
+                        ...(url !== undefined ? { url } : {}),
+                        ...(lineNumber !== undefined ? { lineNumber } : {}),
+                    },
+                });
+            }
+            const rawSamples = chunk && Array.isArray(chunk['samples']) ? chunk['samples'] : [];
+            for (const sample of rawSamples) if (typeof sample === 'number') profile.samples.push(sample);
+            const rawDeltas = Array.isArray(data['timeDeltas']) ? data['timeDeltas'] : [];
+            for (const delta of rawDeltas) if (typeof delta === 'number') profile.deltas.push(delta);
             profiles.set(id, profile);
         }
     }
@@ -538,73 +662,138 @@ const scanEvents = events => {
 // Pass 2: per-thread task tree + self time
 // ---------------------------------------------------------------------------
 
-const buildThreadEvents = events => {
-    const byThread = new Map();
+interface ThreadEvent {
+    ph: 'X' | 'B' | 'E';
+    ts: number;
+    dur: number;
+    name: string;
+    cat: string;
+    args: Record<string, unknown> | null;
+}
+
+const buildThreadEvents = (events: readonly Record<string, unknown>[]): Map<string, ThreadEvent[]> => {
+    const byThread = new Map<string, ThreadEvent[]>();
 
     for (const event of events) {
-        const ph = event.ph;
+        const ph = strField(event, 'ph');
         if (ph !== 'X' && ph !== 'B' && ph !== 'E') continue;
-        if (typeof event.ts !== 'number') continue;
-        const cat = event.cat || '';
+        const ts = numField(event, 'ts');
+        if (ts === undefined) continue;
+        const cat = strField(event, 'cat') ?? '';
         if (TREE_SKIP_CATS.some(skip => has(cat, skip))) continue;
-        const key = `${event.pid}:${event.tid}`;
+        const pid = numField(event, 'pid') ?? 0;
+        const tid = numField(event, 'tid') ?? 0;
+        const key = `${pid}:${tid}`;
         let list = byThread.get(key);
-        if (!list) byThread.set(key, (list = []));
-        list.push(event);
+        if (!list) {
+            list = [];
+            byThread.set(key, list);
+        }
+        list.push({
+            ph,
+            ts,
+            dur: numField(event, 'dur') ?? 0,
+            name: strField(event, 'name') ?? '',
+            cat,
+            args: recField(event, 'args'),
+        });
     }
 
     // Fold B/E pairs into synthetic complete events so one tree walk covers both.
     for (const [key, list] of byThread) {
         if (!list.some(event => event.ph === 'B' || event.ph === 'E')) {
-            list.sort((a, b) => a.ts - b.ts || (b.dur || 0) - (a.dur || 0));
+            list.sort((a, b) => a.ts - b.ts || b.dur - a.dur);
             continue;
         }
         // At equal ts an 'E' closes before a new frame opens.
         list.sort((a, b) => a.ts - b.ts || (a.ph === 'E' ? -1 : 1) - (b.ph === 'E' ? -1 : 1));
-        const out = [];
-        const open = [];
+        const out: ThreadEvent[] = [];
+        const open: ThreadEvent[] = [];
         for (const event of list) {
             if (event.ph === 'X') out.push(event);
             else if (event.ph === 'B') open.push(event);
-            else if (event.ph === 'E') {
+            else {
                 for (let i = open.length - 1; i >= 0; i -= 1) {
-                    if (open[i].name === event.name || i === open.length - 1) {
-                        const begin = open.splice(i, 1)[0];
+                    const candidate = open[i];
+                    if (candidate && (candidate.name === event.name || i === open.length - 1)) {
+                        open.splice(i, 1);
                         out.push({
-                            ...begin,
+                            ...candidate,
                             ph: 'X',
-                            dur: Math.max(0, event.ts - begin.ts),
-                            args: begin.args || event.args,
+                            dur: Math.max(0, event.ts - candidate.ts),
+                            args: candidate.args ?? event.args,
                         });
                         break;
                     }
                 }
             }
         }
-        out.sort((a, b) => a.ts - b.ts || (b.dur || 0) - (a.dur || 0));
+        out.sort((a, b) => a.ts - b.ts || b.dur - a.dur);
         byThread.set(key, out);
     }
 
     return byThread;
 };
 
-const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
-    const clip = (from, to) => {
+interface LongTaskEntry {
+    startMs: number;
+    durMs: number;
+    clippedDurMs: number;
+    children: { name: string; durMs: number | null }[];
+}
+
+interface ReflowBucket {
+    count: number;
+    durUs: number;
+    forced: number;
+    forcedDurUs: number;
+    forcedWithStack: number;
+}
+
+interface WalkAcc {
+    originUs: number;
+    selfByKindCat: Map<ThreadKind, Map<string, number>>;
+    nameStats: Map<ThreadKind, Map<string, NameStat>>;
+    mainTasks: MainTask[];
+    longTasks: LongTaskEntry[];
+    mainTaskTotalUs: number;
+    layout: ReflowBucket;
+    styleRecalc: ReflowBucket;
+    layoutDirtyObjects: number;
+}
+
+interface StackNode {
+    name: string;
+    ts: number;
+    end: number;
+    cursor: number;
+    selfUs: number;
+    longTask: LongTaskEntry | null;
+}
+
+const walkThread = (
+    list: readonly ThreadEvent[],
+    kind: ThreadKind,
+    acc: WalkAcc,
+    winStartUs: number,
+    winEndUs: number,
+): void => {
+    const clip = (from: number, to: number): number => {
         const start = from > winStartUs ? from : winStartUs;
         const end = to < winEndUs ? to : winEndUs;
 
         return end > start ? end - start : 0;
     };
 
-    const selfByCat = acc.selfByKindCat.get(kind) || new Map();
+    const selfByCat = acc.selfByKindCat.get(kind) ?? new Map<string, number>();
     acc.selfByKindCat.set(kind, selfByCat);
-    const names = acc.nameStats.get(kind) || new Map();
+    const names = acc.nameStats.get(kind) ?? new Map<string, NameStat>();
     acc.nameStats.set(kind, names);
 
-    const stack = [];
+    const stack: StackNode[] = [];
     let scriptDepth = 0;
 
-    const close = node => {
+    const close = (node: StackNode): void => {
         node.selfUs += clip(node.cursor, node.end);
         if (JS_EXEC.has(node.name)) scriptDepth -= 1;
         bump(selfByCat, categoryOf(node.name), node.selfUs);
@@ -614,11 +803,16 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
 
     for (const event of list) {
         const start = event.ts;
-        const rawEnd = start + (typeof event.dur === 'number' ? event.dur : 0);
+        const rawEnd = start + event.dur;
 
-        while (stack.length && stack[stack.length - 1].end <= start) close(stack.pop());
+        for (;;) {
+            const top = stack.at(-1);
+            if (!top || top.end > start) break;
+            stack.pop();
+            close(top);
+        }
 
-        const parent = stack.length ? stack[stack.length - 1] : null;
+        const parent = stack.at(-1) ?? null;
         const end = parent && rawEnd > parent.end ? parent.end : rawEnd;
 
         if (parent) {
@@ -645,24 +839,23 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
                         : event.name === 'UpdateLayoutTree' || event.name === 'RecalculateStyles'
                           ? acc.styleRecalc
                           : null;
-                const beginData = (event.args && (event.args.beginData || event.args.data)) || null;
+                const beginData = recField(event.args, 'beginData') ?? recField(event.args, 'data');
                 if (bucket) {
                     bucket.count += 1;
                     bucket.durUs += clippedDur;
                     if (scriptDepth > 0) {
                         bucket.forced += 1;
                         bucket.forcedDurUs += clippedDur;
-                        if (beginData && beginData.stackTrace) bucket.forcedWithStack += 1;
+                        if (beginData?.['stackTrace']) bucket.forcedWithStack += 1;
                     }
-                    if (beginData && typeof beginData.dirtyObjects === 'number') {
-                        acc.layoutDirtyObjects += beginData.dirtyObjects;
-                    }
+                    const dirty = numField(beginData, 'dirtyObjects');
+                    if (dirty !== undefined) acc.layoutDirtyObjects += dirty;
                 }
             }
         }
 
         const isRootTask = kind === 'main' && isToplevel && depth === 0 && rawEnd > start;
-        let longTask = null;
+        let longTask: LongTaskEntry | null = null;
 
         if (isRootTask) {
             const startMs = us2ms(start - acc.originUs);
@@ -678,17 +871,18 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
             }
         }
 
-        const node = { name: event.name, ts: start, end, cursor: start, selfUs: 0, longTask };
+        const node: StackNode = { name: event.name, ts: start, end, cursor: start, selfUs: 0, longTask };
 
-        if (depth === 1 && stack[0].longTask && stack[0].longTask.children.length < 12) {
-            stack[0].longTask.children.push({ name: event.name, durMs: round(us2ms(rawEnd - start)) });
+        const root = stack[0];
+        if (depth === 1 && root?.longTask && root.longTask.children.length < 12) {
+            root.longTask.children.push({ name: event.name, durMs: round(us2ms(rawEnd - start)) });
         }
 
         if (JS_EXEC.has(event.name)) scriptDepth += 1;
         stack.push(node);
     }
 
-    while (stack.length) close(stack.pop());
+    for (let popped = stack.pop(); popped !== undefined; popped = stack.pop()) close(popped);
 };
 
 // ---------------------------------------------------------------------------
@@ -697,32 +891,44 @@ const walkThread = (list, kind, acc, winStartUs, winEndUs) => {
 
 const IGNORED_FRAMES = new Set(['(root)', '(program)', '(idle)', '(garbage collector)']);
 
-const foldProfiles = (profiles, winStartUs, winEndUs) => {
-    const perFn = new Map();
+interface FoldedProfile {
+    sampledSelfMs: number | null;
+    ignoredMs: number | null;
+    samples: number;
+    top: { fn: string; url: string; selfMs: number | null }[];
+}
+
+const foldProfiles = (
+    profiles: ReadonlyMap<string, TraceProfileAcc>,
+    winStartUs: number,
+    winEndUs: number,
+): FoldedProfile => {
+    const perFn = new Map<string, number>();
     let sampledUs = 0;
     let ignoredUs = 0;
     let samples = 0;
 
     for (const profile of profiles.values()) {
         if (!profile.samples.length) continue;
-        let cursor = typeof profile.startUs === 'number' ? profile.startUs : 0;
+        let cursor = profile.startUs ?? 0;
         const count = profile.deltas.length
             ? Math.min(profile.samples.length, profile.deltas.length)
             : profile.samples.length;
         for (let i = 0; i < count; i += 1) {
-            const delta = profile.deltas.length ? profile.deltas[i] : 0;
+            const delta = profile.deltas.length ? (profile.deltas[i] ?? 0) : 0;
             cursor += delta;
             if (cursor < winStartUs || cursor > winEndUs) continue;
-            const node = profile.nodes.get(profile.samples[i]);
-            const frame = (node && node.callFrame) || {};
-            const fn = frame.functionName || '(anonymous)';
+            const sampleId = profile.samples[i];
+            const node = sampleId !== undefined ? profile.nodes.get(sampleId) : undefined;
+            const frame = node?.callFrame;
+            const fn = frame?.functionName || '(anonymous)';
             samples += 1;
             if (IGNORED_FRAMES.has(fn)) {
                 ignoredUs += delta;
                 continue;
             }
             sampledUs += delta;
-            const url = frame.url ? `${frame.url}:${frame.lineNumber === undefined ? '?' : frame.lineNumber}` : '';
+            const url = frame?.url ? `${frame.url}:${frame.lineNumber === undefined ? '?' : frame.lineNumber}` : '';
             bump(perFn, `${fn}\t${url}`, delta);
         }
     }
@@ -731,9 +937,9 @@ const foldProfiles = (profiles, winStartUs, winEndUs) => {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 15)
         .map(([key, us]) => {
-            const [fn, url] = key.split('\t');
+            const parts = key.split('\t');
 
-            return { fn, url, selfMs: round(us2ms(us)) };
+            return { fn: parts[0] ?? '', url: parts[1] ?? '', selfMs: round(us2ms(us)) };
         });
 
     return { sampledSelfMs: round(us2ms(sampledUs)), ignoredMs: round(us2ms(ignoredUs)), samples, top };
@@ -743,7 +949,118 @@ const foldProfiles = (profiles, winStartUs, winEndUs) => {
 // Analyze one trace
 // ---------------------------------------------------------------------------
 
-const analyze = (file, opts) => {
+type TraceMetricKey =
+    | 'windowFromMs'
+    | 'windowToMs'
+    | 'windowDurationMs'
+    | 'scriptingSelfMs'
+    | 'gcSelfMs'
+    | 'renderingSelfMs'
+    | 'paintingSelfMs'
+    | 'paintingSelfMainThreadMs'
+    | 'rasterSelfMs'
+    | 'gpuSelfMs'
+    | 'loadingSelfMs'
+    | 'taskOverheadSelfMs'
+    | 'otherSelfMs'
+    | 'workerScriptingSelfMs'
+    | 'mainThreadTaskTotalMs'
+    | 'cpuIdleMs'
+    | 'cpuUtilizationPct'
+    | 'tbtTotalMs'
+    | 'tbtFromFcpMs'
+    | 'tbtFromNavMs'
+    | 'longTaskCount'
+    | 'longTaskTotalMs'
+    | 'longestTaskMs'
+    | 'layoutCount'
+    | 'layoutTotalMs'
+    | 'forcedLayoutCount'
+    | 'forcedLayoutTotalMs'
+    | 'forcedLayoutWithStackCount'
+    | 'layoutDirtyObjectsTotal'
+    | 'updateLayoutTreeCount'
+    | 'updateLayoutTreeTotalMs'
+    | 'forcedStyleRecalcCount'
+    | 'forcedStyleRecalcTotalMs'
+    | 'layoutInvalidationCount'
+    | 'styleRecalcInvalidationCount'
+    | 'hitTestCount'
+    | 'hitTestMs'
+    | 'prePaintCount'
+    | 'prePaintMs'
+    | 'paintCount'
+    | 'paintMs'
+    | 'paintImageMs'
+    | 'commitMs'
+    | 'layerizeMs'
+    | 'navigationStartMs'
+    | 'firstPaintMs'
+    | 'fcpMs'
+    | 'lcpMs'
+    | 'dclMs'
+    | 'loadMs'
+    | 'userTimingMeasureCount'
+    | 'userTimingTotalMs'
+    | 'userTimingMarkCount'
+    | 'reactMeasureCount'
+    | 'reactMeasureTotalMs'
+    | 'reactMeasureMaxMs'
+    | 'animationFrameCount'
+    | 'longAnimationFrameCount'
+    | 'longAnimationFrameTotalMs'
+    | 'droppedFrameCount'
+    | 'partialDroppedFrameCount'
+    | 'drawFrameCount'
+    | 'beginFrameCount'
+    | 'jsSampledSelfMs'
+    | 'jsSampleCount'
+    | 'traceEventCount';
+
+type TraceMetrics = Record<TraceMetricKey, number | null>;
+
+interface TraceAnalysis {
+    file: string;
+    label: string;
+    origin: 'firstTraceEvent' | 'navigationStart';
+    traceStartMs: number | null;
+    traceEndMs: number | null;
+    metrics: TraceMetrics;
+    details: {
+        threads: { thread: string; kind: ThreadKind; events: number }[];
+        longTasks: {
+            startMs: number | null;
+            durMs: number | null;
+            children: { name: string; durMs: number | null }[];
+        }[];
+        topEventNames: {
+            name: string;
+            category: Category;
+            count: number;
+            selfMs: number | null;
+            totalMs: number | null;
+        }[];
+        userTiming: { name: string; count: number; totalMs: number | null; maxMs: number | null }[];
+        marks: { name: string; count: number }[];
+        topJsFunctions: { fn: string; url: string; selfMs: number | null }[];
+    };
+}
+
+interface CliOptions {
+    files: string[];
+    json: boolean;
+    from: number | null;
+    to: number | null;
+    label: string | null;
+    top: number;
+    names: number;
+    aggregate: boolean;
+    compare: [string, string] | null;
+    p: number;
+    help: boolean;
+}
+
+const analyze = (file: string, opts: CliOptions): TraceAnalysis => {
     const { events } = readTraceFile(file);
     const scan = scanEvents(events);
 
@@ -755,7 +1072,7 @@ const analyze = (file, opts) => {
     const winStartUs = originUs + fromMs * 1000;
     const winEndUs = originUs + toMs * 1000;
 
-    const acc = {
+    const acc: WalkAcc = {
         originUs,
         selfByKindCat: new Map(),
         nameStats: new Map(),
@@ -771,33 +1088,35 @@ const analyze = (file, opts) => {
     // no TracingStartedInBrowser (e.g. traces started after navigation)
     const threads = [...buildThreadEvents(events)].map(([key, list]) => {
         const pid = Number(key.split(':')[0]);
-        const threadName = scan.threadNames.get(key) || '';
+        const threadName = scan.threadNames.get(key) ?? '';
 
         return { key, pid, threadName, kind: threadKindOf(threadName, pid, scan.mainPid), list };
     });
 
     if (!threads.some(thread => thread.kind === 'main')) {
-        const byBusiest = (a, b) => b.list.length - a.list.length;
+        const byBusiest = (a: { list: readonly ThreadEvent[] }, b: { list: readonly ThreadEvent[] }): number =>
+            b.list.length - a.list.length;
         const pick =
-            threads.filter(t => t.threadName === 'CrRendererMain').sort(byBusiest)[0] ||
-            threads.slice().sort(byBusiest)[0];
+            threads.filter(t => t.threadName === 'CrRendererMain').toSorted(byBusiest)[0] ??
+            threads.toSorted(byBusiest)[0];
         if (pick) pick.kind = 'main';
     }
 
     for (const thread of threads) walkThread(thread.list, thread.kind, acc, winStartUs, winEndUs);
 
-    const catMs = (kind, category) => {
+    const catMs = (kind: ThreadKind, category: string): number => {
         const map = acc.selfByKindCat.get(kind);
 
-        return map ? us2ms(map.get(category) || 0) : 0;
+        return map ? us2ms(map.get(category) ?? 0) : 0;
     };
-    const kindTotal = (kinds, category) => kinds.reduce((sum, kind) => sum + catMs(kind, category), 0);
+    const kindTotal = (kinds: readonly ThreadKind[], category: string): number =>
+        kinds.reduce((sum, kind) => sum + catMs(kind, category), 0);
 
     let rasterSelfMs = 0;
     let gpuSelfMs = 0;
     for (const kind of acc.selfByKindCat.keys()) {
         if (kind === 'main') continue;
-        for (const [name, stat] of acc.nameStats.get(kind) || new Map()) {
+        for (const [name, stat] of acc.nameStats.get(kind) ?? new Map<string, NameStat>()) {
             if (!PAINTING_OFFMAIN.has(name)) continue;
             if (name === 'GPUTask' || kind === 'gpu') gpuSelfMs += us2ms(stat.selfUs);
             else rasterSelfMs += us2ms(stat.selfUs);
@@ -806,7 +1125,7 @@ const analyze = (file, opts) => {
 
     const windowMs = Math.max(0, toMs - fromMs);
     const mainTaskTotalMs = us2ms(acc.mainTaskTotalUs);
-    const toMsFromOrigin = us => (us === null ? null : round(us2ms(us - originUs)));
+    const toMsFromOrigin = (us: number | null): number | null => (us === null ? null : round(us2ms(us - originUs)));
 
     const milestones = {
         navigationStartMs: toMsFromOrigin(scan.milestonesUs.navigationStart),
@@ -828,13 +1147,14 @@ const analyze = (file, opts) => {
     // Point-anchored entities (measures, marks, invalidation and frame instants,
     // animation frames) belong to the window that contains their START. Their
     // duration is never clipped - they are counted as whole entities, not as time.
-    const started = entry => entry.startUs >= winStartUs && entry.startUs <= winEndUs;
-    const countStarted = list => list.filter(ts => ts >= winStartUs && ts <= winEndUs).length;
+    const started = (entry: { startUs: number }): boolean => entry.startUs >= winStartUs && entry.startUs <= winEndUs;
+    const countStarted = (list: readonly number[]): number =>
+        list.filter(ts => ts >= winStartUs && ts <= winEndUs).length;
 
     const inWindowFrames = scan.animationFrames.filter(started);
     const longFrames = inWindowFrames.filter(af => af.durUs > LONG_TASK_US);
 
-    const grouped = new Map();
+    const grouped = new Map<string, { count: number; totalUs: number; maxUs: number }>();
     for (const measure of scan.measures) {
         if (!started(measure)) continue;
         let group = grouped.get(measure.name);
@@ -850,24 +1170,24 @@ const analyze = (file, opts) => {
         .map(([name, group]) => ({
             name,
             count: group.count,
-            totalMs: round(us2ms(group.totalUs)),
-            maxMs: round(us2ms(group.maxUs)),
+            totalMs: round(us2ms(group.totalUs)) ?? 0,
+            maxMs: round(us2ms(group.maxUs)) ?? 0,
         }))
         .sort((a, b) => b.totalMs - a.totalMs);
     const reactGroups = utGroups.filter(group => REACT_MEASURE_RE.test(group.name));
 
-    const markGroups = new Map();
+    const markGroups = new Map<string, number>();
     for (const entry of scan.marks) {
         if (started(entry)) bump(markGroups, entry.name, 1);
     }
 
     const profile = foldProfiles(scan.profiles, winStartUs, winEndUs);
 
-    const mainNames = acc.nameStats.get('main') || new Map();
-    const stat = name => mainNames.get(name) || { count: 0, durUs: 0, selfUs: 0 };
-    const selfOf = name => us2ms(stat(name).selfUs);
+    const mainNames = acc.nameStats.get('main') ?? new Map<string, NameStat>();
+    const stat = (name: string): NameStat => mainNames.get(name) ?? { count: 0, durUs: 0, selfUs: 0 };
+    const selfOf = (name: string): number => us2ms(stat(name).selfUs);
 
-    const metrics = {
+    const metrics: TraceMetrics = {
         windowFromMs: round(fromMs),
         windowToMs: round(toMs),
         windowDurationMs: round(windowMs),
@@ -958,8 +1278,7 @@ const analyze = (file, opts) => {
                 .sort((a, b) => b.events - a.events)
                 .slice(0, 12),
             longTasks: acc.longTasks
-                .slice()
-                .sort((a, b) => b.durMs - a.durMs)
+                .toSorted((a, b) => b.durMs - a.durMs)
                 .slice(0, opts.top)
                 .map(task => ({ startMs: round(task.startMs), durMs: round(task.durMs), children: task.children })),
             topEventNames: [...mainNames.entries()]
@@ -970,7 +1289,7 @@ const analyze = (file, opts) => {
                     selfMs: round(us2ms(entry.selfUs)),
                     totalMs: round(us2ms(entry.durUs)),
                 }))
-                .sort((a, b) => b.selfMs - a.selfMs)
+                .sort((a, b) => (b.selfMs ?? 0) - (a.selfMs ?? 0))
                 .slice(0, opts.names),
             userTiming: utGroups.slice(0, 20),
             marks: [...markGroups.entries()].map(([name, count]) => ({ name, count })).slice(0, 20),
@@ -983,27 +1302,25 @@ const analyze = (file, opts) => {
 // Reporting
 // ---------------------------------------------------------------------------
 
-const num = value =>
-    value === null || value === undefined ? '-' : typeof value === 'number' ? value.toFixed(1) : String(value);
-const int = value => (value === null || value === undefined ? '-' : String(value));
+const num = (value: number | null | undefined): string =>
+    value === null || value === undefined ? '-' : value.toFixed(1);
+const int = (value: number | null | undefined): string => (value === null || value === undefined ? '-' : String(value));
 
-const renderTable = (headers, rows) => {
+const renderTable = (headers: readonly string[], rows: readonly (readonly string[])[]): string => {
     const all = [headers, ...rows];
-    const widths = headers.map((_, i) =>
-        Math.max(...all.map(row => String(row[i] === undefined ? '' : row[i]).length)),
-    );
-    const line = row =>
+    const widths = headers.map((_, i) => Math.max(...all.map(row => (row[i] ?? '').length)));
+    const line = (row: readonly string[]): string =>
         row
-            .map((cell, i) => (i === 0 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i])))
+            .map((cell, i) => (i === 0 ? cell.padEnd(widths[i] ?? 0) : cell.padStart(widths[i] ?? 0)))
             .join('  ')
             .trimEnd();
 
     return [line(headers), widths.map(width => '-'.repeat(width)).join('  '), ...rows.map(line)].join('\n');
 };
 
-const renderReport = result => {
+const renderReport = (result: TraceAnalysis): string => {
     const m = result.metrics;
-    const out = [];
+    const out: string[] = [];
 
     out.push('');
     out.push(`=== ${result.label} ===`);
@@ -1200,50 +1517,49 @@ const renderReport = result => {
 // ---------------------------------------------------------------------------
 
 /** Nearest-rank percentile: idx = clamp(ceil(p/100 * n) - 1, 0, n - 1) on ascending values. */
-const percentile = (sortedAsc, p) => {
+const percentile = (sortedAsc: readonly number[], p: number): number | null => {
     if (!sortedAsc.length) return null;
     const rank = Math.ceil((p / 100) * sortedAsc.length);
 
-    return sortedAsc[Math.min(sortedAsc.length - 1, Math.max(0, rank - 1))];
+    return sortedAsc[Math.min(sortedAsc.length - 1, Math.max(0, rank - 1))] ?? null;
 };
 
-const collect = results => {
-    const keys = [];
-    const seen = new Set();
+interface CollectedSamples {
+    keys: string[];
+    samples: Map<string, number[]>;
+}
+
+const collect = (results: readonly TraceAnalysis[]): CollectedSamples => {
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    const perKey = new Map<string, number[]>();
     for (const result of results) {
-        for (const key of Object.keys(result.metrics)) {
+        for (const [key, value] of Object.entries(result.metrics)) {
             if (!seen.has(key)) {
                 seen.add(key);
                 keys.push(key);
+                perKey.set(key, []);
             }
+            if (typeof value === 'number' && Number.isFinite(value)) perKey.get(key)?.push(value);
         }
     }
-    const samples = new Map();
-    for (const key of keys) {
-        samples.set(
-            key,
-            results
-                .map(result => result.metrics[key])
-                .filter(value => typeof value === 'number' && Number.isFinite(value))
-                .sort((a, b) => a - b),
-        );
-    }
+    for (const values of perKey.values()) values.sort((a, b) => a - b);
 
-    return { keys, samples };
+    return { keys, samples: perKey };
 };
 
-const renderAggregate = (results, p) => {
+const renderAggregate = (results: readonly TraceAnalysis[], p: number): string => {
     const { keys, samples } = collect(results);
     const rows = keys.map(key => {
-        const values = samples.get(key);
+        const values = samples.get(key) ?? [];
 
         return [
             key,
             String(values.length),
             num(percentile(values, 50)),
             num(percentile(values, p)),
-            num(values[0] === undefined ? null : values[0]),
-            num(values.length ? values[values.length - 1] : null),
+            num(values[0] ?? null),
+            num(values.at(-1) ?? null),
         ];
     });
 
@@ -1257,13 +1573,18 @@ const renderAggregate = (results, p) => {
     ].join('\n');
 };
 
-const renderCompare = (groupA, groupB, p) => {
+interface CompareGroup {
+    pattern: string;
+    results: TraceAnalysis[];
+}
+
+const renderCompare = (groupA: CompareGroup, groupB: CompareGroup, p: number): string => {
     const a = collect(groupA.results);
     const b = collect(groupB.results);
     const keys = [...new Set([...a.keys, ...b.keys])];
     const rows = keys.map(key => {
-        const av = a.samples.get(key) || [];
-        const bv = b.samples.get(key) || [];
+        const av = a.samples.get(key) ?? [];
+        const bv = b.samples.get(key) ?? [];
         const ap = percentile(av, p);
         const bp = percentile(bv, p);
         const delta = ap === null || bp === null ? null : ap === 0 ? (bp === 0 ? 0 : null) : ((bp - ap) / ap) * 100;
@@ -1293,11 +1614,11 @@ const renderCompare = (groupA, groupB, p) => {
 // Tiny glob (no deps): supports *, ?, ** across path segments
 // ---------------------------------------------------------------------------
 
-const isTraceFile = file => /\.json(\.gz)?$/i.test(file);
+const isTraceFile = (file: string): boolean => /\.json(\.gz)?$/i.test(file);
 
-const walkDir = (dir, out, depth = 0) => {
+const walkDir = (dir: string, out: string[], depth = 0): string[] => {
     if (depth > 8) return out;
-    let entries = [];
+    let entries: fs.Dirent[] = [];
     try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -1312,10 +1633,10 @@ const walkDir = (dir, out, depth = 0) => {
     return out;
 };
 
-const globToRe = pattern => {
+const globToRe = (pattern: string): RegExp => {
     let source = '';
     for (let i = 0; i < pattern.length; i += 1) {
-        const char = pattern[i];
+        const char = pattern[i] ?? '';
         if (char === '*') {
             if (pattern[i + 1] === '*') {
                 source += '.*';
@@ -1329,7 +1650,7 @@ const globToRe = pattern => {
     return new RegExp(`^${source}$`);
 };
 
-const expand = pattern => {
+const expand = (pattern: string): string[] => {
     if (!/[*?]/.test(pattern)) {
         if (fs.existsSync(pattern) && fs.statSync(pattern).isDirectory()) {
             return walkDir(pattern, []).filter(isTraceFile).sort();
@@ -1350,12 +1671,12 @@ const expand = pattern => {
 // CLI
 // ---------------------------------------------------------------------------
 
-const USAGE = `analyze-trace.mjs - hard numbers out of raw Chrome DevTools traces (no npm deps)
+const USAGE = `analyze-trace.ts - hard numbers out of raw Chrome DevTools traces
 
-  node analyze-trace.mjs <trace-file...> [--json] [--from=<ms>] [--to=<ms>] [--label=<name>]
+  node analyze-trace.ts <trace-file...> [--json] [--from=<ms>] [--to=<ms>] [--label=<name>]
                                         [--top=<n>] [--names=<n>]
-  node analyze-trace.mjs --aggregate [--p=75] [--json] <trace-file...>
-  node analyze-trace.mjs --compare '<a-glob>' '<b-glob>' [--p=75] [--json]
+  node analyze-trace.ts --aggregate [--p=75] [--json] <trace-file...>
+  node analyze-trace.ts --compare '<a-glob>' '<b-glob>' [--p=75] [--json]
 
   --from/--to   window in ms, relative to navigationStart (or first trace event)
   --p           percentile for --aggregate/--compare (nearest-rank, default 75)
@@ -1365,8 +1686,9 @@ const USAGE = `analyze-trace.mjs - hard numbers out of raw Chrome DevTools trace
 
   Quote globs so the shell does not expand them. Accepts .json and .json.gz.`;
 
-const parseArgs = argv => {
-    const opts = {
+const parseArgs = (argv: readonly string[]): CliOptions => {
+    let compareMode = false;
+    const opts: CliOptions = {
         files: [],
         json: false,
         from: null,
@@ -1379,11 +1701,11 @@ const parseArgs = argv => {
         p: 75,
         help: false,
     };
-    const rest = [];
+    const rest: string[] = [];
     for (const arg of argv) {
         if (arg === '--json') opts.json = true;
         else if (arg === '--aggregate') opts.aggregate = true;
-        else if (arg === '--compare') opts.compare = [];
+        else if (arg === '--compare') compareMode = true;
         else if (arg === '-h' || arg === '--help') opts.help = true;
         else if (arg.startsWith('--from=')) opts.from = Number(arg.slice(7));
         else if (arg.startsWith('--to=')) opts.to = Number(arg.slice(5));
@@ -1394,29 +1716,31 @@ const parseArgs = argv => {
         else if (arg.startsWith('--')) throw new Error(`unknown flag ${arg}`);
         else rest.push(arg);
     }
-    for (const [flag, value] of [
+    const numericFlags: readonly (readonly [string, number | null])[] = [
         ['--from', opts.from],
         ['--to', opts.to],
         ['--p', opts.p],
         ['--top', opts.top],
         ['--names', opts.names],
-    ]) {
+    ];
+    for (const [flag, value] of numericFlags) {
         if (value !== null && !Number.isFinite(value)) throw new Error(`${flag} needs a number`);
     }
-    if (opts.compare) {
-        if (rest.length !== 2) throw new Error('--compare needs exactly two globs');
-        opts.compare = rest;
+    if (compareMode) {
+        const [a, b] = rest;
+        if (rest.length !== 2 || !a || !b) throw new Error('--compare needs exactly two globs');
+        opts.compare = [a, b];
     } else opts.files = rest;
 
     return opts;
 };
 
-const main = () => {
-    let opts;
+const main = (): void => {
+    let opts: CliOptions;
     try {
         opts = parseArgs(process.argv.slice(2));
     } catch (err) {
-        process.stderr.write(`${err.message}\n\n${USAGE}\n`);
+        process.stderr.write(`${errorMessage(err)}\n\n${USAGE}\n`);
         process.exit(2);
     }
     if (opts.help || (!opts.compare && !opts.files.length)) {
@@ -1424,82 +1748,86 @@ const main = () => {
         process.exit(opts.help ? 0 : 2);
     }
 
-    const run = file => {
+    const run = (file: string): TraceAnalysis | null => {
         try {
             return analyze(file, opts);
         } catch (err) {
-            process.stderr.write(`error: ${file}: ${err.message}\n`);
+            process.stderr.write(`error: ${file}: ${errorMessage(err)}\n`);
 
             return null;
         }
     };
 
     if (opts.compare) {
-        const groups = opts.compare.map(pattern => {
+        const buildGroup = (pattern: string): CompareGroup => {
             const files = expand(pattern);
             if (!files.length) process.stderr.write(`warning: no files matched ${pattern}\n`);
 
-            return { pattern, results: files.map(run).filter(Boolean) };
-        });
-        if (!groups[0].results.length || !groups[1].results.length) {
+            return { pattern, results: files.map(run).filter((r): r is TraceAnalysis => r !== null) };
+        };
+        const groupA = buildGroup(opts.compare[0]);
+        const groupB = buildGroup(opts.compare[1]);
+        if (!groupA.results.length || !groupB.results.length) {
             process.stderr.write('error: --compare needs at least one parsable trace per side\n');
             process.exit(1);
         }
         if (opts.json) {
-            const toJson = group => {
+            const toJson = (group: CompareGroup): Record<string, unknown> => {
                 const collected = collect(group.results);
 
                 return {
                     pattern: group.pattern,
                     files: group.results.map(result => result.file),
                     p50: Object.fromEntries(
-                        collected.keys.map(key => [key, percentile(collected.samples.get(key), 50)]),
+                        collected.keys.map(key => [key, percentile(collected.samples.get(key) ?? [], 50)]),
                     ),
                     [`p${opts.p}`]: Object.fromEntries(
-                        collected.keys.map(key => [key, percentile(collected.samples.get(key), opts.p)]),
+                        collected.keys.map(key => [key, percentile(collected.samples.get(key) ?? [], opts.p)]),
                     ),
                 };
             };
             process.stdout.write(
-                `${JSON.stringify({ mode: 'compare', p: opts.p, a: toJson(groups[0]), b: toJson(groups[1]) }, null, 2)}\n`,
+                `${JSON.stringify({ mode: 'compare', p: opts.p, a: toJson(groupA), b: toJson(groupB) }, null, 2)}\n`,
             );
         } else {
-            process.stdout.write(renderCompare(groups[0], groups[1], opts.p));
+            process.stdout.write(renderCompare(groupA, groupB, opts.p));
         }
 
         return;
     }
 
     const files = opts.files.flatMap(file => (/[*?]/.test(file) ? expand(file) : [file]));
-    const results = files.map(run).filter(Boolean);
+    const results = files.map(run).filter((r): r is TraceAnalysis => r !== null);
     if (!results.length) process.exit(1);
 
     if (opts.aggregate) {
         if (opts.json) {
             const collected = collect(results);
-            const pick = p =>
-                Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key), p)]));
+            const pick = (p: number): Record<string, number | null> =>
+                Object.fromEntries(collected.keys.map(key => [key, percentile(collected.samples.get(key) ?? [], p)]));
             process.stdout.write(
                 `${JSON.stringify(
                     {
                         mode: 'aggregate',
                         p: opts.p,
                         files: results.map(result => result.file),
-                        n: Object.fromEntries(collected.keys.map(key => [key, collected.samples.get(key).length])),
+                        n: Object.fromEntries(
+                            collected.keys.map(key => [key, (collected.samples.get(key) ?? []).length]),
+                        ),
                         p50: pick(50),
                         [`p${opts.p}`]: pick(opts.p),
                         min: Object.fromEntries(
                             collected.keys.map(key => {
-                                const values = collected.samples.get(key);
+                                const values = collected.samples.get(key) ?? [];
 
-                                return [key, values.length ? values[0] : null];
+                                return [key, values[0] ?? null];
                             }),
                         ),
                         max: Object.fromEntries(
                             collected.keys.map(key => {
-                                const values = collected.samples.get(key);
+                                const values = collected.samples.get(key) ?? [];
 
-                                return [key, values.length ? values[values.length - 1] : null];
+                                return [key, values.at(-1) ?? null];
                             }),
                         ),
                     },
@@ -1519,7 +1847,7 @@ const main = () => {
 
         return;
     }
-    results.forEach(result => process.stdout.write(renderReport(result)));
+    for (const result of results) process.stdout.write(renderReport(result));
 };
 
-main();
+if (import.meta.main) main();

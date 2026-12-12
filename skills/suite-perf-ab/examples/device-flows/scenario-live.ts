@@ -14,9 +14,17 @@
  * Wall times include the servers' answers (the same servers for both sides, sessions interleaved);
  * main-thread CPU is Suite's own work.
  */
-const T = id => `[data-testid="${id}"]`;
+import type { ScenarioModule } from '../../rig/schemas.ts';
 
-export default {
+const T = (id: string): string => `[data-testid="${id}"]`;
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const numVal = (v: unknown): number => (typeof v === 'number' ? v : 0);
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
+
+const scenario: ScenarioModule = {
     name: 'device-live',
     description:
         'With a Trezor emulator connected and the production servers: offers for a purchase, the staking page of an Ethereum account, the Earn section, after the first sync of an Ethereum wallet at session start.',
@@ -32,7 +40,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@wallet/menu/wallet-trading-buy'));
 
-                return ev(() => window.__A.buyShown());
+                return ev('window.__A.buyShown()');
             },
         },
         {
@@ -54,9 +62,9 @@ export default {
                 }
                 await page.keyboard.type(amount, { delay: 40 });
                 const t = performance.now();
-                const r = await ev(a => window.__A.quotesShown(a), amount);
+                const r = await ev(`window.__A.quotesShown(${JSON.stringify(amount)})`);
 
-                return Object.assign(r, { afterTypedMs: Math.round((performance.now() - t) * 10) / 10 });
+                return { ...(isRec(r) ? r : {}), afterTypedMs: Math.round((performance.now() - t) * 10) / 10 };
             },
         },
         {
@@ -72,8 +80,9 @@ export default {
                     scrolls += 1;
                 }
                 await page.click(item);
+                const r = await ev('window.__A.ethShown()');
 
-                return Object.assign(await ev(() => window.__A.ethShown()), { scrolls });
+                return { ...(isRec(r) ? r : {}), scrolls };
             },
         },
         {
@@ -81,7 +90,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@wallet/menu/staking'));
 
-                return ev(() => window.__A.stakingShown());
+                return ev('window.__A.stakingShown()');
             },
         },
         {
@@ -89,7 +98,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@suite/menu/suite-earn'));
 
-                return ev(() => window.__A.earnShown());
+                return ev('window.__A.earnShown()');
             },
         },
         {
@@ -97,7 +106,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@suite/menu/suite-index'));
 
-                return ev(() => window.__A.dashboardShown());
+                return ev('window.__A.dashboardShown()');
             },
         },
     ],
@@ -110,14 +119,14 @@ export default {
         { key: 'earn.ms', label: 'Open Earn', unit: 'ms', dir: 'lower' },
     ],
     check: env =>
-        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
+        isRec(env.verify) && env.verify['connected'] ? null : 'the emulator is not connected — node rig/tenv.ts status',
     valid: rec => {
-        const p = rec.phases;
-        if (!(p.quote && p.quote.quotes > 0)) return 'no offers arrived';
-        if (!(p.earn && p.earn.rate > 0)) return 'the staking rates did not load';
+        if (!(numVal(rec.phases['quote']?.['quotes']) > 0)) return 'no offers arrived';
+        if (!(numVal(rec.phases['earn']?.['rate']) > 0)) return 'the staking rates did not load';
 
         return true;
     },
-    line: rec =>
-        `quotes ${rec.phases.quote && rec.phases.quote.quotes} rate ${rec.phases.earn && rec.phases.earn.rate}`,
+    line: rec => `quotes ${textVal(rec.phases['quote']?.['quotes'])} rate ${textVal(rec.phases['earn']?.['rate'])}`,
 };
+
+export default scenario;

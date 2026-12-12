@@ -15,12 +15,34 @@
  *
  *   sizes: --cfg.accounts=6 --cfg.txs=200 (usual) vs --cfg.accounts=40 --cfg.txs=1000 (large)
  */
+import type { PwElectronApp, ScenarioIterInfo, ScenarioModule, SessionIterRecord } from '../../rig/schemas.ts';
+
+interface PerfBackendState {
+    calls: Record<string, number>;
+    wrapped: string[];
+    scan: () => void;
+    timer: NodeJS.Timeout;
+}
+
+declare global {
+    var __perfBackend: PerfBackendState | undefined;
+}
+
 const RICH = 4;
-const pair = it => [(2 * it.n) % RICH, (2 * it.n + 1) % RICH];
-const menu = i => `[data-testid="@account-menu/btc/normal/${i}"]`;
+const pair = (it: ScenarioIterInfo): [number, number] => [(2 * it.n) % RICH, (2 * it.n + 1) % RICH];
+const menu = (i: number): string => `[data-testid="@account-menu/btc/normal/${i}"]`;
 const AMOUNT = '[data-testid="outputs.0.amount"]';
-const amountOf = it => `0.0${String(1000 + (it.n % 9000))}`;
-const ok = (rec, name, key) => rec.phases[name] && rec.phases[name][key];
+const amountOf = (it: ScenarioIterInfo): string => `0.0${String(1000 + (it.n % 9000))}`;
+const field = (rec: SessionIterRecord, name: string, key: string): unknown => rec.phases[name]?.[key];
+const numField = (rec: SessionIterRecord, name: string, key: string): number => {
+    const v = field(rec, name, key);
+
+    return typeof v === 'number' ? v : 0;
+};
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
 
 /**
  * Desktop: the stand-in backend lives in the main process, where the renderer's connect calls
@@ -36,30 +58,55 @@ const FAILING = [
     'blockchainSubscribe',
     'blockchainEstimateFee',
 ];
-const mainProcessBackend = async app => {
+const mainProcessBackend = async (app: PwElectronApp): Promise<void> => {
     const wrapped = await app.evaluate(
         ({ ipcMain }, { failing, delayMs }) => {
             if (!globalThis.__perfBackend) {
-                const state = (globalThis.__perfBackend = { calls: {}, wrapped: [] });
-                const wrap = name => {
+                const calls: Record<string, number> = {};
+                const wrappedChannels: string[] = [];
+                const wrap = (name: string): void => {
                     const originals = ipcMain.listeners(name);
                     ipcMain.removeAllListeners(name);
                     ipcMain.on(name, (event, message) => {
-                        const [responseEvent, method, args] = message;
-                        const answer = payload =>
+                        if (!Array.isArray(message)) {
+                            for (const listener of originals) listener(event, message);
+
+                            return;
+                        }
+                        const responseEvent: unknown = message[0];
+                        const method: unknown = message[1];
+                        const args: unknown = message[2];
+                        if (typeof responseEvent !== 'string' || typeof method !== 'string') {
+                            for (const listener of originals) listener(event, message);
+
+                            return;
+                        }
+                        const answer = (payload: unknown): void => {
                             setTimeout(() => event.reply(responseEvent, { success: true, payload }), delayMs);
+                        };
                         if (failing.includes(method)) {
-                            state.calls[method] = (state.calls[method] || 0) + 1;
+                            calls[method] = (calls[method] ?? 0) + 1;
                             answer({ success: false, payload: { error: 'perf: offline' } });
                         } else if (method === 'blockchainGetCurrentFiatRates') {
-                            const currencies = args && args[0] && args[0].currencies;
+                            const arg0: unknown = Array.isArray(args) ? args[0] : null;
+                            const currencies =
+                                typeof arg0 === 'object' &&
+                                arg0 !== null &&
+                                'currencies' in arg0 &&
+                                Array.isArray(arg0.currencies)
+                                    ? arg0.currencies
+                                    : null;
+                            const currency =
+                                currencies && typeof currencies[0] === 'string' && currencies[0]
+                                    ? currencies[0]
+                                    : 'usd';
                             event.reply(responseEvent, {
                                 success: true,
                                 payload: {
                                     success: true,
                                     payload: {
                                         ts: Math.floor(Date.now() / 1000),
-                                        rates: { [(currencies && currencies[0]) || 'usd']: 61000 },
+                                        rates: { [currency]: 61000 },
                                     },
                                 },
                             });
@@ -67,20 +114,21 @@ const mainProcessBackend = async app => {
                             for (const listener of originals) listener(event, message);
                         }
                     });
-                    state.wrapped.push(name);
+                    wrappedChannels.push(name);
                 };
-                state.scan = () => {
+                const scan = (): void => {
                     for (const name of ipcMain.eventNames()) {
                         if (
                             typeof name === 'string' &&
                             /^TrezorConnect\/.+\/request$/.test(name) &&
-                            !state.wrapped.includes(name)
+                            !wrappedChannels.includes(name)
                         )
                             wrap(name);
                     }
                 };
-                state.timer = setInterval(state.scan, 500);
-                if (state.timer.unref) state.timer.unref();
+                const timer = setInterval(scan, 500);
+                timer.unref();
+                globalThis.__perfBackend = { calls, wrapped: wrappedChannels, scan, timer };
             }
             globalThis.__perfBackend.scan();
 
@@ -93,7 +141,7 @@ const mainProcessBackend = async app => {
     );
 };
 
-export default {
+const scenario: ScenarioModule = {
     name: 'everyday-clicks',
     description:
         'Open an account, switch to another, open Send, type an amount, open Settings and go back to the dashboard (trusted clicks and keystrokes).',
@@ -113,7 +161,7 @@ export default {
                 const [a] = pair(it);
                 await page.click(menu(a));
 
-                return ev(i => window.__A.accountShown(i), a);
+                return ev(`window.__A.accountShown(${JSON.stringify(a)})`);
             },
         },
         {
@@ -122,7 +170,7 @@ export default {
                 const [, b] = pair(it);
                 await page.click(menu(b));
 
-                return ev(i => window.__A.accountShown(i), b);
+                return ev(`window.__A.accountShown(${JSON.stringify(b)})`);
             },
         },
         {
@@ -130,7 +178,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click('[data-testid="@wallet/menu/wallet-send"]');
 
-                return ev(() => window.__A.sendShown());
+                return ev('window.__A.sendShown()');
             },
         },
         {
@@ -140,7 +188,7 @@ export default {
                 await page.click(AMOUNT);
                 await page.keyboard.type(text, { delay: 40 });
 
-                return ev(t => window.__A.typed(t), text);
+                return ev(`window.__A.typed(${JSON.stringify(text)})`);
             },
         },
         {
@@ -148,7 +196,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click('[data-testid="@suite/menu/settings"]');
 
-                return ev(() => window.__A.settingsShown());
+                return ev('window.__A.settingsShown()');
             },
         },
         {
@@ -156,7 +204,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click('[data-testid="@suite/menu/suite-index"]');
 
-                return ev(() => window.__A.dashboardShown());
+                return ev('window.__A.dashboardShown()');
             },
         },
     ],
@@ -176,15 +224,17 @@ export default {
         { key: 'back.taskMs', label: 'Main-thread CPU, back to the dashboard', unit: 'ms', dir: 'lower' },
     ],
     valid: rec => {
-        if (!(ok(rec, 'open', 'rows') > 0)) return 'open: transaction list did not render';
-        if (!(ok(rec, 'switch', 'rows') > 0)) return 'switch: transaction list did not render';
-        if (!ok(rec, 'send', 'form')) return 'send: form did not render';
-        if (!ok(rec, 'type', 'typed')) return 'type: amount not in the field';
-        if (!ok(rec, 'settings', 'shown')) return 'settings: page did not render';
-        if (!ok(rec, 'back', 'shown')) return 'back: dashboard did not render';
+        if (!(numField(rec, 'open', 'rows') > 0)) return 'open: transaction list did not render';
+        if (!(numField(rec, 'switch', 'rows') > 0)) return 'switch: transaction list did not render';
+        if (!field(rec, 'send', 'form')) return 'send: form did not render';
+        if (!field(rec, 'type', 'typed')) return 'type: amount not in the field';
+        if (!field(rec, 'settings', 'shown')) return 'settings: page did not render';
+        if (!field(rec, 'back', 'shown')) return 'back: dashboard did not render';
 
         return true;
     },
     line: rec =>
-        `rows ${ok(rec, 'open', 'rows')}/${ok(rec, 'switch', 'rows')} inp ${ok(rec, 'open', 'inpMs')}/${ok(rec, 'type', 'inpMs')}`,
+        `rows ${textVal(field(rec, 'open', 'rows'))}/${textVal(field(rec, 'switch', 'rows'))} inp ${textVal(field(rec, 'open', 'inpMs'))}/${textVal(field(rec, 'type', 'inpMs'))}`,
 };
+
+export default scenario;

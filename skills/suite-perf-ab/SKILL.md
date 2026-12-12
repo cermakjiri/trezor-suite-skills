@@ -11,7 +11,7 @@ description: >
   slower, janky or leaky, or raises re-renders, TBT, reflow, dropped frames, INP, memory growth,
   IndexedDB cost or DOM size, even without the word "profile". Not for writing the fix,
   suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky tests, branch
-  summaries or exploring a build untimed (suite-drive); function-level A/B: rig/fnbench.mjs.
+  summaries or exploring a build untimed (suite-drive); function-level A/B: rig/fnbench.ts.
 ---
 
 # Suite performance A/B
@@ -71,7 +71,7 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 | `aggregate.ts --run=<id> [--brief]` · `report.ts --run=<id> --text` | statistics · report                                                                   | on           |
 | `attr.ts <x.cpuprofile> --run=<id> --side=A`                        | CPU profile → source                                                                  | on           |
 | `boot.ts --run=<id> [--launches=16]` · `--aggregate`                | desktop boot milestones, launch by launch (`rig.md`, "boot.ts")                       | **off**, bg  |
-| `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                  | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
+| `fnbench.ts --config=<file> [--run=<id>] [--dry]`                   | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
 | `tenv.mjs up \| prepare \| down` · `cleanup.mjs`                    | emulator · disk                                                                       | **off** · on |
 
 ## Workflow
@@ -135,18 +135,18 @@ names, hashes, commit, signed config) or the files that differ. `references/buil
 
 ### 4. Write the scenario
 
-Copy `rig/templates/scenario.mjs` + `page.js` to `<run>/scenario/`, from the closest example:
+Copy `rig/templates/scenario.ts` + `page.js` to `<run>/scenario/`, from the closest example:
 
 | Example                  | Shows                                                                                                                                                                                                                                                                                                                                            | Targets                 |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
 | `history-load/`          | seeded store, mocked connect, the real thunk via `suite.thunk`, persistence off + a persisted negative control                                                                                                                                                                                                                                   | web + desktop           |
 | `account-switch/`        | stored transactions, Node-side trusted clicks (INP), size knob                                                                                                                                                                                                                                                                                   | web + desktop           |
-| `desktop-ipc-backend/`   | code outside the renderer: a backend in an Electron utility process driven over `window.ipcProxy` (spawn and call phases), data from `it.n`, the result hashed and compared across sides (`hashes.mjs`), dispose in `after()` and `reset()`, idle-corrected renderer CPU, cold and warm (`--cfg.warm=1`) calls                                   | desktop                 |
+| `desktop-ipc-backend/`   | code outside the renderer: a backend in an Electron utility process driven over `window.ipcProxy` (spawn and call phases), data from `it.n`, the result hashed and compared across sides (`hashes.ts`), dispose in `after()` and `reset()`, idle-corrected renderer CPU, cold and warm (`--cfg.warm=1`) calls                                    | desktop                 |
 | `emulator-accounts/`     | real device, live data, waiting for discovery                                                                                                                                                                                                                                                                                                    | web + desktop, emulator |
 | `emulator-history-load/` | the real thunk against live backends, one cold load per session                                                                                                                                                                                                                                                                                  | web, emulator           |
 | `everyday-clicks/`       | one walk through a seeded wallet, a phase per click (open an account, switch to another, open Send, type an amount, Settings and back); `plan.json` with first-walk passes (`first1`, `first4`), a large wallet (`big`: 40 accounts, 1,000 transactions) and two control sizes; `run.template.json` for two sides on different Electron versions | web + desktop           |
-| `device-flows/`          | the device in hand on a funded regtest wallet (`fund.mjs`, `run.template.json`): show and confirm an address, sign a payment with presses on the emulator (never sent), eject and re-sync, the session's first sync marked in the page; `scenario-live.mjs`: Buy offers, staking and Earn on production servers (`webBase`)                      | web + desktop, emulator |
-| `fnbench-coinjoin/`      | a `fnbench.mjs` config + data module: coinjoin `getAccountInfo` old vs new by size, a one-file hybrid, a cost model for sizes the old side cannot finish                                                                                                                                                                                         | Node                    |
+| `device-flows/`          | the device in hand on a funded regtest wallet (`fund.ts`, `run.template.json`): show and confirm an address, sign a payment with presses on the emulator (never sent), eject and re-sync, the session's first sync marked in the page; `scenario-live.ts`: Buy offers, staking and Earn on production servers (`webBase`)                        | web + desktop, emulator |
+| `fnbench-coinjoin/`      | a `fnbench.ts` config + data module: coinjoin `getAccountInfo` old vs new by size, a one-file hybrid, a cost model for sizes the old side cannot finish                                                                                                                                                                                          | Node                    |
 
 Contract (`references/rig.md`): `seed()`, `postInit()`, measured `phases` that resolve when the
 user-visible work is done, `after()` that restores and verifies, `valid()`. Honest scenarios:

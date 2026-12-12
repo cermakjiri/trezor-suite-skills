@@ -340,19 +340,19 @@ traces only for the scripting / style / paint split, labelled with their real n.
 ### The trace buffer truncates, silently
 
 Only the first ~1.2s of a heavy workload survives. Ask for 12 iterations inside one trace and you
-get 2, with no warning. Symptom: `iter-report.mjs` prints `no S*-* measures found`, or reports fewer
+get 2, with no warning. Symptom: `iter-report.ts` prints `no S*-* measures found`, or reports fewer
 iterations than you ran. Shrink the traced scenario, and if a full iteration will not fit, say so
 and rely on the untraced metrics.
 
 ### Trace window alignment reads as zeros
 
-`analyze-trace.mjs` takes `--from`/`--to` relative to its own origin: `navigationStart` when present,
+`analyze-trace.ts` takes `--from`/`--to` relative to its own origin: `navigationStart` when present,
 otherwise the earliest event with `ts > 0`, **skipping metadata (`ph: 'M'`) events**. Compute the
 origin differently and every window lands in empty space.
 
 Symptom: every metric is `0.0` but `windowDurationMs` is correct — the window is the right length in
 the wrong place. That combination is never a real "no work happened". Traces recorded mid-session
-have no `navigationStart`, so the fallback path is the normal one; `iter-report.mjs` already
+have no `navigationStart`, so the fallback path is the normal one; `iter-report.ts` already
 implements the matching rule.
 
 ## Scenario construction

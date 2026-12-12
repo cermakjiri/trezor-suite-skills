@@ -5,7 +5,7 @@
   "target": "web",
   "device": "synthetic",
   "build": { "profile": "release" },
-  "scenario": "scenario/scenario.mjs",
+  "scenario": "scenario/scenario.ts",
   "cfg": {},
   "sides": {
     "A": { "label": "develop", "rev": "<target branch sha: revs.ts pins it>" },

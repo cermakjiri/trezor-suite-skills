@@ -66,7 +66,7 @@ on web (the init script), `--expose-store` on desktop; an ungated page has no li
 - **One driver at a time.** Both MCPs can attach together; let only one of them click.
 - **Traces**: `performance_start_trace` with `reload: false, autoStop: false`, run one iteration
   through `evaluate_script` (`__H.runPhase('load', { i: 0, n: 7, rate: 1 })`), stop with a
-  `filePath`, then `node <skill>/scripts/analyze-trace.mjs <trace.json.gz>` for the category split.
+  `filePath`, then `node <skill>/scripts/analyze-trace.ts <trace.json.gz>` for the category split.
   A trace is a supplement with n = 1, never a headline number (tracing overhead scales with
   commits and lands unevenly).
 - **Heap**: `take_heapsnapshot` on both sides after the same number of iterations, compare retained

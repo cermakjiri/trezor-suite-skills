@@ -5,7 +5,7 @@
       "role": "trial",
       "order": "AB",
       "args": { "k": 2, "rates": "4", "warmup": 1 },
-      "purpose": "Both sides spawn the backend and call it over IPC: per-iteration time for the ETA, and the result hashes at it.n 0 and 1 must match across sides (hashes.mjs). No counts pass: the renderer runs no React work here, and the hash is the scenario's own count."
+      "purpose": "Both sides spawn the backend and call it over IPC: per-iteration time for the ETA, and the result hashes at it.n 0 and 1 must match across sides (hashes.ts). No counts pass: the renderer runs no React work here, and the hash is the scenario's own count."
     },
     {
       "name": "main",

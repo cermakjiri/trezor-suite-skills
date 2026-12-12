@@ -73,12 +73,29 @@ export interface PwConsoleMessage {
 
 export type PageFunction = string | ((...args: never[]) => unknown);
 
+export interface PwKeyboard {
+    press: (key: string) => Promise<void>;
+    type: (text: string, options?: { delay?: number }) => Promise<void>;
+}
+
+export interface PwMouse {
+    move: (x: number, y: number) => Promise<void>;
+    wheel: (deltaX: number, deltaY: number) => Promise<void>;
+}
+
 export interface PwPage {
     url: () => string;
     goto: (url: string, options?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
     locator: (selector: string) => PwLocator;
     getByRole: (role: string, options?: { name?: string }) => PwLocator;
     getByText: (text: string) => PwLocator;
+    click: (selector: string, options?: { timeout?: number }) => Promise<void>;
+    fill: (selector: string, value: string, options?: { timeout?: number }) => Promise<void>;
+    hover: (selector: string, options?: { timeout?: number }) => Promise<void>;
+    inputValue: (selector: string, options?: { timeout?: number }) => Promise<string>;
+    $: (selector: string) => Promise<unknown>;
+    keyboard: PwKeyboard;
+    mouse: PwMouse;
     evaluate: (expression: PageFunction, arg?: unknown) => Promise<unknown>;
     waitForFunction: (
         expression: PageFunction,
@@ -117,16 +134,33 @@ export interface PwChromium {
     launchPersistentContext: (userDataDir: string, options?: Record<string, unknown>) => Promise<PwContext>;
 }
 
+export interface PwElectronIpcEvent {
+    reply: (channel: string, ...args: unknown[]) => void;
+}
+
+export type PwElectronIpcListener = (event: PwElectronIpcEvent, ...args: unknown[]) => void;
+
+export interface PwElectronIpcMain {
+    listeners: (channel: string) => PwElectronIpcListener[];
+    removeAllListeners: (channel: string) => void;
+    on: (channel: string, listener: PwElectronIpcListener) => void;
+    eventNames: () => (string | symbol)[];
+}
+
 export interface PwElectronModule {
     app: {
         getPath: (name: string) => string;
     };
+    ipcMain: PwElectronIpcMain;
 }
 
 export interface PwElectronApp {
     context: () => PwContext;
     firstWindow: (options?: { timeout?: number }) => Promise<PwPage>;
-    evaluate: <R>(fn: (electron: PwElectronModule) => R | Promise<R>) => Promise<R>;
+    evaluate: {
+        <R>(fn: (electron: PwElectronModule) => R | Promise<R>): Promise<R>;
+        <R, Arg>(fn: (electron: PwElectronModule, arg: Arg) => R | Promise<R>, arg: Arg): Promise<R>;
+    };
     close: () => Promise<void>;
 }
 

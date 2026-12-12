@@ -1,12 +1,12 @@
 {
-  "//": "Copy to <runs>/<name>/run.json and replace <home> with your home directory (the rig does not expand ~). build.mjs fills in the build paths; each side's electron is the binary suite-bundle-ab extracted for that revision (desktop passes only, and only when the sides' Electron versions differ).",
+  "//": "Copy to <runs>/<name>/run.json and replace <home> with your home directory (the rig does not expand ~). build.ts fills in the build paths; each side's electron is the binary suite-bundle-ab extracted for that revision (desktop passes only, and only when the sides' Electron versions differ).",
   "id": "<name>",
   "title": "Suite interactions: <A> → <B>",
   "target": "web",
   "device": "synthetic",
   "network": "none",
   "build": { "profile": "release" },
-  "scenario": "scenario/scenario.mjs",
+  "scenario": "scenario/scenario.ts",
   "cfg": {},
   "sides": {
     "A": {

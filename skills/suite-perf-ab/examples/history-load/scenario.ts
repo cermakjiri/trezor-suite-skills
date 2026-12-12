@@ -15,7 +15,15 @@
  * this scenario with remember on is how to A/B it.
  * Counting pass: --cfg.countIdb=true with remember on (patches IDB prototypes, never time with it on).
  */
-export default {
+import type { ScenarioModule } from '../../rig/schemas.ts';
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
+
+const scenario: ScenarioModule = {
     name: 'history-load',
     description:
         'Full transaction-history load of a BTC account: the real fetchAllTransactionsForAccountThunk paging through a mocked backend, then (remembered device) IndexedDB catching up.',
@@ -39,19 +47,23 @@ export default {
         { key: 'total.taskMs', label: 'Main-thread CPU, whole window', unit: 'ms', dir: 'lower' },
     ],
     valid(rec) {
-        const load = rec.phases.load || {};
-        const drain = rec.phases.drain || {};
-        if (load.loadError) return `load error: ${load.loadError}`;
-        if (!drain.persisted) return `persisted ${drain.rows}/${drain.expected}`;
-        if (rec.after && rec.after.resurrected) return 'rows written back after reset';
-        if (rec.before && rec.before.historic)
-            return `started with ${rec.before.historic} historic rates: the seed was not put back`;
+        const load = rec.phases['load'];
+        const drain = rec.phases['drain'];
+        const after = isRec(rec.after) ? rec.after : null;
+        const before = isRec(rec.before) ? rec.before : null;
+        if (load?.['loadError']) return `load error: ${textVal(load['loadError'])}`;
+        if (!drain?.['persisted']) return `persisted ${textVal(drain?.['rows'])}/${textVal(drain?.['expected'])}`;
+        if (after?.['resurrected']) return 'rows written back after reset';
+        if (before?.['historic'])
+            return `started with ${textVal(before['historic'])} historic rates: the seed was not put back`;
 
         return true;
     },
     line: rec => {
-        const d = rec.phases.drain || {};
+        const d = rec.phases['drain'];
 
-        return `rows ${d.rows}/${d.expected} pages ${(rec.phases.load || {}).pages} persist ${d.persistMs}`;
+        return `rows ${textVal(d?.['rows'])}/${textVal(d?.['expected'])} pages ${textVal(rec.phases['load']?.['pages'])} persist ${textVal(d?.['persistMs'])}`;
     },
 };
+
+export default scenario;

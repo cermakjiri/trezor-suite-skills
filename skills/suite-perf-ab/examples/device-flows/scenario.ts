@@ -1,6 +1,6 @@
 /**
  * device-flows — Node part. A Trezor emulator (trezor-user-env) is connected through the bridge;
- * run.mjs wipes and seeds it before every session. One iteration is what a user does with the
+ * run.ts wipes and seeds it before every session. One iteration is what a user does with the
  * device in hand, on the regtest wallet of the "all" seed (local chain, the same for every session):
  *
  *   open the account → Receive → show the address on the Trezor → confirm it there →
@@ -12,19 +12,50 @@
  * Presses on the emulator go through the controller, 300 ms after Suite shows the prompt (a press
  * sent sooner can be lost, trezor-suite#23270); that wait is the same on both sides.
  */
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-const tenv = await import(path.join(os.homedir(), '.claude/skills/suite-perf-ab/rig/tenv.mjs'));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const T = id => `[data-testid="${id}"]`;
+import type { ScenarioModule } from '../../rig/schemas.ts';
+
+interface TenvController {
+    send: (type: string, params?: Record<string, unknown>) => Promise<unknown>;
+    close: () => void;
+}
+interface TenvModule {
+    controller: () => Promise<TenvController>;
+}
+const isTenvModule = (v: unknown): v is TenvModule =>
+    typeof v === 'object' && v !== null && 'controller' in v && typeof v.controller === 'function';
+
+let tenvCached: TenvModule | null = null;
+const loadTenv = async (): Promise<TenvModule> => {
+    if (tenvCached) return tenvCached;
+    const candidates = [
+        path.resolve(import.meta.dirname, '../../rig/tenv.ts'),
+        path.join(os.homedir(), '.claude/skills/suite-perf-ab/rig/tenv.ts'),
+        path.join(os.homedir(), '.copilot/skills/suite-perf-ab/rig/tenv.ts'),
+    ];
+    const target = candidates.find(p => fs.existsSync(p)) ?? candidates[1] ?? candidates[0];
+    if (!target) throw new Error('unable to locate suite-perf-ab/rig/tenv.ts');
+    const mod: unknown = await import(pathToFileURL(target).href);
+    if (!isTenvModule(mod)) throw new Error(`${target} does not export controller()`);
+    tenvCached = mod;
+
+    return mod;
+};
+
+const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
+const T = (id: string): string => `[data-testid="${id}"]`;
 const PRESS_DELAY = 300;
 // an address of the regtest node's own wallet: outside the Trezor wallet
 const RECIPIENT = 'bcrt1qh6k8mrhw6qmky4pvu75ctz8hzutrgnd53pk5lv';
 
 /** One press of "yes" on the emulator; returns how long the controller took to answer. */
-const pressYes = async () => {
+const pressYes = async (): Promise<number> => {
     await sleep(PRESS_DELAY);
+    const tenv = await loadTenv();
     const t = performance.now();
     const c = await tenv.controller();
     try {
@@ -35,9 +66,24 @@ const pressYes = async () => {
 
     return performance.now() - t;
 };
-const round = n => Math.round(n * 10) / 10;
+const round = (n: number): number => Math.round(n * 10) / 10;
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const numVal = (v: unknown): number => (typeof v === 'number' ? v : 0);
+const textVal = (v: unknown): string =>
+    typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined
+        ? String(v)
+        : JSON.stringify(v);
 
-export default {
+interface PromptOrSigned {
+    signed: number | boolean;
+    requests: number;
+}
+const isPromptOrSigned = (v: unknown): v is PromptOrSigned =>
+    isRec(v) &&
+    (typeof v['signed'] === 'number' || typeof v['signed'] === 'boolean') &&
+    typeof v['requests'] === 'number';
+
+const scenario: ScenarioModule = {
     name: 'device-flows',
     description:
         'With a Trezor emulator connected, on a local regtest wallet: show and confirm a receive address, fill in a payment and confirm it on the device until it is signed (never sent), eject the wallet and sync it again.',
@@ -51,9 +97,10 @@ export default {
         {
             name: 'account',
             node: async ({ page, ev, cfg }) => {
-                await page.click(T(`@account-menu/${cfg.symbol || 'regtest'}/normal/0`));
+                const sym = typeof cfg['symbol'] === 'string' && cfg['symbol'] ? cfg['symbol'] : 'regtest';
+                await page.click(T(`@account-menu/${sym}/normal/0`));
 
-                return ev(() => window.__A.accountShown(0));
+                return ev('window.__A.accountShown(0)');
             },
         },
         {
@@ -61,7 +108,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@wallet/menu/wallet-receive'));
 
-                return ev(() => window.__A.receiveShown());
+                return ev('window.__A.receiveShown()');
             },
         },
         {
@@ -72,7 +119,7 @@ export default {
                     `${T('@wallet/receive/reveal-address-button')}, ${T('@wallet/receive/verify-address-button')}`,
                 );
 
-                return ev(() => window.__A.devicePrompt(0));
+                return ev('window.__A.devicePrompt(0)');
             },
         },
         {
@@ -81,9 +128,9 @@ export default {
             node: async ({ ev }) => {
                 const pressMs = await pressYes();
                 const t = performance.now();
-                const r = await ev(() => window.__A.addressConfirmed());
+                const r = await ev('window.__A.addressConfirmed()');
 
-                return Object.assign(r, { pressMs: round(pressMs), afterPressMs: round(performance.now() - t) });
+                return { ...(isRec(r) ? r : {}), pressMs: round(pressMs), afterPressMs: round(performance.now() - t) };
             },
         },
         {
@@ -93,12 +140,12 @@ export default {
                 const out = { dialog: 0, back: 0 };
                 if (await page.$(T('@modal/close-button'))) {
                     await page.click(T('@modal/close-button'));
-                    await ev(() => window.__A.dialogClosed());
+                    await ev('window.__A.dialogClosed()');
                     out.dialog = 1;
                 }
                 if (!(await page.$(T('@wallet/menu/wallet-send')))) {
                     await page.click(T('@account-subpage/back'));
-                    await ev(() => window.__A.accountShown(0, false));
+                    await ev('window.__A.accountShown(0, false)');
                     out.back = 1;
                 }
 
@@ -110,20 +157,20 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@wallet/menu/wallet-send'));
 
-                return ev(() => window.__A.sendShown());
+                return ev('window.__A.sendShown()');
             },
         },
         {
             // paste the address, type the amount, wait until the transaction is composed
             name: 'fill',
             node: async ({ page, ev, it }) => {
-                const amount = '0.0' + (1000 + (it.n % 9000));
+                const amount = `0.0${1000 + (it.n % 9000)}`;
                 await page.fill(T('outputs.0.address'), RECIPIENT);
                 await page.click(T('outputs.0.amount'));
                 await page.keyboard.press('ControlOrMeta+a');
                 await page.keyboard.type(amount, { delay: 40 });
 
-                return ev(a => window.__A.filled(a), amount);
+                return ev(`window.__A.filled(${JSON.stringify(amount)})`);
             },
         },
         {
@@ -132,7 +179,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@send/review-button'));
 
-                return ev(() => window.__A.devicePrompt(0));
+                return ev('window.__A.devicePrompt(0)');
             },
         },
         {
@@ -144,9 +191,11 @@ export default {
                 let presses = 0;
                 let pressMs = 0;
                 for (;;) {
-                    const s = await ev(n => window.__A.nextPromptOrSigned(n), handled);
+                    const raw = await ev(`window.__A.nextPromptOrSigned(${JSON.stringify(handled)})`);
+                    if (!isPromptOrSigned(raw))
+                        throw new Error('window.__A.nextPromptOrSigned returned an unexpected shape');
                     // restMs: the phase without the fixed waits and the controller calls (Suite and the device at work)
-                    if (s.signed)
+                    if (raw.signed)
                         return {
                             signed: 1,
                             presses,
@@ -154,7 +203,7 @@ export default {
                             restMs: round(performance.now() - t0 - pressMs - presses * PRESS_DELAY),
                         };
                     if (presses >= 10) throw new Error(`still not signed after ${presses} presses`);
-                    handled = s.requests;
+                    handled = raw.requests;
                     pressMs += await pressYes();
                     presses += 1;
                 }
@@ -166,7 +215,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@confirm-on-device/close-button'));
 
-                return ev(() => window.__A.reviewClosed());
+                return ev('window.__A.reviewClosed()');
             },
         },
         {
@@ -174,7 +223,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@suite/menu/suite-index'));
 
-                return ev(() => window.__A.dashboardShown());
+                return ev('window.__A.dashboardShown()');
             },
         },
         {
@@ -182,12 +231,12 @@ export default {
             name: 'eject',
             node: async ({ page, ev }) => {
                 await page.click(T('@menu/switch-device'));
-                await ev(() => window.__A.switcherShown());
+                await ev('window.__A.switcherShown()');
                 await page.hover(T('@switch-device/wallet-on-index/0'));
                 await page.click(T('@switch-device/wallet-on-index/0/eject-button'));
                 await page.click(T('@switch-device/eject'));
 
-                return ev(() => window.__A.ejected());
+                return ev('window.__A.ejected()');
             },
         },
         {
@@ -196,7 +245,7 @@ export default {
             node: async ({ page, ev }) => {
                 await page.click(T('@switch-device/add-wallet-button'));
 
-                return ev(() => window.__A.synced());
+                return ev('window.__A.synced()');
             },
         },
     ],
@@ -217,14 +266,15 @@ export default {
         { key: 'sync.taskMs', label: 'Add the wallet until it is synced, main-thread CPU', unit: 'ms', dir: 'lower' },
     ],
     check: env =>
-        env.verify && env.verify.connected ? null : 'the emulator is not connected — node rig/tenv.mjs status',
+        isRec(env.verify) && env.verify['connected'] ? null : 'the emulator is not connected — node rig/tenv.ts status',
     valid: rec => {
-        const p = rec.phases;
-        if (!(p.sign && p.sign.signed)) return 'the transaction was not signed';
-        if (!(p.sync && p.sync.accounts > 0)) return 'the wallet did not sync';
+        if (!rec.phases['sign']?.['signed']) return 'the transaction was not signed';
+        if (!(numVal(rec.phases['sync']?.['accounts']) > 0)) return 'the wallet did not sync';
 
         return true;
     },
     line: rec =>
-        `presses ${rec.phases.sign && rec.phases.sign.presses} sync ${rec.phases.sync && rec.phases.sync.accounts} acc`,
+        `presses ${textVal(rec.phases['sign']?.['presses'])} sync ${textVal(rec.phases['sync']?.['accounts'])} acc`,
 };
+
+export default scenario;

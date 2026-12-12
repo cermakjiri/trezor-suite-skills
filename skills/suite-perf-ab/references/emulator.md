@@ -91,7 +91,7 @@ sync it again — on web and desktop, verified 2026-12-03 on a June 2026 build a
   confirmed transaction per call): read the addresses from `wallet.accounts[].addresses.unused` of
   a first exploration session. The chain is then the same for every session. For the `all` seed
   the lists are in `examples/device-flows/regtest-accounts-0.json` and `-1.json` (the second
-  account shows once the first has a transaction): `node fund.mjs regtest-accounts-0.json <plan>`.
+  account shows once the first has a transaction): `node fund.ts regtest-accounts-0.json <plan>`.
 - **Never broadcast**: the walk stops at the signed transaction (`wallet.send.serializedTx` set,
   `@modal/send` enabled) and closes the review with `@confirm-on-device/close-button`. Nothing
   changes on the chain, so iterations and sessions stay identical.

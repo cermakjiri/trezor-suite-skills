@@ -152,7 +152,7 @@ is reported as unaffected instead of timed.
   change in what the thread bundle imports or does at start shows there, and the call phase stays
   free of startup.
 - **The output.** Hash every result and compare the sides at each `it.n`
-  (`examples/desktop-ipc-backend/hashes.mjs`). A faster backend that returns something else is a
+  (`examples/desktop-ipc-backend/hashes.ts`). A faster backend that returns something else is a
   bug, not a win.
 - **Cold and warm.** A fresh backend per iteration makes every timed call the first into a new
   process (cold JIT). The app keeps its backends (CoinjoinService: one per network), so most real
@@ -212,7 +212,7 @@ scenario measures the hold, not the queue.
 ### Code no IPC call reaches
 
 A function inside a backend that no IPC method exposes alone, or one hunk of a commit that changed
-several: time the function itself in Node at both revisions with `rig/fnbench.mjs`. The coinjoin
+several: time the function itself in Node at both revisions with `rig/fnbench.ts`. The coinjoin
 run did it by hand: getAccountUtxo's path map (O(A²) → O(A)) read 0.998–1.000 of the old time at
 160–300 addresses, so the whole gain was getAddressStats's one pass. The function-level number says
 which hunk matters; the in-app round trip says what a user waits. Report both when a commit has

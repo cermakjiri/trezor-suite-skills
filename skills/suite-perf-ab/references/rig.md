@@ -4,8 +4,8 @@ Everything a run does except the scenario lives in `rig/`. A run is a folder wit
 a `plan.json`, the scenario (two files) and what the rig writes. This page is the full reference;
 SKILL.md has the workflow.
 
-All Node code is ES modules (`.mjs`, `node:` built-ins, packages from the checkout loaded with
-`import()`), zero-dependency, written for the latest Node LTS (24: `import.meta.main`,
+All Node code is native TypeScript ES modules (`.ts`, `node:` built-ins plus `zod`, packages from
+the checkout loaded with `import()`), written for Node >= 22.18 / 24 (`import.meta.main`,
 `Promise.withResolvers`, `util.parseArgs`, global `fetch`/`WebSocket`). The builds (`shared/builds.ts`)
 run yarn with the Node of the revision's `.nvmrc` when nvm has it, else its newest installed major. Why the pair, the recipe, the profiles, the
 commit proof and the locks are what they are: `references/builds.md`.
@@ -18,7 +18,7 @@ $PERF_AB_HOME (default ~/.local/share/suite-perf-ab — writable from the Bash s
     run.json          sides, target, device, profile, scenario path    (revs.ts creates it; you add the rest;
                       build.ts merge-writes the sides' build fields and `bundles`: edit it any time)
     plan.json         passes                                           (rig/templates/plan.json)
-    scenario/         scenario.mjs + page.js                           (copy rig/templates/, or point at examples/)
+    scenario/         scenario.ts + page.js                            (copy rig/templates/, or point at examples/)
     narrative.json    verdict text for the report                      (you write it, last)
     preflight.json    last preflight result
     build-status.json build.ts progress: side, step i/n, its estimate, state
@@ -31,7 +31,7 @@ $PERF_AB_HOME (default ~/.local/share/suite-perf-ab — writable from the Bash s
     summary.json      aggregate.ts output, advice included
     report.html       report.ts output (report.txt with --text: what to review before publishing)
     traces/           DevTools MCP traces moved here (the MCP can only write inside the session cwd)
-    fnbench/          fnbench.mjs: build.json, bundles/, calibration.json, plan.json, specs/, sessions/,
+    fnbench/          fnbench.ts: build.json, bundles/, calibration.json, plan.json, specs/, sessions/,
                       summary.json, table.txt, status.json, cache/ (references/fnbench.md)
     open-<side>.json  pid, CDP port and URL of a live open.ts session
   clones/<sha12>.<profile>/     copy-on-write clone + its build (the build cache every skill shares,
@@ -51,7 +51,7 @@ Files other processes poll (progress, plan and build status, timings) are writte
 fails a session or a build.
 
 `run.json` paths are absolute, relative to the run dir, or `skill:<path>` (inside this skill, e.g.
-`skill:examples/history-load/scenario.mjs`).
+`skill:examples/history-load/scenario.ts`).
 
 ## Sandbox matrix
 
@@ -64,9 +64,9 @@ fails a session or a build.
 | `run.ts`, `plan.ts`, `open.ts`                                                      | **off**                                                            | Chromium/Electron die on the Mach-port rendezvous inside it |
 | `tenv.mjs`                                                                          | **off**                                                            | docker socket, local WebSocket                              |
 | `aggregate.ts`, `report.ts`, `status.ts`, `attr.ts`, `cleanup.mjs`, `bundlediff.ts` | on                                                                 | files only                                                  |
-| `fnbench.mjs`                                                                       | on                                                                 | Node processes only (`references/fnbench.md`)               |
+| `fnbench.ts`                                                                        | on                                                                 | Node processes only (`references/fnbench.md`)               |
 
-Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as `node rig/<x>.mjs`.
+Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as `node rig/<x>.ts`.
 `rsync` is denied by a permission rule here; copy with `cp -R`.
 
 ## run.json
@@ -83,7 +83,7 @@ Never `chmod +x` anything: it prompts even in bypass mode. Every script runs as 
   "emulator": { "model": "T3T1", "fw": "2-latest", "mnemonic": "mnemonic_all" },  // "prepare": false = use the device already on the bridge
   "build": { "profile": "release" },          // release (IS_CODESIGN_BUILD=true, default) | preview
   "bridgePort": 21338,                        // desktop synthetic: every side built with its bridge moved off tenv's 21328
-  "scenario": "scenario/scenario.mjs",
+  "scenario": "scenario/scenario.ts",
   "cfg": {},                                  // scenario cfg overrides for every pass
   "base": { "branch": "develop", "tip": "…", "mergeBase": "…", "behind": 0, "ahead": 3, "mode": "tip", "state": "up-to-date", … },  // revs.ts
   "sides": {
@@ -393,7 +393,7 @@ A phase record merges three sources:
 
 Two files; copy `rig/templates/` and read `examples/history-load/` (a complete, tested one).
 
-`scenario.mjs` (Node, `export default { … }`): `name`, `description`, `page`, `cfg`, `phases` (names, or `{ name, node:
+`scenario.ts` (Node, `export default { … }`): `name`, `description`, `page`, `cfg`, `phases` (names, or `{ name, node:
 async ctx => record }` for trusted input — `ctx = { page, cdp, context, app, it, cfg, side, target, ev }`;
 `app` is Playwright's ElectronApplication on desktop (main-process access through `app.evaluate`,
 e.g. a stand-in backend on the `TrezorConnect/<instance>/request` IPC channel when the renderer's
@@ -781,4 +781,4 @@ node rig/boot.ts --run=<id> --aggregate [--pass=main] [--sides=…] [--json]
 - `bundlediff.ts --run=<id> [--targets=web,desktop]` or `bundlediff.ts <dirA> <dirB> [--shas=<a>,<b>]` — whether the sides built the same code: JS paired by hash-stripped name and compared with the commit, chunk hashes, the signed message-system config and short mangled identifiers masked, per part (web `build/`; desktop renderer `build/` and main `dist/`). build.ts runs it after both sides of a target are built and writes run.json `bundles`; preflight shows it. `references/builds.md`.
 - `cleanup.mjs [--du] [--auto [--yes] | --keep=<run> | --clones --older-than=3 | --clone=<name> | --apps | --refs] [--run=<id>] [--force]` — a wrapper around shared/cleanup.ts: list (clones with their recorded real cost, checkouts hidden in runs, runs, lock queues) or free disk. `--auto` applies the cleanup rule (references/builds.md: runs and `KEEP` runs' data stay, a clone goes once unused for a day, named by no run active within a day and its branch dead) and lists what it would remove and why; `--yes` removes it, logging to `$PERF_AB_HOME/cleanup.log`. `--keep=<run>` writes the run's `KEEP`. Nothing in use by a live session, exploration or build is ever removed. A shared clone — its commit a side in another run's run.json than `--run` (without `--run`: in two or more runs, built or only pinned), or the tip of a local branch other local branches are based on — is kept with a warning unless `--force`. `--refs` drops the `refs/perf-ab/*` refs revs.ts fetched.
 - `rig/locks.mjs` — the lock queues (`machine`, `clone-<name>`, `emulator`) and the clone-users registry, re-exported from the suite-skills repo's `shared/lock.ts`, where `machine` and `emulator` are shared with the other skills; `PERF_AB_SLOT=off` or `--slot=off` skips the machine slot.
-- `scripts/analyze-trace.mjs <trace.json[.gz]>` — category breakdown of a DevTools trace (MCP traces too).
+- `scripts/analyze-trace.ts <trace.json[.gz]>` — category breakdown of a DevTools trace (MCP traces too).

@@ -196,8 +196,8 @@ sessions from two deployments. Previews are `preview`-profile builds (redux-logg
 
 ## The rig's code
 
-The rig is ES modules (`.mjs`, scenarios included: `export default { … }`) written for the latest
-Node LTS (24). Builds run yarn with the `.nvmrc` Node of the revision being built when nvm has it
+The rig is native TypeScript ES modules (`.ts`, scenarios included: `export default { … }`) written
+for Node >= 22.18 / 24. Builds run yarn with the `.nvmrc` Node of the revision being built when nvm has it
 (else the running Node, with a warning), so both sides are built by the same Node. Runs live in
 `$PERF_AB_HOME` (default `~/.local/share/suite-perf-ab`: outside every worktree, writable from the
 sandbox).
@@ -213,12 +213,12 @@ sandbox).
 | `references/emulator.md`         | `device: emulator`, the `trezor-emulator` MCP, real data                                                                                                                                                                         |
 | `references/mcp.md`              | Exploring a build with the Playwright / chrome-devtools(-electron) MCPs, traces, heap snapshots                                                                                                                                  |
 | `references/discovery.md`        | A Suite that answers `devtoolstooldiscovery`: the tool contract, what `__H` prefers, the per-side check                                                                                                                          |
-| `references/fnbench.md`          | A function-level A/B in Node (`rig/fnbench.mjs`): its config, reading the controls, the traps (shared inputs, memory layout, GC in medians, JIT sharing)                                                                         |
+| `references/fnbench.md`          | A function-level A/B in Node (`rig/fnbench.ts`): its config, reading the controls, the traps (shared inputs, memory layout, GC in medians, JIT sharing)                                                                          |
 | `references/problem-classes.md`  | Step 2 (diff → suspects) and checking coverage in the report                                                                                                                                                                     |
 | `references/house-rules.md`      | Step 2 rule scan, and citing the fix in the report                                                                                                                                                                               |
 | `references/seeding.md`          | Store seeding: the `@storage/load` payload, gates, account shape                                                                                                                                                                 |
 | `references/pitfalls.md`         | Any number that looks wrong; before trusting a trace, an INP figure or a leak                                                                                                                                                    |
-| `rig/templates/`                 | Start of every run: run.json, plan.json, scenario.mjs, page.js, narrative.json                                                                                                                                                   |
+| `rig/templates/`                 | Start of every run: run.json, plan.json, scenario.ts, page.js, narrative.json                                                                                                                                                    |
 | `examples/`                      | Worked scenarios (SKILL.md step 4)                                                                                                                                                                                               |
-| `scripts/analyze-trace.mjs`      | Category breakdown of a DevTools trace (MCP traces included)                                                                                                                                                                     |
+| `scripts/analyze-trace.ts`       | Category breakdown of a DevTools trace (MCP traces included)                                                                                                                                                                     |
 | `assets/`                        | The older DevTools-MCP-only harness (`harness-core.js` primitives: mount/update/interact/scroll/navigate/cycle/boot) — ideas for scenario shapes; not for timing                                                                 |
