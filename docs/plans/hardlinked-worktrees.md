@@ -81,6 +81,8 @@ What writes node_modules files, of what the trial ran:
   in `yarn-cache`); `seedMirror` and `sharedYarnCache` moved here from builds.ts; `SEED_PATHS` without node_modules.
 - `perf-code-splitting/scripts/prepare-worktree.sh`: `install --link`, no FATAL when the main checkout has no
   node_modules, no store in `$TMPDIR`.
+- `suite-bundle-ab/scripts/ab.sh`: a checkout-mode run installs a linked worktree with `--link`, so perf-code-splitting's
+  A/B step keeps it linked (3 s) instead of writing classic node_modules again (review finding).
 - `shared/cleanup.ts`: `hardlinksStores()`, both stores pruned; `autoCleanup({ stores })`.
 - `shared/docs/environment.md`: "Worktrees' node_modules".
 

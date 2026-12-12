@@ -261,12 +261,18 @@ yarn_install() { # why
   # rebuilds of usb/sharp/better-sqlite3, …) play no part in a webpack production build, take minutes
   # and cannot finish inside the Claude sandbox; they stay pending until the next plain yarn install.
   say "yarn install --immutable --mode=skip-build ($1)"
+  # A checkout whose node_modules files link to the worktrees' store (shared/worktree.ts install
+  # --link) stays linked: a classic install would write all ~5 GiB of them again.
+  local -a online link
+  link=()
+  if grep -q '^  nmMode: hardlinks-global' "$REPO/node_modules/.yarn-state.yml" 2>/dev/null; then link=(--link); fi
   # Inside the Claude sandbox Yarn ignores HTTP(S)_PROXY, defaults to a non-allowlisted registry and
-  # cannot write its global folder; these are inert elsewhere because no proxy is set.
-  local -a online
+  # cannot write its global folder; these are inert elsewhere because no proxy is set. --link brings
+  # its own global folder, which the sandbox lets it write.
   online=()
   if [ -n "${HTTPS_PROXY:-}${HTTP_PROXY:-}" ]; then
-    online=(--registry https://registry.npmjs.org --global-folder "$OUT/yarn-global")
+    online=(--registry https://registry.npmjs.org)
+    [ ${#link[@]} -gt 0 ] || online+=(--global-folder "$OUT/yarn-global")
   fi
   # The repo keeps its zips in a project cache (enableGlobalCache: false). A linked worktree whose
   # node_modules was cloned rather than installed has a nearly empty .yarn/cache, so the fetch step
@@ -291,7 +297,7 @@ yarn_install() { # why
   repair=()
   [ "$WORKTREE" = 1 ] || repair=(--repair-manifests)
   local started=$SECONDS out rc line
-  out="$(shared_node worktree install --repo "$REPO" --attempts 5 --retry transient \
+  out="$(shared_node worktree install --repo "$REPO" --attempts 5 --retry transient ${link[@]+"${link[@]}"} \
     ${online[@]+"${online[@]}"} ${repair[@]+"${repair[@]}"} ${seed[@]+"${seed[@]}"} --log "$OUT/install-$1.log" 2>&1 < /dev/null)"
   rc=$?
   while IFS= read -r line; do
