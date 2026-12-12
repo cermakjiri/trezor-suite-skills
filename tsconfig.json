@@ -29,6 +29,7 @@
     "shared/**/*.mjs",
     "tools/**/*.ts",
     "tools/**/*.mjs",
+    "skills/**/*.ts",
     "skills/**/*.mjs",
     "skills/**/*.cjs"
   ]

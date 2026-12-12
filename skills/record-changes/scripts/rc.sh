@@ -145,12 +145,14 @@ use_clone() {
 }
 unuse_clone() { shared_node lock clone-user "$1" --pid "$2" --drop; }
 
-# flow_name <file>: flow-send.mjs → send
+# flow_name <file>: flow-send.mjs or flow-send.ts → send
 flow_name() {
   local name
-  name="$(basename "$1" .mjs)"
+  name="$(basename "$1")"
+  name="${name%.ts}"
+  name="${name%.mjs}"
   name="${name#flow-}"
-  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "the flow file is flow-<flow>.mjs, <flow> in lowercase letters, digits and dashes: $1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "the flow file is flow-<flow>.ts or .mjs, <flow> in lowercase letters, digits and dashes: $1"
   printf '%s\n' "$name"
 }
 
@@ -342,7 +344,8 @@ electrs_cli() { docker exec "$ELECTRS" bitcoin-cli -regtest -rpcport=18021 -rpcc
 case "$CMD" in
   init)
     need_work "${1:-}"
-    printf "export * from '%s/lib.mjs';\n" "$HERE" > "$WORK/flows/lib.mjs"
+    printf "export * from '%s/lib.ts';\n" "$HERE" > "$WORK/flows/lib.mjs"
+    printf "export * from '%s/lib.ts';\n" "$HERE" > "$WORK/flows/lib.ts"
     for f in setup.mjs setup-synthetic.mjs flow-example.mjs; do
       [ -f "$WORK/flows/$f" ] || cp "$HERE/../assets/$f" "$WORK/flows/$f"
     done
@@ -647,7 +650,7 @@ case "$CMD" in
   compare)
     need_work "${1:-}"
     [ -n "${3:-}" ] || die "usage: rc.sh compare <WORK> <pair> <flow>"
-    node "$HERE/compare.mjs" "$WORK/out/$2-$3-before.json" "$WORK/out/$2-$3-after.json"
+    "${SHARED_NODE:-node}" "$HERE/compare.ts" "$WORK/out/$2-$3-before.json" "$WORK/out/$2-$3-after.json"
     ;;
 
   collect)
