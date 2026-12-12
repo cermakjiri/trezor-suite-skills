@@ -69,11 +69,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
 import { type BuildRecord, cloneCost, gib, hardlinksStore, readRecord, repoOf, variantRef } from './builds.ts';
 import { errorMessage } from './errors.ts';
-import { isObj } from './guards.ts';
 import {
+    type CloneUser,
     LEASES,
     LockBusyError,
     type Ticket,
@@ -88,6 +89,7 @@ import {
     staleReason,
     tryAcquire,
 } from './lock.ts';
+import { tryReadJsonFile } from './parse.ts';
 import { ANONYMOUS, SESSION_ENV, type SessionUses, sessionId, usesOf } from './session.ts';
 import { mainCheckout, worktreesYarnGlobal } from './worktree.ts';
 
@@ -216,13 +218,27 @@ const ls = (d: string): string[] =>
               .filter(n => !n.startsWith('.'))
               .map(n => path.join(d, n))
         : [];
-const tryJson = (f: string): unknown => {
-    try {
-        return JSON.parse(fs.readFileSync(f, 'utf8'));
-    } catch {
-        return null;
-    }
-};
+const RunSideSchema = z.object({
+    clone: z.exactOptional(z.string()),
+    web: z.exactOptional(z.string()),
+    desktop: z.exactOptional(z.string()),
+    sha: z.exactOptional(z.string()),
+    rev: z.exactOptional(z.string()),
+    profile: z.exactOptional(z.string()),
+    patch: z.exactOptional(z.string()),
+    variant: z.exactOptional(z.string()),
+});
+const RunJsonSchema = z.object({
+    build: z.exactOptional(z.object({ profile: z.exactOptional(z.string()) })),
+    sides: z.exactOptional(z.record(z.string(), RunSideSchema)),
+    bridgePort: z.exactOptional(z.union([z.number(), z.string()])),
+});
+type RunJson = z.infer<typeof RunJsonSchema>;
+const OpenSessionSchema = z.object({ pid: z.exactOptional(z.number()) });
+const StatusFileSchema = z.object({ state: z.exactOptional(z.string()), pid: z.exactOptional(z.number()) });
+const PerfAbBuildSchema = z.object({ sha: z.exactOptional(z.string()), buildSha: z.exactOptional(z.string()) });
+const GhOpenPrListSchema = z.array(z.object({ number: z.number(), headRefOid: z.string() }));
+const GhBranchPrListSchema = z.array(z.object({ number: z.number(), state: z.string(), headRefOid: z.string() }));
 const mtime = (p: string): number | null => {
     try {
         return fs.lstatSync(p).mtimeMs;
@@ -298,31 +314,30 @@ const leaseRuns = (): Map<string, string> => {
 
     return out;
 };
-const pidAlive = (pid: unknown): boolean => typeof pid === 'number' && alive(pid) === true;
+const pidAlive = (pid: number | undefined): boolean => pid !== undefined && alive(pid) === true;
 /** The clones a run.json names: its sides' clone and build dirs, and the clones a pinned side will build into. */
-const clonesOfRun = (dir: string, run: Record<string, unknown>, repo: string | null): Set<string> => {
+const clonesOfRun = (dir: string, run: RunJson, repo: string | null): Set<string> => {
     const out = new Set<string>();
-    const profile = (isObj(run.build) && typeof run.build.profile === 'string' && run.build.profile) || 'release';
-    const sides = isObj(run.sides) ? Object.values(run.sides) : [];
+    const profile = run.build?.profile || 'release';
+    const sides = run.sides ? Object.values(run.sides) : [];
     for (const s of sides) {
-        if (!isObj(s)) continue;
         for (const p of [s.clone, s.web, s.desktop]) {
-            const m = typeof p === 'string' ? p.match(/clones\/([^/]+)/) : null;
+            const m = p?.match(/clones\/([^/]+)/);
             if (m?.[1]) out.add(m[1]);
         }
         const sha = [s.sha, s.rev].find((x): x is string => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x));
-        const shared = RIG_PROFILES[typeof s.profile === 'string' ? s.profile : profile];
+        const shared = RIG_PROFILES[s.profile ?? profile];
         if (!sha || !shared) continue;
         // a variant's clone is named by its commit, which exists once build.mjs has made it
         let commit: string | null = sha;
-        if (typeof s.patch === 'string') {
+        if (s.patch !== undefined) {
             const f = s.patch.startsWith('skill:')
                 ? path.join(RIG, s.patch.slice(6))
                 : path.isAbsolute(s.patch)
                   ? s.patch
                   : path.join(dir, s.patch);
             const variant =
-                typeof s.variant === 'string'
+                s.variant !== undefined
                     ? s.variant
                     : exists(f)
                       ? `patch-${createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 8)}`
@@ -345,15 +360,15 @@ export const runs = (repo: string | null): RunInfo[] => {
         .filter(d => fs.statSync(d).isDirectory())
         .map(dir => {
             const id = path.basename(dir);
-            const run = tryJson(path.join(dir, 'run.json'));
+            const run = tryReadJsonFile(RunJsonSchema, path.join(dir, 'run.json'));
             const live: string[] = [];
             for (const f of fs.readdirSync(dir).filter(n => /^open-.*\.json$/.test(n))) {
-                const o = tryJson(path.join(dir, f));
-                if (isObj(o) && pidAlive(o.pid)) live.push(`${f} (pid ${String(o.pid)})`);
+                const o = tryReadJsonFile(OpenSessionSchema, path.join(dir, f));
+                if (o && pidAlive(o.pid)) live.push(`${f} (pid ${String(o.pid)})`);
             }
             for (const f of [path.join('out', 'plan-status.json'), 'build-status.json']) {
-                const s = tryJson(path.join(dir, f));
-                if (isObj(s) && s.state === 'running' && pidAlive(s.pid))
+                const s = tryReadJsonFile(StatusFileSchema, path.join(dir, f));
+                if (s?.state === 'running' && pidAlive(s.pid))
                     live.push(`${path.basename(f, '.json')} running (pid ${String(s.pid)})`);
             }
             const lease = leases.get(id);
@@ -365,7 +380,7 @@ export const runs = (repo: string | null): RunInfo[] => {
                 keep: exists(path.join(dir, 'KEEP')),
                 lastActiveMs: newest([dir, ...ls(dir), ...ls(path.join(dir, 'out'))]),
                 live: live.length ? live.join(', ') : null,
-                clones: isObj(run) ? clonesOfRun(dir, run, repo) : new Set(),
+                clones: run ? clonesOfRun(dir, run, repo) : new Set(),
             };
         });
 };
@@ -389,17 +404,17 @@ const cloneLastUsed = (c: string): number => {
 
     return marks.length ? Math.max(...marks) : (mtime(c) ?? 0);
 };
-const inUseText = (users: Ticket[], holders: Ticket[]): string | null =>
+const inUseText = (users: CloneUser[], holders: Ticket[]): string | null =>
     users.length || holders.length
         ? [...users.map(u => `${u.label || u.kind || 'an app'} (pid ${u.pid})`), ...holders.map(holderText)].join(', ')
         : null;
 /** A variant commit (shared/builds.ts variantCommit) stands for its parent, the revision it varies. */
 const headOf = (c: string, r: BuildRecord | null, repo: string | null): string | null => {
     if (r?.rebased) return r.rebased.head;
-    const st = tryJson(path.join(c, '.perf-ab-build.json'));
-    const sha = r?.sha ?? (isObj(st) && typeof st.buildSha === 'string' ? st.buildSha : null);
-    if (isObj(st) && typeof st.sha === 'string' && st.sha !== sha && /^[0-9a-f]{40}$/.test(st.sha)) return st.sha;
-    if (!sha) return isObj(st) && typeof st.sha === 'string' ? st.sha : null;
+    const st = tryReadJsonFile(PerfAbBuildSchema, path.join(c, '.perf-ab-build.json'));
+    const sha = r?.sha ?? st?.buildSha ?? null;
+    if (st?.sha !== undefined && st.sha !== sha && /^[0-9a-f]{40}$/.test(st.sha)) return st.sha;
+    if (!sha) return st?.sha ?? null;
     // a variant of a variant (a patch, then the bridge port moved): back to the revision both vary
     let head = sha;
     for (let i = 0; repo && i < 3; i++) {
@@ -630,11 +645,13 @@ export const folders = (rs: readonly RunInfo[], lines: string[]): FolderInfo[] =
 };
 
 // ------------------------------------------------------------------ origin
-const ghJson = (repo: string, args: string[]): unknown => {
+const ghJson = <S extends z.ZodType>(repo: string, args: string[], schema: S): z.infer<S> | null => {
     const r = spawnSync('gh', args, { cwd: repo, encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26 });
     if (r.status !== 0) return null;
     try {
-        return JSON.parse(r.stdout);
+        const parsed = schema.safeParse(JSON.parse(r.stdout));
+
+        return parsed.success ? parsed.data : null;
     } catch {
         return null;
     }
@@ -667,11 +684,14 @@ export const remoteOf = (repo: string | null): Remote => {
 
         return m;
     })();
-    const open = ghJson(repo, ['pr', 'list', '--state', 'open', '--limit', '2000', '--json', 'number,headRefOid']);
-    const openHeads = Array.isArray(open)
-        ? open.reduce((m: Map<string, number[]>, p: unknown) => {
-              if (isObj(p) && typeof p.headRefOid === 'string' && typeof p.number === 'number')
-                  m.set(p.headRefOid, [...(m.get(p.headRefOid) ?? []), p.number]);
+    const open = ghJson(
+        repo,
+        ['pr', 'list', '--state', 'open', '--limit', '2000', '--json', 'number,headRefOid'],
+        GhOpenPrListSchema,
+    );
+    const openHeads = open
+        ? open.reduce((m: Map<string, number[]>, p) => {
+              m.set(p.headRefOid, [...(m.get(p.headRefOid) ?? []), p.number]);
 
               return m;
           }, new Map<string, number[]>())
@@ -689,29 +709,24 @@ export const remoteOf = (repo: string | null): Remote => {
         },
         prsOf: branch => {
             if (!prs.has(branch)) {
-                const r = ghJson(repo, [
-                    'pr',
-                    'list',
-                    '--head',
-                    branch,
-                    '--state',
-                    'all',
-                    '--limit',
-                    '50',
-                    '--json',
-                    'number,state,headRefOid',
-                ]);
                 prs.set(
                     branch,
-                    Array.isArray(r)
-                        ? r.filter(
-                              (p): p is { number: number; state: string; headRefOid: string } =>
-                                  isObj(p) &&
-                                  typeof p.number === 'number' &&
-                                  typeof p.state === 'string' &&
-                                  typeof p.headRefOid === 'string',
-                          )
-                        : null,
+                    ghJson(
+                        repo,
+                        [
+                            'pr',
+                            'list',
+                            '--head',
+                            branch,
+                            '--state',
+                            'all',
+                            '--limit',
+                            '50',
+                            '--json',
+                            'number,state,headRefOid',
+                        ],
+                        GhBranchPrListSchema,
+                    ),
                 );
             }
 

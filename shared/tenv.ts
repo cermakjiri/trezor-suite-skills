@@ -41,8 +41,11 @@ import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
+
 import { errorMessage } from './errors.ts';
 import { LEASES, busyWith, inspectLease, ownerText, withLock } from './lock.ts';
+import { formatZodError } from './parse.ts';
 
 export const PORTS = { controller: 9001, dashboard: 9002, mcp: 9003, bridge: 21328, regtestBlockbook: 19121 };
 export const wsUrl = (): string => process.env.TENV_WS_URL ?? `ws://127.0.0.1:${PORTS.controller}/`;
@@ -180,14 +183,31 @@ const publishes = (container: string, port: number): boolean =>
 /** The running container that publishes a host port, if any. */
 export const publisherOf = (port: number): string | null =>
     docker(['ps', '--filter', `publish=${port}`, '--format', '{{.Names}}'], true).split('\n')[0] || null;
+const DockerPortBindingsSchema = z.record(
+    z.string(),
+    z.array(z.object({ HostPort: z.exactOptional(z.string()) })).nullable(),
+);
+const BridgeDeviceListSchema = z.array(
+    z.object({
+        path: z.exactOptional(z.string()),
+        session: z.exactOptional(z.string().nullable()),
+    }),
+);
+const WsCliCommandSchema = z.looseObject({
+    type: z.string().min(1),
+    _out: z.exactOptional(z.string()),
+});
+const ErrorObjSchema = z.object({ message: z.unknown() });
+
 /** The host ports a container (running or stopped) was created with. */
 const boundPorts = (container: string): number[] => {
     try {
-        const b = JSON.parse(
-            docker(['inspect', '-f', '{{json .HostConfig.PortBindings}}', container], true) || '{}',
-        ) as Record<string, { HostPort?: string }[] | null>;
+        const parsed = DockerPortBindingsSchema.safeParse(
+            JSON.parse(docker(['inspect', '-f', '{{json .HostConfig.PortBindings}}', container], true) || '{}'),
+        );
+        if (!parsed.success) return [];
 
-        return Object.values(b)
+        return Object.values(parsed.data)
             .flatMap(v => (v ?? []).map(x => Number(x.HostPort)))
             .filter(n => n > 0)
             .sort((a, z) => a - z);
@@ -502,17 +522,20 @@ export const status = async (profile?: Profile): Promise<Status> => {
 };
 
 // ------------------------------------------------------------------ controller client
-export interface Hello {
-    firmwares?: Record<string, unknown>;
-    [key: string]: unknown;
-}
-export interface Reply {
-    id?: string | number;
-    success?: boolean;
-    response?: unknown;
-    error?: unknown;
-    [key: string]: unknown;
-}
+export const HelloSchema = z.looseObject({
+    type: z.exactOptional(z.string()),
+    firmwares: z.exactOptional(z.record(z.string(), z.unknown())),
+});
+export type Hello = z.infer<typeof HelloSchema>;
+
+export const ReplySchema = z.looseObject({
+    id: z.exactOptional(z.union([z.string(), z.number()])),
+    type: z.exactOptional(z.string()),
+    success: z.exactOptional(z.boolean()),
+    response: z.exactOptional(z.unknown()),
+    error: z.exactOptional(z.unknown()),
+});
+export type Reply = z.infer<typeof ReplySchema>;
 /**
  * Docker publishes ports before the container serves them, so "port open" proves nothing: retry the WebSocket
  * handshake itself until the controller answers.
@@ -545,14 +568,18 @@ export const connect = async (timeoutMs = 90000, log: Log = say, retryMs = 1500)
     const { promise: hello, resolve: gotHello } = Promise.withResolvers<Hello>();
     let id = 0;
     ws.addEventListener('message', ({ data }) => {
-        let msg: Reply & { type?: string };
+        let raw: unknown;
         try {
-            msg = JSON.parse(String(data));
+            raw = JSON.parse(String(data));
         } catch {
             return;
         }
+        const parsed = ReplySchema.safeParse(raw);
+        if (!parsed.success) return;
+        const msg = parsed.data;
         if (msg.type === 'client') {
-            gotHello(msg);
+            const h = HelloSchema.safeParse(raw);
+            if (h.success) gotHello(h.data);
 
             return;
         }
@@ -580,7 +607,8 @@ export const connect = async (timeoutMs = 90000, log: Log = say, retryMs = 1500)
     };
     const request = async (type: string, params: Record<string, unknown> = {}, ms = 180000): Promise<unknown> => {
         const r = await send(type, params, ms);
-        const err = (r.error as { message?: unknown } | undefined)?.message ?? r.error;
+        const errObj = ErrorObjSchema.safeParse(r.error);
+        const err = errObj.success ? errObj.data.message : r.error;
         const why = typeof err === 'string' ? err : JSON.stringify(err ?? r);
         if (r.success === false && !why.includes('ReadTimeout')) throw new TenvError(`${type}: ${why}`);
 
@@ -660,7 +688,10 @@ export const enumerate = async (origin = 'http://localhost:8000'): Promise<{ ok:
         await sleep(1000);
     }
     try {
-        const list = JSON.parse(body) as { path?: string; session?: string | null }[];
+        const parsed = BridgeDeviceListSchema.safeParse(JSON.parse(body));
+        if (!parsed.success)
+            return { ok: false, text: `bridge did not answer the origin: ${body.slice(0, 120) || 'nothing'}` };
+        const list = parsed.data;
 
         return {
             ok: list.length > 0,
@@ -679,13 +710,23 @@ const outAllowed = (p: string): boolean =>
  * then send each command and print `<type> ok|FAIL <reply>`. Returns the exit code.
  */
 export const wsCli = async (args: string[], log: Log = say): Promise<number> => {
-    let commands: (Record<string, unknown> & { type: string; _out?: string })[];
-    try {
-        commands = args.map(a => JSON.parse(a));
-    } catch (e) {
-        console.error(`not a JSON command: ${errorText(e)}`);
+    const commands: z.infer<typeof WsCliCommandSchema>[] = [];
+    for (const a of args) {
+        let raw: unknown;
+        try {
+            raw = JSON.parse(a);
+        } catch (e) {
+            console.error(`not a JSON command: ${errorText(e)}`);
 
-        return 2;
+            return 2;
+        }
+        const parsed = WsCliCommandSchema.safeParse(raw);
+        if (!parsed.success) {
+            console.error(`not a JSON command: ${formatZodError(parsed.error)}`);
+
+            return 2;
+        }
+        commands.push(parsed.data);
     }
     let c: Controller;
     try {

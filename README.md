@@ -73,7 +73,9 @@ shared/
   perf-workflow.ts       perf-task-workflow's CLI: per-issue state in work.json, SHA sync & stale-evidence detection
   flakes.json            known e2e setup flakes by signature (described in docs/flakes.md)
   playwright-steps-reporter.mjs  the step each failed e2e run stopped in, inside hooks too (the JSON report drops them)
-  guards.ts              the checks readers of outside data build their guards from
+  errors.ts              PrepError and safe errorMessage / errorCode narrowing for unknown caught values
+  parse.ts               Zod v4 schema-first JSON/JSONL/CLI parsers and shared domain primitives (Target, Profile, Model)
+  workflow-state.ts      shared WorkflowState Zod schema (used by both suite-env.ts and workflow.ts)
   clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks

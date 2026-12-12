@@ -36,6 +36,7 @@ import { parseArgs } from 'node:util';
 
 import { PrepError, errorMessage } from './errors.ts';
 import { perfAbHome } from './lock.ts';
+import { PackageJsonSchema, tryReadJsonFile } from './parse.ts';
 
 export { PrepError };
 
@@ -72,13 +73,8 @@ export const appPackage = (repo: string, app: string): AppPackage => {
     return { name: `@suite/${app}`, dir: path.join(repo, 'suite', app) };
 };
 /** The name a checkout's package.json gives its workspace (the layout guess, checked). */
-export const packageName = (dir: string): string | null => {
-    try {
-        return (JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { name?: string }).name ?? null;
-    } catch {
-        return null;
-    }
-};
+export const packageName = (dir: string): string | null =>
+    tryReadJsonFile(PackageJsonSchema, path.join(dir, 'package.json'))?.name ?? null;
 
 // ------------------------------------------------------------------ the checkout
 export const git = (args: string[], cwd: string): string =>
@@ -126,8 +122,10 @@ export const nvmrcNode = (dir: string, { sameMajor = false } = {}): NodePick => 
     }
     if (want && process.version === `v${want}`) return { version: want, bin: process.execPath, exact: true, want };
     const versions = path.join(nvmDir(), 'versions', 'node');
-    const bin = want && path.join(versions, `v${want}`, 'bin', 'node');
-    if (bin && exists(bin)) return { version: want as string, bin, exact: true, want };
+    if (want) {
+        const bin = path.join(versions, `v${want}`, 'bin', 'node');
+        if (exists(bin)) return { version: want, bin, exact: true, want };
+    }
     if (want && sameMajor && exists(versions)) {
         const major = want.split('.')[0];
         const newest = fs
@@ -561,17 +559,8 @@ export const resolveAppArgv = (repo: string, argv: string[]): string[] =>
 /** A step's workspace dir, relative to the checkout: `@app/<app>` follows the revision's layout. */
 export const resolveAppDir = (repo: string, dir: string): string =>
     dir.startsWith('@app/') ? path.relative(repo, appPackage(repo, dir.slice(5)).dir) : dir;
-export const hasScript = (repo: string, dir: string, script: string): boolean => {
-    try {
-        const pkg = JSON.parse(fs.readFileSync(path.join(repo, dir, 'package.json'), 'utf8')) as {
-            scripts?: Record<string, string>;
-        };
-
-        return !!pkg.scripts?.[script];
-    } catch {
-        return false;
-    }
-};
+export const hasScript = (repo: string, dir: string, script: string): boolean =>
+    !!tryReadJsonFile(PackageJsonSchema, path.join(repo, dir, 'package.json'))?.scripts?.[script];
 /**
  * The message-system config the app bundles is gitignored output generated from the tracked config.v1.json: without
  * this a build ships whatever the last local build produced. sign-config (with the development key, like CI) or the

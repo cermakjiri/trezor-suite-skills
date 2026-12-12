@@ -461,6 +461,9 @@ describe('the emulator between sessions', () => {
             r.out,
             'newest firmware releases (2-latest): T3T1 2.13.1\nemulator-press-yes ok "emulator-press-yes"\n',
         );
+        const bad = await finished(process.execPath, [TENV_TS, 'ws', '{"notType":1}'], { env: b.env });
+        assert.equal(bad.code, 2, bad.out);
+        assert.match(bad.out, /not a JSON command: type:/);
     });
 
     test('tenv.sh up accepts --repo (and TENV_SUITE_REPO) from a non-suite repo while binding the lease to cwd', async () => {

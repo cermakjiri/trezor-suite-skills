@@ -68,8 +68,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
 import { errorCode, errorMessage } from './errors.ts';
+import { tryReadJsonFile } from './parse.ts';
 import { noteUse } from './session.ts';
 
 // ------------------------------------------------------------------ environment
@@ -79,13 +81,6 @@ export const perfAbHome = (): string =>
 export const home = perfAbHome;
 
 const exists = (p: string): boolean => fs.existsSync(p);
-const tryJson = (file: string): unknown => {
-    try {
-        return JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-        return null;
-    }
-};
 const rand = (): string => Math.random().toString(36).slice(2, 8);
 const hhmmss = (t: number): string => new Date(t).toTimeString().slice(0, 8);
 const article = (word: string): string => (/^[aeiou]/.test(word) ? 'an' : 'a');
@@ -188,18 +183,35 @@ const orderText = (want: string, holding: string): string =>
 const HEARTBEAT_MS = 20000;
 const TICKET_STALE_MS = 180000;
 
-export interface TicketData {
-    pid: number;
+export const TicketDataSchema = z.looseObject({
+    pid: z.number(),
+    kind: z.exactOptional(z.string()),
+    run: z.exactOptional(z.string()),
+    label: z.exactOptional(z.string()),
+    requestedAt: z.exactOptional(z.string()),
+    heartbeatAt: z.exactOptional(z.string()),
+    acquiredAt: z.exactOptional(z.string()),
+    leaseKey: z.exactOptional(z.string()),
+});
+export type TicketData = z.infer<typeof TicketDataSchema>;
+export type Ticket = TicketData & { id: string };
+
+export const CloneUserSchema = z.looseObject({
+    pid: z.number(),
+    start: z.exactOptional(z.number()),
+    since: z.exactOptional(z.string()),
+    kind: z.exactOptional(z.string()),
+    label: z.exactOptional(z.string()),
+    run: z.exactOptional(z.string()),
+    work: z.exactOptional(z.string()),
+});
+export type CloneUser = z.infer<typeof CloneUserSchema>;
+export interface CloneUserInfo {
     kind?: string;
-    run?: string;
     label?: string;
-    requestedAt?: string;
-    heartbeatAt?: string;
-    acquiredAt?: string;
+    run?: string;
+    work?: string;
     [key: string]: unknown;
-}
-export interface Ticket extends TicketData {
-    id: string;
 }
 export interface WaitInfo {
     ahead: number;
@@ -227,7 +239,7 @@ export const queue = (name: string): Ticket[] => {
     const live: Ticket[] = [];
     for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.json'))) {
         const file = path.join(dir, f);
-        const t = tryJson(file) as TicketData | null;
+        const t = tryReadJsonFile(TicketDataSchema, file);
         // a ticket being written reads as null for an instant: young files are kept
         const young = (() => {
             try {
@@ -961,11 +973,17 @@ export interface LockStatus {
     queues: Record<string, Ticket[]>;
 }
 export const lockStatus = (): LockStatus => {
-    const leases = {} as LockStatus['leases'];
-    for (const spec of Object.values(LEASES)) {
+    const leaseEntry = (name: Bridged): LockStatus['leases'][Bridged] => {
+        const spec = LEASES[name];
         const s = inspectLease(spec.path());
-        leases[spec.name] = { path: spec.path(), state: s, holder: ownerText(s), stale: staleReason(s) };
-    }
+
+        return { path: spec.path(), state: s, holder: ownerText(s), stale: staleReason(s) };
+    };
+    const leases: LockStatus['leases'] = {
+        machine: leaseEntry('machine'),
+        emulator: leaseEntry('emulator'),
+        cdp: leaseEntry('cdp'),
+    };
     const queues: Record<string, Ticket[]> = {};
     const root = path.join(perfAbHome(), 'locks');
     if (exists(root)) {
@@ -1013,11 +1031,12 @@ export const cloneOf = (p: string | null | undefined): string | null => {
 };
 const usersDir = (clone: string): string => path.join(clone, '.perf-ab-users');
 /** Registers `pid` as serving a clone's build, with its start time (a reused pid is nobody's). */
-export const markCloneUser = (clone: string, pid: number, info: Record<string, unknown> = {}): void => {
+export const markCloneUser = (clone: string, pid: number, info: CloneUserInfo = {}): void => {
     fs.mkdirSync(usersDir(clone), { recursive: true });
+    const start = startTimeOf(pid);
     fs.writeFileSync(
         path.join(usersDir(clone), `${pid}.json`),
-        JSON.stringify({ pid, start: startTimeOf(pid) ?? undefined, since: new Date().toISOString(), ...info }),
+        JSON.stringify({ pid, ...(start !== null ? { start } : {}), since: new Date().toISOString(), ...info }),
     );
     noteUse(clone);
 };
@@ -1026,7 +1045,7 @@ export const unmarkCloneUser = (clone: string, pid: number): void => {
     noteUse(clone);
 };
 /** Register this process as serving a clone's build; returns release(). */
-export const useClone = (clone: string | null | undefined, info: Record<string, unknown> = {}): (() => void) => {
+export const useClone = (clone: string | null | undefined, info: CloneUserInfo = {}): (() => void) => {
     if (!clone) return () => {};
     markCloneUser(clone, process.pid, info);
     const drop = (): void => unmarkCloneUser(clone, process.pid);
@@ -1038,16 +1057,16 @@ export const useClone = (clone: string | null | undefined, info: Record<string, 
     };
 };
 /** Live processes serving a clone's build (dead entries are removed). */
-export const cloneUsers = (clone: string | null | undefined): Ticket[] => {
+export const cloneUsers = (clone: string | null | undefined): CloneUser[] => {
     const dir = clone && usersDir(clone);
     if (!dir || !exists(dir)) return [];
     const { atime, mtime } = fs.statSync(dir);
     let purged = false;
-    const out: Ticket[] = [];
+    const out: CloneUser[] = [];
     for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.json'))) {
-        const u = tryJson(path.join(dir, f)) as Ticket | null;
+        const u = tryReadJsonFile(CloneUserSchema, path.join(dir, f));
         if (u?.pid === process.pid) continue;
-        if (!u || !holderRuns(u.pid, typeof u.start === 'number' ? u.start : undefined)) {
+        if (!u || !holderRuns(u.pid, u.start)) {
             fs.rmSync(path.join(dir, f), { force: true });
             purged = true;
             continue;
