@@ -1,0 +1,58 @@
+[
+  {
+    "query": "work on these runtime perf issues #31123 and #31124, fix, profile and record them in one draft PR",
+    "should_trigger": true
+  },
+  {
+    "query": "fix and profile trezor-suite issue #32401 — the transaction reducer does O(n^2) spread in reduce",
+    "should_trigger": true
+  },
+  {
+    "query": "same workflow for #32405, add it to the PR",
+    "should_trigger": true
+  },
+  {
+    "query": "take these three selector re-render issues from issue link to an evidenced draft PR without stopping for questions",
+    "should_trigger": true
+  },
+  {
+    "query": "fix, measure and record this slow desktop boot regression issue #34100",
+    "should_trigger": true
+  },
+  {
+    "query": "handle this perf task end to end: check if #33010 is still relevant, fix it, gather usual n before profiling, and attach UI clips",
+    "should_trigger": true
+  },
+  {
+    "query": "run perf-code-splitting for issue #28910 — lazy load @blockaid/client",
+    "should_trigger": false
+  },
+  {
+    "query": "lazy load the coinjoin library to reduce initial bundle size (#28882)",
+    "should_trigger": false
+  },
+  {
+    "query": "profile PR 35120 against develop on the account switch scenario",
+    "should_trigger": false
+  },
+  {
+    "query": "record before and after UI clips of my current branch",
+    "should_trigger": false
+  },
+  {
+    "query": "measure how much PR 35200 changes web and desktop bundle bytes",
+    "should_trigger": false
+  },
+  {
+    "query": "write Playwright e2e tests for PR 36028 and verify them on base and PR builds",
+    "should_trigger": false
+  },
+  {
+    "query": "push my branch to PR 35504 and watch CI until green",
+    "should_trigger": false
+  },
+  {
+    "query": "do an extended code review of PR 35504 against its linked issues",
+    "should_trigger": false
+  }
+]
