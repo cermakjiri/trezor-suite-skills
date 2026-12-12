@@ -50,3 +50,56 @@ export const WorkflowStateSchema = z.object({
     running: z.exactOptional(WorkflowRunningSchema),
 });
 export type WorkflowState = z.infer<typeof WorkflowStateSchema>;
+
+// ------------------------------------------------------------------ perf-task-workflow (`work.json`'s `perf`)
+export const IssueVerdictSchema = z.enum(['pending', 'relevant', 'already-fixed', 'changed']);
+export type IssueVerdict = z.infer<typeof IssueVerdictSchema>;
+
+export const EvidenceStatusSchema = z.enum(['ok', 'stale', 'skipped']);
+export type EvidenceStatus = z.infer<typeof EvidenceStatusSchema>;
+
+export const ProfileStateSchema = z.object({
+    tool: z.exactOptional(z.string()),
+    run: z.exactOptional(z.string()),
+    revA: z.exactOptional(z.string()),
+    revB: z.exactOptional(z.string()),
+    status: EvidenceStatusSchema,
+    staleReason: z.exactOptional(z.string()),
+});
+export type ProfileState = z.infer<typeof ProfileStateSchema>;
+
+export const RecordStateSchema = z.object({
+    pair: z.exactOptional(z.string()),
+    flows: z.array(z.string()),
+    revA: z.exactOptional(z.string()),
+    revB: z.exactOptional(z.string()),
+    verdict: z.exactOptional(z.string()),
+    status: EvidenceStatusSchema,
+    staleReason: z.exactOptional(z.string()),
+});
+export type RecordState = z.infer<typeof RecordStateSchema>;
+
+export const IssueStateSchema = z.object({
+    number: z.int().min(1),
+    verdict: IssueVerdictSchema,
+    fixedBy: z.exactOptional(z.string()),
+    commit: z.exactOptional(z.string()),
+    subject: z.exactOptional(z.string()),
+    behaviourDiff: z.exactOptional(z.string()),
+    profile: z.exactOptional(ProfileStateSchema),
+    record: z.exactOptional(RecordStateSchema),
+});
+export type IssueState = z.infer<typeof IssueStateSchema>;
+
+export const PerfWorkflowStateSchema = z.object({
+    v: z.literal(1),
+    from: z.string(),
+    base: z.string(),
+    branch: z.string(),
+    pr: z.exactOptional(z.int().min(1)),
+    prUrl: z.exactOptional(z.string()),
+    issues: z.array(IssueStateSchema),
+    decisions: z.array(z.string()),
+    pending: z.array(z.string()),
+});
+export type PerfWorkflowState = z.infer<typeof PerfWorkflowStateSchema>;

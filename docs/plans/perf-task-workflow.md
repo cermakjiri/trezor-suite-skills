@@ -204,9 +204,9 @@ upgrades** (`--key`, `prettier` + conditional `react-compiler:check`, `patch-bod
      `pnpm check:skills`). Mention `pr-deliver` and `suite-perf-ab`/`record-changes` clearly without bloating.
    - **Shared environment**: link `references/shared/environment.md` (via the `references/shared` symlink) for locks,
      `suite-tenv`, `:21328`, `:9222`, and the shared build cache.
-   - **Fix `check:links` paths**: replace bare `` `references/workflow-details.md` ``, `` `rig/fnbench.mjs` ``, and
+   - **Fix `check:links` paths**: replace bare `` `references/workflow-details.md` ``, `` `rig/fnbench.ts` ``, and
      `` `assets/ui-check-comment.md` `` with `~/.claude/skills/suite-perf-ab/references/workflow-details.md`,
-     `~/.claude/skills/suite-perf-ab/rig/fnbench.mjs`, and
+     `~/.claude/skills/suite-perf-ab/rig/fnbench.ts`, and
      `~/.claude/skills/record-changes/assets/ui-check-comment.md`.
    - **Harness-agnostic phrasing**: replace Claude-only names with capability-first phrasing ("a read-only exploring
      subagent (Claude: Explore)", "watch CI with `pr-deliver ci --wait` (or the harness's PR-watch tool, e.g. Claude:

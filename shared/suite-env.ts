@@ -51,7 +51,7 @@ import {
 import { attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { errorCode, errorMessage } from './errors.ts';
 import { formatZodError, tryReadJsonFile } from './parse.ts';
-import { WorkflowStateSchema } from './workflow-state.ts';
+import { PerfWorkflowStateSchema, WorkflowStateSchema } from './workflow-state.ts';
 import {
     LEASES,
     type Ticket,
@@ -184,8 +184,8 @@ export const WorkSchema = z.object({
     ),
     /** pr-e2e-workflow's options and checkpoints */
     workflow: z.exactOptional(WorkflowStateSchema),
-    /** perf-task-workflow's per-issue state and evidence SHAs: shared/perf-workflow.ts owns and checks it */
-    perf: z.exactOptional(z.unknown()),
+    /** perf-task-workflow's per-issue state and evidence SHAs */
+    perf: z.exactOptional(PerfWorkflowStateSchema),
     /** the checkout suite-states reads the states from, once a command of this WORK was given one (--suite) */
     suite: z.exactOptional(z.string()),
 });

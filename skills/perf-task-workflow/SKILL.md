@@ -35,7 +35,7 @@ every shared concern to existing `suite-skills` skills (reachable under `~/.clau
 - **Environment, locks, build cache, ports (`:9222`, `:21328`)**: [references/shared/environment.md](references/shared/environment.md)
 - **Structured state & SHA sync (`$W/work.json`)**: `scripts/perf-task-workflow.sh` (`init`, `issue`, `sync`, `status`)
 - **Check, push, keyed PR comments, live body patches, CI**: `pr-deliver` (`~/.claude/skills/pr-deliver/scripts/pr-deliver.sh`)
-- **Profiling**: `suite-perf-ab` (`~/.claude/skills/suite-perf-ab/rig/fnbench.mjs`, page rig, `~/.claude/skills/suite-perf-ab/rig/boot.mjs`) and `suite-bundle-ab` (`~/.claude/skills/suite-bundle-ab/scripts/ab.sh`)
+- **Profiling**: `suite-perf-ab` (`~/.claude/skills/suite-perf-ab/rig/fnbench.ts`, page rig, `~/.claude/skills/suite-perf-ab/rig/boot.ts`) and `suite-bundle-ab` (`~/.claude/skills/suite-bundle-ab/scripts/ab.sh`)
 - **UI recording & synthetic states**: `record-changes` (`~/.claude/skills/record-changes/scripts/rc.sh`) and `suite-states` (`~/.claude/skills/suite-states/scripts/suite-states.sh`)
 - **Selector discovery, store inspection & action/request counts**: `suite-drive` (`~/.claude/skills/suite-drive/scripts/suite-drive.sh`) and `suite-env` (`~/.claude/skills/suite-env/scripts/suite-env.sh`, `~/.claude/skills/suite-env/scripts/tenv.sh`)
 - **Templates for everything written or posted**: `references/templates.md`
@@ -242,19 +242,19 @@ Write the named cases down, usual first, before any timing.
 
 **b. Pick the tool by what the change touches.**
 
-| What the change touches                                                                                  | Tool                                                                                                                                         |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Function, reducer, selector, util, worker, connect, or desktop main process whose cost scales with input | `~/.claude/skills/suite-perf-ab/rig/fnbench.mjs` (`--run=<task>-i<issue>`)                                                                   |
-| User-visible interaction: renders, commits, layout, input delay, memory, IndexedDB                       | `suite-perf-ab` page rig (`~/.claude/skills/suite-perf-ab/rig/revs.mjs`, `build.mjs`, `plan.mjs`, `aggregate.mjs`, `report.mjs`, `attr.mjs`) |
-| Desktop startup / boot milestones                                                                        | `~/.claude/skills/suite-perf-ab/rig/boot.mjs`                                                                                                |
-| Web cold load or bundle bytes shipped                                                                    | `~/.claude/skills/suite-bundle-ab/scripts/ab.sh` (`--load` for cold load)                                                                    |
+| What the change touches                                                                                  | Tool                                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Function, reducer, selector, util, worker, connect, or desktop main process whose cost scales with input | `~/.claude/skills/suite-perf-ab/rig/fnbench.ts` (`--run=<task>-i<issue>`)                                                              |
+| User-visible interaction: renders, commits, layout, input delay, memory, IndexedDB                       | `suite-perf-ab` page rig (`~/.claude/skills/suite-perf-ab/rig/revs.ts`, `build.ts`, `plan.ts`, `aggregate.ts`, `report.ts`, `attr.ts`) |
+| Desktop startup / boot milestones                                                                        | `~/.claude/skills/suite-perf-ab/rig/boot.ts`                                                                                           |
+| Web cold load or bundle bytes shipped                                                                    | `~/.claude/skills/suite-bundle-ab/scripts/ab.sh` (`--load` for cold load)                                                              |
 
-Always use `fnbench.mjs`, never a hand-written harness: it isolates module instances and inputs per
+Always use `fnbench.ts`, never a hand-written harness: it isolates module instances and inputs per
 variant, runs `A/A` and `2x` controls, and compares outputs before timing.
 
 **Unattended defaults for `suite-perf-ab`:**
 
-- An `fnbench`-only run skips page-rig steps (`revs.mjs`, `build.mjs`, scenarios, HTML report): it
+- An `fnbench`-only run skips page-rig steps (`revs.ts`, `build.ts`, scenarios, HTML report): it
   needs the config, a `--dry` run, the run (`--run=<task>-i<issue>` so each issue stays separate and
   preserved under `$PERF_AB_HOME/runs/`), and the table.
 - Context-check stops in `suite-perf-ab` do not pause this workflow because state lives on disk.

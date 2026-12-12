@@ -51,9 +51,21 @@ describe('perf-task-workflow state CLI', () => {
         const work = path.join(root, 'work-coexist');
         const log = () => undefined;
 
+        const workflowStub = {
+            v: 1 as const,
+            pr: 99,
+            from: repo,
+            targets: ['web' as const],
+            models: ['T3W1' as const],
+            repeat: 1,
+            push: false,
+            comment: false,
+            tests: [],
+            steps: {},
+        };
         suiteEnv.updateWork(work, repo, w => {
             w.sides.base = { sha: 'a'.repeat(40), profile: 'plain' };
-            w.workflow = { v: 1, marker: 'keep-me' };
+            w.workflow = workflowStub;
         });
 
         await perf.init({
@@ -83,7 +95,7 @@ describe('perf-task-workflow state CLI', () => {
         const w = suiteEnv.readWork(work);
         assert.ok(w);
         assert.deepEqual(w.sides.base, { sha: 'a'.repeat(40), profile: 'plain' });
-        assert.deepEqual(w.workflow, { v: 1, marker: 'keep-me' });
+        assert.deepEqual(w.workflow, workflowStub);
 
         const s = perf.readPerfState(work);
         assert.equal(s.pr, 35504);
@@ -136,12 +148,12 @@ describe('perf-task-workflow state CLI', () => {
 
         const before = perf.readPerfState(work);
         assert.equal(before.issues[0]?.commit, sha1);
-        assert.equal(before.issues[0]?.profile?.revA, base);
-        assert.equal(before.issues[0]?.profile?.revB, sha1);
-        assert.equal(before.issues[0]?.record?.revA, base);
-        assert.equal(before.issues[0]?.record?.revB, sha1);
+        assert.equal(before.issues[0].profile?.revA, base);
+        assert.equal(before.issues[0].profile.revB, sha1);
+        assert.equal(before.issues[0].record?.revA, base);
+        assert.equal(before.issues[0].record.revB, sha1);
         assert.equal(before.issues[1]?.profile?.revA, sha1);
-        assert.equal(before.issues[1]?.profile?.revB, sha2);
+        assert.equal(before.issues[1].profile.revB, sha2);
 
         // clean sync reports nothing changed
         assert.deepEqual(perf.sync({ work, log }), []);
@@ -171,12 +183,12 @@ describe('perf-task-workflow state CLI', () => {
 
         const afterSync = perf.readPerfState(work);
         assert.equal(afterSync.issues[0]?.commit, newSha1);
-        assert.equal(afterSync.issues[0]?.profile?.status, 'stale');
-        assert.equal(afterSync.issues[0]?.record?.status, 'stale');
+        assert.equal(afterSync.issues[0].profile?.status, 'stale');
+        assert.equal(afterSync.issues[0].record?.status, 'stale');
         assert.equal(afterSync.issues[1]?.commit, newSha2);
-        assert.equal(afterSync.issues[1]?.profile?.status, 'stale');
+        assert.equal(afterSync.issues[1].profile?.status, 'stale');
         // skipped evidence stays skipped even when the commit moves
-        assert.equal(afterSync.issues[1]?.record?.status, 'skipped');
+        assert.equal(afterSync.issues[1].record?.status, 'skipped');
         assert.equal(perf.staleEntries(afterSync).length, 3);
 
         // re-recording fresh evidence refreshes revA/revB to the new commit and clears stale status
@@ -191,10 +203,10 @@ describe('perf-task-workflow state CLI', () => {
         assert.deepEqual(perf.sync({ work, log }), []);
         const refreshed = perf.readPerfState(work);
         assert.equal(refreshed.issues[0]?.profile?.status, 'ok');
-        assert.equal(refreshed.issues[0]?.profile?.revB, newSha1);
-        assert.equal(refreshed.issues[0]?.profile?.revA, base);
-        assert.equal(refreshed.issues[0]?.record?.status, 'ok');
-        assert.equal(refreshed.issues[0]?.record?.revB, newSha1);
+        assert.equal(refreshed.issues[0].profile.revB, newSha1);
+        assert.equal(refreshed.issues[0].profile.revA, base);
+        assert.equal(refreshed.issues[0].record?.status, 'ok');
+        assert.equal(refreshed.issues[0].record.revB, newSha1);
     });
 
     test('sync flags evidence stale when an issue commit disappears from branch history', () => {
@@ -213,11 +225,11 @@ describe('perf-task-workflow state CLI', () => {
             changes.map(c => c.kind),
             ['commit-missing', 'profile-stale', 'record-stale'],
         );
-        assert.equal(issues[0]?.profile?.status, 'stale');
-        assert.equal(issues[0]?.record?.status, 'stale');
+        assert.equal(issues[0]?.profile.status, 'stale');
+        assert.equal(issues[0].record.status, 'stale');
     });
 
-    test('renderStatusMarkdown combines perf state, keyed deliver comments, and stale warnings', async () => {
+    test('renderStatusMarkdown combines perf state, keyed deliver comments, and stale warnings', () => {
         const { repo } = repoAt('status');
         const work = path.join(root, 'work-status');
         const state: Awaited<ReturnType<typeof perf.init>> = {

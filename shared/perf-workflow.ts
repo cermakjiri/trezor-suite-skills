@@ -35,8 +35,19 @@ import { parseArgs } from 'node:util';
 
 import { DEFAULT_COMMENT_KEY, type DeliverState, readState as readDeliverState } from './deliver.ts';
 import { checkoutHere } from './e2e-run.ts';
-import { isObj, isStr, isStrs } from './guards.ts';
+import { errorMessage } from './errors.ts';
 import { checkWork, readWork, updateWork } from './suite-env.ts';
+import {
+    type EvidenceStatus,
+    EvidenceStatusSchema,
+    type IssueState,
+    type IssueVerdict,
+    IssueVerdictSchema,
+    type PerfWorkflowState,
+    PerfWorkflowStateSchema,
+    type ProfileState,
+    type RecordState,
+} from './workflow-state.ts';
 import {
     PrepError,
     gitFetch,
@@ -51,110 +62,30 @@ import {
     yarnInstall,
 } from './worktree.ts';
 
+export {
+    type EvidenceStatus,
+    EvidenceStatusSchema,
+    type IssueState,
+    type IssueVerdict,
+    IssueVerdictSchema,
+    type PerfWorkflowState,
+    PerfWorkflowStateSchema,
+    type ProfileState,
+    type RecordState,
+};
+
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const short = (sha: string | undefined): string => (sha ? sha.slice(0, 10) : '–');
 
 // ------------------------------------------------------------------ state (work.json's `perf`)
-export type IssueVerdict = 'pending' | 'relevant' | 'already-fixed' | 'changed';
-export type EvidenceStatus = 'ok' | 'stale' | 'skipped';
-
-export interface ProfileState {
-    tool?: string;
-    run?: string;
-    revA?: string;
-    revB?: string;
-    status: EvidenceStatus;
-    staleReason?: string;
-}
-
-export interface RecordState {
-    pair?: string;
-    flows: string[];
-    revA?: string;
-    revB?: string;
-    verdict?: string;
-    status: EvidenceStatus;
-    staleReason?: string;
-}
-
-export interface IssueState {
-    number: number;
-    verdict: IssueVerdict;
-    fixedBy?: string;
-    commit?: string;
-    subject?: string;
-    behaviourDiff?: string;
-    profile?: ProfileState;
-    record?: RecordState;
-}
-
-export interface PerfWorkflowState {
-    v: 1;
-    from: string;
-    base: string;
-    branch: string;
-    pr?: number;
-    prUrl?: string;
-    issues: IssueState[];
-    decisions: string[];
-    pending: string[];
-}
-
-const VERDICTS = new Set<string>(['pending', 'relevant', 'already-fixed', 'changed']);
-const EVIDENCE_STATUSES = new Set<string>(['ok', 'stale', 'skipped']);
-const optStr = (v: unknown): boolean => v === undefined || isStr(v);
-const isVerdict = (v: unknown): v is IssueVerdict => isStr(v) && VERDICTS.has(v);
-const isEvidenceStatus = (v: unknown): v is EvidenceStatus => isStr(v) && EVIDENCE_STATUSES.has(v);
-
-const isProfile = (v: unknown): v is ProfileState =>
-    isObj(v) &&
-    optStr(v.tool) &&
-    optStr(v.run) &&
-    optStr(v.revA) &&
-    optStr(v.revB) &&
-    isEvidenceStatus(v.status) &&
-    optStr(v.staleReason);
-
-const isRecord = (v: unknown): v is RecordState =>
-    isObj(v) &&
-    optStr(v.pair) &&
-    isStrs(v.flows) &&
-    optStr(v.revA) &&
-    optStr(v.revB) &&
-    optStr(v.verdict) &&
-    isEvidenceStatus(v.status) &&
-    optStr(v.staleReason);
-
-const isIssue = (v: unknown): v is IssueState =>
-    isObj(v) &&
-    Number.isInteger(v.number) &&
-    (v.number as number) > 0 &&
-    isVerdict(v.verdict) &&
-    optStr(v.fixedBy) &&
-    optStr(v.commit) &&
-    optStr(v.subject) &&
-    optStr(v.behaviourDiff) &&
-    (v.profile === undefined || isProfile(v.profile)) &&
-    (v.record === undefined || isRecord(v.record));
-
-export const isPerfState = (v: unknown): v is PerfWorkflowState =>
-    isObj(v) &&
-    v.v === 1 &&
-    isStr(v.from) &&
-    isStr(v.base) &&
-    isStr(v.branch) &&
-    (v.pr === undefined || (Number.isInteger(v.pr) && (v.pr as number) > 0)) &&
-    optStr(v.prUrl) &&
-    Array.isArray(v.issues) &&
-    v.issues.every(isIssue) &&
-    isStrs(v.decisions) &&
-    isStrs(v.pending);
+const isVerdict = (v: unknown): v is IssueVerdict => IssueVerdictSchema.safeParse(v).success;
+const isEvidenceStatus = (v: unknown): v is EvidenceStatus => EvidenceStatusSchema.safeParse(v).success;
+export const isPerfState = (v: unknown): v is PerfWorkflowState => PerfWorkflowStateSchema.safeParse(v).success;
 
 export const readPerfState = (work: string): PerfWorkflowState => {
     const w = readWork(work);
     if (w?.perf === undefined) throw new PrepError(`no perf state in ${work}: perf-task-workflow init first`, 2);
-    if (!isPerfState(w.perf)) throw new PrepError(`${work}/work.json has a perf entry this file did not write`, 1);
 
     return w.perf;
 };
@@ -162,12 +93,13 @@ export const readPerfState = (work: string): PerfWorkflowState => {
 const savePerfState = (work: string, repo: string, fn: (s: PerfWorkflowState) => void): PerfWorkflowState => {
     let out: PerfWorkflowState | undefined;
     updateWork(work, repo, w => {
-        if (!isPerfState(w.perf)) throw new PrepError(`${work}/work.json lost its perf state`, 1);
+        if (w.perf === undefined) throw new PrepError(`${work}/work.json lost its perf state`, 1);
         fn(w.perf);
         out = w.perf;
     });
+    if (out === undefined) throw new PrepError(`${work}/work.json lost its perf state`, 1);
 
-    return out as PerfWorkflowState;
+    return out;
 };
 
 const parseIssues = (raw: string): number[] => {
@@ -521,7 +453,7 @@ export const updateIssue = (o: IssueUpdate): IssueState => {
         if (o.behaviourDiff !== undefined) item.behaviourDiff = o.behaviourDiff;
 
         const parentOfCommit = (): string | undefined =>
-            item?.commit
+            item.commit
                 ? (gitTry(['rev-parse', '--verify', `${item.commit}~1^{commit}`], s.from) ?? undefined)
                 : undefined;
 
@@ -541,7 +473,11 @@ export const updateIssue = (o: IssueUpdate): IssueState => {
             else if ((!p.revB || refreshRevs) && item.commit) p.revB = item.commit;
             if (o.profileRevA !== undefined)
                 p.revA = gitTry(['rev-parse', '--verify', `${o.profileRevA}^{commit}`], s.from) ?? o.profileRevA;
-            else if ((!p.revA || refreshRevs) && item.commit) p.revA = parentOfCommit();
+            else if ((!p.revA || refreshRevs) && item.commit) {
+                const parent = parentOfCommit();
+                if (parent !== undefined) p.revA = parent;
+                else delete p.revA;
+            }
             if (o.profileStatus !== undefined) p.status = o.profileStatus;
             else if (refreshRevs) p.status = 'ok';
             if (p.status !== 'stale') delete p.staleReason;
@@ -567,7 +503,11 @@ export const updateIssue = (o: IssueUpdate): IssueState => {
             else if ((!r.revB || refreshRevs) && item.commit) r.revB = item.commit;
             if (o.recordRevA !== undefined)
                 r.revA = gitTry(['rev-parse', '--verify', `${o.recordRevA}^{commit}`], s.from) ?? o.recordRevA;
-            else if ((!r.revA || refreshRevs) && item.commit) r.revA = parentOfCommit();
+            else if ((!r.revA || refreshRevs) && item.commit) {
+                const parent = parentOfCommit();
+                if (parent !== undefined) r.revA = parent;
+                else delete r.revA;
+            }
             if (o.recordVerdict !== undefined) r.verdict = o.recordVerdict;
             if (o.recordStatus !== undefined) r.status = o.recordStatus;
             else if (refreshRevs) r.status = 'ok';
@@ -580,7 +520,8 @@ export const updateIssue = (o: IssueUpdate): IssueState => {
             s.pending = mergeUnique(s.pending, o.pending ?? [], o.clearPending ?? []);
         updated = item;
     });
-    const out = updated as IssueState;
+    if (updated === undefined) throw new PrepError(`issue #${o.issue} was not updated`, 1);
+    const out = updated;
     log(`#${out.number}: verdict=${out.verdict}${out.commit ? ` commit=${short(out.commit)}` : ''}`);
 
     return out;
@@ -754,14 +695,14 @@ export const main = async (argv: string[]): Promise<number> => {
             },
         });
     } catch (e) {
-        console.error(`${(e as Error).message}\n${USAGE}`);
+        console.error(`${errorMessage(e)}\n${USAGE}`);
 
         return 2;
     }
     const { values: o, positionals } = parsed;
     try {
         const work = checkWork(o.work);
-        switch (positionals[0]) {
+        switch (positionals[0] ?? '') {
             case 'init': {
                 const from = o.from ? path.resolve(o.from) : checkoutHere();
                 const pr = o.pr === undefined ? undefined : Number(o.pr);

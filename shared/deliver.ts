@@ -784,14 +784,14 @@ export const patchPrBody = (live: string, heading: string, content: string, agen
             if (line.trim() === target) matches.push(i);
         }
     }
-    if (matches.length === 0) throw new PrepError(`heading "${target}" not found in PR body`, 2);
+    const [start] = matches;
+    if (start === undefined) throw new PrepError(`heading "${target}" not found in PR body`, 2);
     if (matches.length > 1)
         throw new PrepError(
             `heading "${target}" matched ${matches.length} times in PR body: refusing ambiguous patch`,
             2,
         );
 
-    const start = matches[0] as number;
     let end = lines.length;
     for (let i = start + 1; i < lines.length; i += 1) {
         const lvl = headingLevels.get(i);
