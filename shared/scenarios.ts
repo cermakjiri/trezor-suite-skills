@@ -25,11 +25,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
+import { type Target, TargetSchema, prRevisions } from './builds.ts';
 import { errorMessage } from './errors.ts';
-import { isObj, isStr, isStrs } from './guards.ts';
-import { prRevisions } from './builds.ts';
-import { main as observeMain, readLines, summarize, type ObservedLine, type Summary } from './observe.ts';
+import { isObj, isStr } from './guards.ts';
+import {
+    type ObservedLine,
+    type Summary,
+    SummarySchema,
+    main as observeMain,
+    readLines,
+    summarize,
+} from './observe.ts';
+import { KebabIdSchema, formatZodError, parseJson, readJsonFile } from './parse.ts';
 import { type SuiteState, apply, loadStates, statesCheckout } from './states.ts';
 import { checkWork, quit, readWork } from './suite-env.ts';
 import { PrepError, git } from './worktree.ts';
@@ -37,42 +46,77 @@ import { PrepError, git } from './worktree.ts';
 type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 const exists = (p: string): boolean => fs.existsSync(p);
-type Target = 'web' | 'desktop';
 
 // ------------------------------------------------------------------ the scenarios file
-export interface Confirmation {
-    at: string;
-    differs: boolean;
+export const ConfirmationSchema = z.object({
+    at: z.string(),
+    differs: z.boolean(),
     /** whether that is what the scenario expects */
-    asExpected: boolean;
+    asExpected: z.boolean(),
     /** key → [base, pr] for every observed count that differs */
-    diff: Record<string, [number, number]>;
+    diff: z.record(z.string(), z.tuple([z.number(), z.number()])),
     /** selector → [base, pr] for every watched text that differs */
-    text?: Record<string, [string, string]>;
-}
-export interface Scenario {
-    id: string;
-    title: string;
+    text: z.exactOptional(z.record(z.string(), z.tuple([z.string(), z.string()]))),
+});
+export type Confirmation = z.infer<typeof ConfirmationSchema>;
+
+const OBSERVED = ['actions', 'mock', 'state', 'text'] as const;
+
+export const ScenarioObserveSchema = z
+    .object({
+        actions: z.exactOptional(z.array(z.string())),
+        mock: z.exactOptional(z.array(z.string())),
+        state: z.exactOptional(z.array(z.string())),
+        text: z.exactOptional(z.array(z.string())),
+    })
+    .refine(o => OBSERVED.some(k => (o[k]?.length ?? 0) > 0), {
+        message: `at least one of ${OBSERVED.join(', ')}`,
+    });
+
+export const ScenarioSchema = z.object({
+    id: KebabIdSchema,
+    title: z.string().refine(s => s.trim().length > 0, 'non-empty'),
     /** the changed files or functions it exercises */
-    covers: string[];
-    state: string;
-    mode: 'seed' | 'device';
-    targets: Target[];
+    covers: z.array(z.string()).min(1, 'what of the diff it exercises'),
+    state: z.string(),
+    mode: z.enum(['seed', 'device']),
+    targets: z.array(TargetSchema).min(1, 'web and/or desktop'),
     /** what to do once the state is applied, in words: the agent drives it */
-    steps: string[];
+    steps: z.array(z.string()).min(1),
     /** text: the visible text of these elements (`@test-id` or a CSS selector) when the steps are done */
-    observe: { actions?: string[]; mock?: string[]; state?: string[]; text?: string[] };
-    expect: { base: string; pr: string };
+    observe: ScenarioObserveSchema,
+    expect: z.object({ base: z.string(), pr: z.string() }),
     /** false for a control: a flow the PR must leave as it was (default true) */
-    expectDifference?: boolean;
-    existingTests?: string[];
-    confirmed?: Partial<Record<Target, Confirmation>>;
-}
-export interface ScenariosFile {
-    v: 1;
-    pr: number;
-    scenarios: Scenario[];
-}
+    expectDifference: z.exactOptional(z.boolean()),
+    existingTests: z.exactOptional(z.array(z.string())),
+    confirmed: z.exactOptional(z.partialRecord(TargetSchema, ConfirmationSchema)),
+});
+export type Scenario = z.infer<typeof ScenarioSchema>;
+
+export const ScenariosFileSchema = z
+    .object({
+        v: z.literal(1),
+        pr: z.int(),
+        scenarios: z.array(ScenarioSchema),
+    })
+    .superRefine((f, ctx) => {
+        const seen = new Set<string>();
+        for (const s of f.scenarios) {
+            if (seen.has(s.id)) {
+                ctx.addIssue({ code: 'custom', message: `id ${s.id} twice` });
+                break;
+            }
+            seen.add(s.id);
+        }
+    });
+export type ScenariosFile = z.infer<typeof ScenariosFileSchema>;
+
+const GhPrContextSchema = z.object({
+    title: z.exactOptional(z.string()),
+    body: z.exactOptional(z.string()),
+});
+const SummaryFileSchema = z.object({ summary: SummarySchema });
+
 export const SCENARIO_SHAPE = `{ "v": 1, "pr": <number>, "scenarios": [{
   "id": "kebab-case", "title": "what the user does and sees", "covers": ["changed file or function"],
   "state": "<suite-states name>", "mode": "seed" | "device", "targets": ["web", "desktop"],
@@ -82,32 +126,11 @@ export const SCENARIO_SHAPE = `{ "v": 1, "pr": <number>, "scenarios": [{
   "expect": { "base": "what base does", "pr": "what the PR does" }, "expectDifference": true (false for a control),
   "existingTests": ["suite/e2e/... or unit test files that cover it already"] }] }`;
 
-const OBSERVED = ['actions', 'mock', 'state', 'text'];
-
 /** Why a scenario is not one this skill can run, or null. */
 export const scenarioProblem = (v: unknown, i: number): string | null => {
-    const at = `scenarios[${i}]`;
-    if (!isObj(v)) return `${at}: not an object`;
-    if (!isStr(v.id) || !/^[a-z0-9-]+$/.test(v.id)) return `${at}.id: kebab-case`;
-    if (!isStr(v.title) || !v.title.trim()) return `${v.id}.title`;
-    if (!isStrs(v.covers) || !v.covers.length) return `${v.id}.covers: what of the diff it exercises`;
-    if (!isStr(v.state)) return `${v.id}.state: a suite-states name`;
-    if (v.mode !== 'seed' && v.mode !== 'device') return `${v.id}.mode: seed or device`;
-    if (!isStrs(v.targets) || !v.targets.length || !v.targets.every(t => t === 'web' || t === 'desktop'))
-        return `${v.id}.targets: web and/or desktop`;
-    if (!isStrs(v.steps) || !v.steps.length) return `${v.id}.steps`;
-    const o = v.observe;
-    if (
-        !isObj(o) ||
-        !OBSERVED.every(k => o[k] === undefined || isStrs(o[k])) ||
-        !OBSERVED.some(k => isStrs(o[k]) && o[k].length > 0)
-    )
-        return `${v.id}.observe: at least one of ${OBSERVED.join(', ')}`;
-    if (!isObj(v.expect) || !isStr(v.expect.base) || !isStr(v.expect.pr)) return `${v.id}.expect: base and pr`;
-    if (v.existingTests !== undefined && !isStrs(v.existingTests)) return `${v.id}.existingTests`;
-    if (v.expectDifference !== undefined && typeof v.expectDifference !== 'boolean') return `${v.id}.expectDifference`;
+    const r = ScenarioSchema.safeParse(v);
 
-    return null;
+    return r.success ? null : `scenarios[${i}]: ${formatZodError(r.error)}`;
 };
 
 const scenariosDir = (work: string): string => path.join(work, 'scenarios');
@@ -120,15 +143,10 @@ export const parseScenarios = (text: string, file: string): ScenariosFile => {
     } catch (e) {
         throw new PrepError(`${file} is not JSON: ${errorMessage(e)}`, 1);
     }
-    if (!isObj(v) || v.v !== 1 || !Number.isInteger(v.pr) || !Array.isArray(v.scenarios))
-        throw new PrepError(`${file}: not { v: 1, pr, scenarios: [...] }; the shape:\n${SCENARIO_SHAPE}`, 1);
-    const problems = v.scenarios.map(scenarioProblem).filter(isStr);
-    const ids = v.scenarios.map(s => (isObj(s) && isStr(s.id) ? s.id : ''));
-    const dup = ids.find((id, i) => id && ids.indexOf(id) !== i);
-    if (dup) problems.push(`id ${dup} twice`);
-    if (problems.length) throw new PrepError(`${file}:\n  ${problems.join('\n  ')}\nThe shape:\n${SCENARIO_SHAPE}`, 1);
+    const r = ScenariosFileSchema.safeParse(v);
+    if (!r.success) throw new PrepError(`${file}:\n  ${formatZodError(r.error)}\nThe shape:\n${SCENARIO_SHAPE}`, 1);
 
-    return v as unknown as ScenariosFile;
+    return r.data;
 };
 export const readScenarios = (work: string): ScenariosFile => {
     const f = scenariosFile(work);
@@ -313,11 +331,19 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
         cwd: repo,
         encoding: 'utf8',
     });
-    const info: unknown = view.status === 0 ? JSON.parse(view.stdout) : {};
-    const title = isObj(info) && isStr(info.title) ? info.title : '';
+    const info =
+        view.status === 0
+            ? (() => {
+                  try {
+                      return parseJson(GhPrContextSchema, view.stdout, `gh pr view ${o.pr}`);
+                  } catch {
+                      return {};
+                  }
+              })()
+            : {};
+    const title = info.title ?? '';
     // the template's part: CI bots append their own sections after a `<!-- …:START -->` marker
-    const body =
-        (isObj(info) && isStr(info.body) ? info.body : '').split(/<!--[^>]*:(?:DETAILS:)?START\s*-->/)[0] ?? '';
+    const body = (info.body ?? '').split(/<!--[^>]*:(?:DETAILS:)?START\s*-->/)[0] ?? '';
     const range = `${pr.base}..${pr.head}`;
     const files: ChangedFile[] = sh(repo, ['diff', '--numstat', range])
         .split('\n')
@@ -595,8 +621,6 @@ export const diffTexts = (base: Summary, pr: Summary, selectors: string[]): Reco
     return out;
 };
 
-const isSummaryFile = (v: unknown): v is { summary: Summary } =>
-    isObj(v) && isObj(v.summary) && isObj(v.summary.actions);
 export const compare = (o: { work: string; id: string; target: Target; log?: Log }): Confirmation => {
     const log = o.log ?? say;
     const { file, scenario } = scenarioOf(o.work, o.id);
@@ -604,10 +628,8 @@ export const compare = (o: { work: string; id: string; target: Target; log?: Log
         const f = observedFile(o.work, o.id, side, o.target);
         if (!exists(f))
             throw new PrepError(`no ${side} observation of ${o.id} on ${o.target}: explore and record it first`, 2);
-        const v: unknown = JSON.parse(fs.readFileSync(f, 'utf8'));
-        if (!isSummaryFile(v)) throw new PrepError(`${f} is not an observation this skill wrote`, 1);
 
-        return v.summary;
+        return readJsonFile(SummaryFileSchema, f).summary;
     };
     const base = read('base');
     const pr = read('pr');

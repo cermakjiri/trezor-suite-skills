@@ -33,10 +33,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
-import { isObj, isStr } from './guards.ts';
-import { type Target, parseTargets } from './builds.ts';
-import { errorMessage } from './errors.ts';
+import { type Target, TargetSchema, parseTargets } from './builds.ts';
 import {
     type RunSummary,
     type TestResult,
@@ -46,6 +45,8 @@ import {
     run,
     testFiles,
 } from './e2e-run.ts';
+import { errorMessage } from './errors.ts';
+import { readJsonFile } from './parse.ts';
 import { checkWork, readWork } from './suite-env.ts';
 import { PrepError } from './worktree.ts';
 
@@ -53,27 +54,6 @@ type Log = (line: string) => void;
 const say: Log = line => console.log(line);
 
 // ------------------------------------------------------------------ known flakes
-export interface Flake {
-    id: string;
-    title: string;
-    /** only on these models (all when absent) */
-    models?: string[];
-    targets?: Target[];
-    /** regular expressions (case-insensitive) over the failed step and the error's text; both must match */
-    step?: string;
-    message?: string;
-    doc: string;
-}
-const isFlake = (v: unknown): v is Flake =>
-    isObj(v) &&
-    isStr(v.id) &&
-    isStr(v.title) &&
-    isStr(v.doc) &&
-    (v.models === undefined || (Array.isArray(v.models) && v.models.every(isStr))) &&
-    (v.targets === undefined || (Array.isArray(v.targets) && v.targets.every(t => t === 'web' || t === 'desktop'))) &&
-    (v.step === undefined || isStr(v.step)) &&
-    (v.message === undefined || isStr(v.message)) &&
-    (v.step !== undefined || v.message !== undefined);
 const compiles = (pattern: string | undefined): boolean => {
     try {
         RegExp(pattern ?? '', 'i');
@@ -83,20 +63,33 @@ const compiles = (pattern: string | undefined): boolean => {
         return false;
     }
 };
-export const FLAKES_FILE = path.join(import.meta.dirname, 'flakes.json');
-export const loadFlakes = (file = FLAKES_FILE): Flake[] => {
-    const v: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!isObj(v) || v.v !== 1 || !Array.isArray(v.flakes))
-        throw new PrepError(`${file}: not { v: 1, flakes: [...] }`, 1);
-    for (const [i, f] of v.flakes.entries()) {
-        if (!isFlake(f))
-            throw new PrepError(`${file}: flakes[${i}] needs id, title, doc and a step or message pattern`, 1);
+export const FlakeSchema = z
+    .object({
+        id: z.string(),
+        title: z.string(),
+        /** only on these models (all when absent) */
+        models: z.exactOptional(z.array(z.string())),
+        targets: z.exactOptional(z.array(TargetSchema)),
+        /** regular expressions (case-insensitive) over the failed step and the error's text; both must match */
+        step: z.exactOptional(z.string()),
+        message: z.exactOptional(z.string()),
+        doc: z.string(),
+    })
+    .superRefine((f, ctx) => {
+        if (f.step === undefined && f.message === undefined)
+            ctx.addIssue({ code: 'custom', message: 'needs a step or message pattern' });
         if (!compiles(f.step) || !compiles(f.message))
-            throw new PrepError(`${file}: ${f.id}: a pattern is no regular expression`, 1);
-    }
+            ctx.addIssue({ code: 'custom', message: `${f.id}: a pattern is no regular expression` });
+    });
+export type Flake = z.infer<typeof FlakeSchema>;
 
-    return v.flakes as Flake[];
-};
+export const FlakesFileSchema = z.object({
+    v: z.literal(1),
+    flakes: z.array(FlakeSchema),
+});
+
+export const FLAKES_FILE = path.join(import.meta.dirname, 'flakes.json');
+export const loadFlakes = (file = FLAKES_FILE): Flake[] => readJsonFile(FlakesFileSchema, file).flakes;
 /** The known flake a failure matches, or null. */
 export const matchFlake = (
     flakes: Flake[],

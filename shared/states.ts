@@ -22,9 +22,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
-import { errorMessage } from './errors.ts';
-import { type Obj, isObj, isStr, isStrs } from './guards.ts';
 import { type BuildRecord, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import {
     type Page,
@@ -39,6 +38,8 @@ import {
     waitForDiscovery,
     waitForHydration,
 } from './drive.ts';
+import { errorMessage } from './errors.ts';
+import { KebabIdSchema, formatZodError } from './parse.ts';
 import {
     type AppState,
     type Work,
@@ -59,84 +60,63 @@ const exists = (p: string): boolean => fs.existsSync(p);
 
 // ------------------------------------------------------------------ the states
 /** trezor-suite's SuiteState (suite/e2e/support/states/suiteState.ts), as this file reads it. */
-export interface SuiteStateAccount {
-    wallet: number;
-    symbol: string;
-    descriptor: string;
-    path: string;
-    index: number;
-    accountType: string;
-}
-export interface SuiteState {
-    name: string;
-    description: string;
-    model: string;
-    deviceSetup?: { mnemonic?: string; passphrase_protection?: boolean };
-    walletPassphrases: string[];
-    networks: string[];
-    backend: { kind: 'mock'; symbol: string } | { kind: 'regtest'; fundBtc?: string } | { kind: 'real' };
-    seedAccounts?: SuiteStateAccount[];
-    syntheticAccounts?: { symbol: string; count: number };
-}
-const isAccount = (v: unknown): v is SuiteStateAccount =>
-    isObj(v) &&
-    Number.isInteger(v.wallet) &&
-    isStr(v.symbol) &&
-    isStr(v.descriptor) &&
+export const SuiteStateAccountSchema = z.object({
+    wallet: z.int(),
+    symbol: z.string(),
     // the dash separates an account key's parts (createAccountKey throws on one inside)
-    !v.descriptor.includes('-') &&
-    isStr(v.path) &&
-    Number.isInteger(v.index) &&
-    isStr(v.accountType);
-const isBackend = (v: unknown): v is SuiteState['backend'] =>
-    isObj(v) &&
-    ((v.kind === 'mock' && isStr(v.symbol)) ||
-        (v.kind === 'regtest' && (v.fundBtc === undefined || isStr(v.fundBtc))) ||
-        v.kind === 'real');
+    descriptor: z.string().refine(d => !d.includes('-'), 'a descriptor holds no dash'),
+    path: z.string(),
+    index: z.int(),
+    accountType: z.string(),
+});
+export type SuiteStateAccount = z.infer<typeof SuiteStateAccountSchema>;
+
+export const SuiteStateBackendSchema = z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('mock'), symbol: z.string() }),
+    z.object({ kind: z.literal('regtest'), fundBtc: z.exactOptional(z.string()) }),
+    z.object({ kind: z.literal('real') }),
+]);
+
+export const SuiteStateSchema = z
+    .object({
+        name: KebabIdSchema,
+        description: z.string(),
+        model: z.string(),
+        deviceSetup: z.exactOptional(
+            z.object({
+                mnemonic: z.exactOptional(z.string()),
+                passphrase_protection: z.exactOptional(z.boolean()),
+            }),
+        ),
+        walletPassphrases: z
+            .array(z.string())
+            .refine(ws => ws[0] === '', "a list starting with '' (the standard wallet)"),
+        networks: z.array(z.string()),
+        backend: SuiteStateBackendSchema,
+        seedAccounts: z.exactOptional(z.array(SuiteStateAccountSchema)),
+        syntheticAccounts: z.exactOptional(z.object({ symbol: z.string(), count: z.int().min(0).max(1000) })),
+    })
+    .superRefine((s, ctx) => {
+        const wallets = s.walletPassphrases.length;
+        for (const [i, a] of (s.seedAccounts ?? []).entries()) {
+            if (a.wallet < 0 || a.wallet >= wallets) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['seedAccounts', i, 'wallet'],
+                    message: `0 to ${wallets - 1}`,
+                });
+            }
+        }
+    });
+export type SuiteState = z.infer<typeof SuiteStateSchema>;
+
 /** Why a value is no state this file can read, or null when it is one. */
 export const stateProblem = (v: unknown): string | null => {
-    if (!isObj(v)) return 'not an object';
-    if (!isStr(v.name) || !/^[a-z0-9-]+$/.test(v.name)) return 'name: kebab-case';
-    if (!isStr(v.description)) return 'description';
-    if (!isStr(v.model)) return 'model';
-    const setup = v.deviceSetup;
-    if (
-        setup !== undefined &&
-        !(
-            isObj(setup) &&
-            (setup.mnemonic === undefined || isStr(setup.mnemonic)) &&
-            (setup.passphrase_protection === undefined || typeof setup.passphrase_protection === 'boolean')
-        )
-    )
-        return 'deviceSetup';
-    if (!isStrs(v.walletPassphrases) || v.walletPassphrases[0] !== '')
-        return "walletPassphrases: a list starting with '' (the standard wallet)";
-    const wallets = v.walletPassphrases.length;
-    if (!isStrs(v.networks)) return 'networks';
-    if (!isBackend(v.backend)) return 'backend';
-    if (v.seedAccounts !== undefined) {
-        if (!Array.isArray(v.seedAccounts)) return 'seedAccounts';
-        for (const [i, a] of v.seedAccounts.entries()) {
-            if (!isAccount(a)) return `seedAccounts[${i}] (a descriptor holds no dash)`;
-            if (a.wallet < 0 || a.wallet >= wallets) return `seedAccounts[${i}].wallet: 0 to ${wallets - 1}`;
-        }
-    }
-    const synthetic = v.syntheticAccounts;
-    if (
-        synthetic !== undefined &&
-        !(
-            isObj(synthetic) &&
-            isStr(synthetic.symbol) &&
-            Number.isInteger(synthetic.count) &&
-            Number(synthetic.count) >= 0 &&
-            Number(synthetic.count) <= 1000
-        )
-    )
-        return 'syntheticAccounts: a symbol and a count of 0 to 1000';
+    const r = SuiteStateSchema.safeParse(v);
 
-    return null;
+    return r.success ? null : formatZodError(r.error);
 };
-export const isSuiteState = (v: unknown): v is SuiteState => stateProblem(v) === null;
+export const isSuiteState = (v: unknown): v is SuiteState => SuiteStateSchema.safeParse(v).success;
 
 export const STATES_DIR = path.join('suite', 'e2e', 'support', 'states');
 export const STATES_BRANCH = 'test/e2e-named-states';
@@ -164,7 +144,7 @@ export const loadStates = async (checkout: string): Promise<SuiteState[]> => {
             const copy = path.join(tmp, file.replace(/\.ts$/, '.mts'));
             fs.copyFileSync(path.join(dir, file), copy);
             const mod: unknown = await import(pathToFileURL(copy).href);
-            const exported = isObj(mod) ? Object.values(mod) : [];
+            const exported = typeof mod === 'object' && mod !== null ? Object.values(mod) : [];
             const found = exported.filter(isSuiteState);
             if (found.length !== 1) {
                 const why = exported.map(stateProblem).find(p => p !== null) ?? 'no export';
@@ -186,7 +166,9 @@ export const loadStates = async (checkout: string): Promise<SuiteState[]> => {
 export const statesCheckout = (o: { suite?: string; work?: string; clone?: string; repo?: string }): string => {
     const w = o.work ? readWork(o.work) : null;
     const suite = o.suite ? path.resolve(o.suite) : undefined;
-    const candidates = [suite, process.env.SUITE_STATES_CHECKOUT, w?.suite, o.clone, o.repo].filter(isStr);
+    const candidates = [suite, process.env.SUITE_STATES_CHECKOUT, w?.suite, o.clone, o.repo].filter(
+        (c): c is string => typeof c === 'string',
+    );
     const found = candidates.find(c => exists(path.join(c, STATES_DIR)));
     if (!found)
         throw new PrepError(
@@ -221,8 +203,86 @@ const DEVICE_ID = 'suiteStatesDevice';
 /** `<first address>@<device id>:<instance>` in the real format; no dash, which would break account keys. */
 export const staticSessionIdOf = (wallet: number): string => `seedWallet${wallet}@${DEVICE_ID}:${wallet}`;
 
+export interface SeedDevice {
+    descriptor: { apiType: 'usb'; id: string };
+    id: string;
+    path: string;
+    label: string;
+    firmware: 'valid';
+    status: 'available';
+    mode: 'normal';
+    type: 'acquired';
+    state: { staticSessionId: string; sessionId: string; useEmptyPassphrase: boolean };
+    features: Record<string, unknown>;
+    unavailableCapabilities: Record<string, never>;
+    firmwareType: 'Universal';
+    name: string;
+    availableTranslations: never[];
+    useEmptyPassphrase: boolean;
+    remember: true;
+    connected: false;
+    available: false;
+    instance?: number;
+    ts: number;
+    buttonRequests: never[];
+    metadata: { status: 'disabled' };
+    authenticityChecks: { firmwareRevision: { success: true }; firmwareHash: { success: true } };
+    passwords: Record<string, never>;
+}
+
+export interface SeedAccount {
+    deviceState: string;
+    key: string;
+    index: number;
+    path: string;
+    descriptor: string;
+    accountType: string;
+    symbol: string;
+    networkType: 'ethereum' | 'bitcoin';
+    empty: false;
+    visible: true;
+    balance: string;
+    availableBalance: string;
+    formattedBalance: string;
+    tokens: never[];
+    history: { total: number; unconfirmed: number; tokens: number };
+    metadata: { key: string };
+    page: { index: number; size: number; total: number };
+    misc?: { nonce: string };
+    addresses?: { change: never[]; used: never[]; unused: never[] };
+    utxo?: never[];
+}
+
+export interface SeedStorage {
+    supportedNetworks: string[];
+    walletSettings: { enabledNetworks: string[] };
+    suiteSettings: {
+        settings: {
+            language: string;
+            theme: { variant: string };
+            autodetect: { language: boolean; theme: boolean };
+        };
+        flags: { initialRun: boolean; discreetModeCompleted: boolean; securityStepsHidden: boolean };
+        seenDisconnectNotificationForDeviceIds: string[];
+    };
+    analytics: {
+        enabled: boolean;
+        confirmed: boolean;
+        instanceId: string;
+        sessionId: string;
+        sessionStart: number;
+    };
+    devices: SeedDevice[];
+    accounts: SeedAccount[];
+}
+
+export interface SeedPayload {
+    storage: SeedStorage;
+    selectedDevice: SeedDevice | Record<string, never>;
+}
+
 /** A remembered, disconnected Trezor: one per wallet (a hidden wallet is another instance of the same device). */
-const deviceOf = (state: SuiteState, wallet: number): Obj => {
+const deviceOf = (state: SuiteState, wallet: number): SeedDevice => {
     const [model, name] = MODEL_NAMES[state.model] ?? ['T', 'Trezor'];
     const useEmptyPassphrase = wallet === 0;
 
@@ -273,7 +333,7 @@ const deviceOf = (state: SuiteState, wallet: number): Obj => {
         remember: true,
         connected: false,
         available: false,
-        instance: wallet === 0 ? undefined : wallet,
+        ...(wallet === 0 ? {} : { instance: wallet }),
         ts: wallet + 1,
         buttonRequests: [],
         metadata: { status: 'disabled' },
@@ -282,7 +342,7 @@ const deviceOf = (state: SuiteState, wallet: number): Obj => {
     };
 };
 
-const accountOf = (a: SuiteStateAccount): Obj => {
+const accountOf = (a: SuiteStateAccount): SeedAccount => {
     const deviceState = staticSessionIdOf(a.wallet);
     const networkType = networkTypeOf(a.symbol);
 
@@ -305,8 +365,8 @@ const accountOf = (a: SuiteStateAccount): Obj => {
         metadata: { key: a.descriptor },
         page: { index: 1, size: 25, total: 1 },
         ...(networkType === 'ethereum'
-            ? { misc: { nonce: '0' }, addresses: undefined, utxo: undefined }
-            : { misc: undefined, addresses: { change: [], used: [], unused: [] }, utxo: [] }),
+            ? { misc: { nonce: '0' } }
+            : { addresses: { change: [], used: [], unused: [] }, utxo: [] }),
     };
 };
 
@@ -335,7 +395,7 @@ export const seedAccountsOf = (state: SuiteState): SuiteStateAccount[] => {
 };
 
 /** What `suite.seed` takes for a state: its remembered devices and accounts over an onboarded profile. */
-export const seedPayload = (state: SuiteState): { storage: Obj; selectedDevice: Obj } => {
+export const seedPayload = (state: SuiteState): SeedPayload => {
     const accounts = seedAccountsOf(state);
     const devices = state.walletPassphrases.map((_, wallet) => deviceOf(state, wallet));
 
@@ -450,7 +510,7 @@ const fundRegtest = async (page: Page, btc: string, log: Log): Promise<void> => 
         page,
         `return (state.wallet.accounts ?? []).find(a => a.symbol === 'regtest')?.addresses?.unused?.[0]?.address ?? null;`,
     );
-    if (!isStr(address)) throw new PrepError('no regtest account with a fresh address to fund', 1);
+    if (typeof address !== 'string') throw new PrepError('no regtest account with a fresh address to fund', 1);
     const c = await tenvConnect(30000, () => {});
     try {
         await c.request('regtest-send-to-address', { address, btc_amount: Number(btc) });

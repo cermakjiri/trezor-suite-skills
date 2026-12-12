@@ -25,11 +25,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
+import { type BuildRecord, type Target, TargetSchema, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import { errorMessage } from './errors.ts';
-import { isObj, isStr, isStrs } from './guards.ts';
-import { type BuildRecord, type Target, find, parseTargets, repoOf, resolveRev } from './builds.ts';
 import { LEASES, rebindLease, refreshLease, withLock } from './lock.ts';
+import { MODELS, type Model, ModelSchema, readJsonLines, tryReadJsonFile } from './parse.ts';
 import { noteUse } from './session.ts';
 import {
     checkWork,
@@ -50,50 +51,116 @@ const exists = (p: string): boolean => fs.existsSync(p);
 const E2E = path.join('suite', 'e2e');
 // the step of a failure inside a hook, which the JSON reporter drops
 const STEPS_REPORTER = path.join(import.meta.dirname, 'playwright-steps-reporter.mjs');
-export const MODELS = ['T3W1', 'T3T1', 'T3B1', 'T2T1', 'T1B1'] as const;
+export { MODELS, type Model, ModelSchema };
 
 // ------------------------------------------------------------------ the report
-export interface TestResult {
-    file: string;
-    title: string;
-    project: string;
-    runs: number;
-    passed: number;
-    failed: number;
-    skipped: number;
+export const TestErrorSchema = z.object({
+    message: z.string(),
+    step: z.string().nullable(),
+    at: z.exactOptional(z.string().nullable()),
+});
+export const TestResultSchema = z.object({
+    file: z.string(),
+    title: z.string(),
+    project: z.string(),
+    runs: z.number(),
+    passed: z.number(),
+    failed: z.number(),
+    skipped: z.number(),
     /**
      * Per failed run: the first error's first line (and the locator a timed-out call waited for), the step it failed
      * in, and where it was thrown (file:line under suite/e2e). Summaries written before `at` existed lack it.
      */
-    errors: { message: string; step: string | null; at?: string | null }[];
-}
-export interface RunSummary {
-    label: string;
-    side: string;
-    sha: string;
-    target: Target;
-    models: string[];
-    repeat: number;
-    files: string[];
-    at: string;
-    exitCode: number;
-    tests: TestResult[];
-    /** a run that failed before any test (a compile error, a missing project) */
-    setupError?: string;
-}
+    errors: z.array(TestErrorSchema),
+});
+export type TestResult = z.infer<typeof TestResultSchema>;
 
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+export const RunSummarySchema = z.object({
+    label: z.string(),
+    side: z.string(),
+    sha: z.string(),
+    target: TargetSchema,
+    models: z.array(z.string()),
+    repeat: z.number(),
+    files: z.array(z.string()),
+    at: z.string(),
+    exitCode: z.number(),
+    tests: z.array(TestResultSchema),
+    /** a run that failed before any test (a compile error, a missing project) */
+    setupError: z.exactOptional(z.string()),
+});
+export type RunSummary = z.infer<typeof RunSummarySchema>;
+
+const FailedStepLineSchema = z.object({
+    project: z.exactOptional(z.string()),
+    title: z.exactOptional(z.string()),
+    startTime: z.exactOptional(z.string()),
+    workerIndex: z.exactOptional(z.unknown()),
+    step: z.string().nullable(),
+});
+
+const PlaywrightLocationSchema = z.object({ file: z.string(), line: z.number() });
+const PlaywrightErrorSchema = z.object({
+    message: z.exactOptional(z.string()),
+    location: z.exactOptional(z.unknown()),
+});
+interface PlaywrightStep {
+    title?: string;
+    error?: unknown;
+    steps?: PlaywrightStep[];
+}
+const PlaywrightStepSchema: z.ZodType<PlaywrightStep> = z.lazy(() =>
+    z.object({
+        title: z.exactOptional(z.string()),
+        error: z.exactOptional(z.unknown()),
+        steps: z.exactOptional(z.array(PlaywrightStepSchema)),
+    }),
+);
+const PlaywrightResultSchema = z.object({
+    status: z.exactOptional(z.string()),
+    startTime: z.exactOptional(z.string()),
+    workerIndex: z.exactOptional(z.unknown()),
+    errors: z.exactOptional(z.array(PlaywrightErrorSchema)),
+    error: z.exactOptional(PlaywrightErrorSchema),
+    steps: z.exactOptional(z.array(PlaywrightStepSchema)),
+});
+const PlaywrightTestSchema = z.object({
+    projectName: z.exactOptional(z.string()),
+    results: z.exactOptional(z.array(PlaywrightResultSchema)),
+});
+const PlaywrightSpecSchema = z.object({
+    title: z.exactOptional(z.string()),
+    tests: z.exactOptional(z.array(PlaywrightTestSchema)),
+});
+interface PlaywrightSuite {
+    file?: string;
+    specs?: z.infer<typeof PlaywrightSpecSchema>[];
+    suites?: PlaywrightSuite[];
+}
+const PlaywrightSuiteSchema: z.ZodType<PlaywrightSuite> = z.lazy(() =>
+    z.object({
+        file: z.exactOptional(z.string()),
+        specs: z.exactOptional(z.array(PlaywrightSpecSchema)),
+        suites: z.exactOptional(z.array(PlaywrightSuiteSchema)),
+    }),
+);
+const PlaywrightReportSchema = z.object({
+    suites: z.exactOptional(z.array(PlaywrightSuiteSchema)),
+    errors: z.exactOptional(z.array(PlaywrightErrorSchema)),
+});
+
+const E2eGroupsSchema = z.array(z.unknown());
+
 // ANSI colours Playwright puts in error messages
 const ESC = String.fromCharCode(27);
 const plain = (s: string): string => s.replaceAll(new RegExp(`${ESC}\\[[0-9;]*m`, 'g'), '');
 
 /** The deepest failed step of a result: where the test stopped. */
-const failedStep = (steps: unknown[]): string | null => {
+const failedStep = (steps: PlaywrightStep[]): string | null => {
     for (const s of steps) {
-        if (!isObj(s) || !isObj(s.error)) continue;
+        if (typeof s.error !== 'object' || s.error === null || Array.isArray(s.error)) continue;
 
-        return failedStep(arr(s.steps)) ?? (str(s.title) || null);
+        return failedStep(s.steps ?? []) ?? (s.title || null);
     }
 
     return null;
@@ -105,16 +172,8 @@ const runKey = (project: string, title: string, startTime: string, workerIndex: 
 /** playwright-steps-reporter.mjs's lines: the step of each failed run, from every step category. */
 export const readFailedSteps = (file: string): Map<string, string | null> => {
     const steps = new Map<string, string | null>();
-    if (!exists(file)) return steps;
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
-        try {
-            const v: unknown = JSON.parse(line);
-            if (isObj(v) && (v.step === null || isStr(v.step)))
-                steps.set(runKey(str(v.project), str(v.title), str(v.startTime), v.workerIndex), v.step);
-        } catch {
-            // a line cut off by a killed run
-        }
+    for (const v of readJsonLines(FailedStepLineSchema, file)) {
+        steps.set(runKey(v.project ?? '', v.title ?? '', v.startTime ?? '', v.workerIndex), v.step);
     }
 
     return steps;
@@ -129,11 +188,12 @@ const errorText = (message: string, fallback: string): string => {
 };
 /** Where an error was thrown, relative to suite/e2e (both sides run the same tests, so it is the same place). */
 const errorAt = (location: unknown): string | null => {
-    if (!isObj(location) || !isStr(location.file) || typeof location.line !== 'number') return null;
+    const parsed = PlaywrightLocationSchema.safeParse(location);
+    if (!parsed.success) return null;
     const marker = `/${E2E}/`;
-    const i = location.file.lastIndexOf(marker);
+    const i = parsed.data.file.lastIndexOf(marker);
 
-    return `${i >= 0 ? location.file.slice(i + marker.length) : path.basename(location.file)}:${location.line}`;
+    return `${i >= 0 ? parsed.data.file.slice(i + marker.length) : path.basename(parsed.data.file)}:${parsed.data.line}`;
 };
 
 /**
@@ -145,18 +205,16 @@ export const summarizeReport = (
     steps: Map<string, string | null> = new Map(),
 ): { tests: TestResult[]; setupError?: string } => {
     const tests = new Map<string, TestResult>();
-    const walk = (suite: unknown, file: string): void => {
-        if (!isObj(suite)) return;
-        const f = str(suite.file) || file;
-        for (const spec of arr(suite.specs)) {
-            if (!isObj(spec)) continue;
-            for (const t of arr(spec.tests)) {
-                if (!isObj(t)) continue;
-                const project = str(t.projectName);
-                const key = `${f}\u0000${str(spec.title)}\u0000${project}`;
+    const walk = (suite: PlaywrightSuite, file: string): void => {
+        const f = suite.file || file;
+        for (const spec of suite.specs ?? []) {
+            for (const t of spec.tests ?? []) {
+                const project = t.projectName ?? '';
+                const title = spec.title ?? '';
+                const key = `${f}\u0000${title}\u0000${project}`;
                 const r = tests.get(key) ?? {
                     file: f,
-                    title: str(spec.title),
+                    title,
                     project,
                     runs: 0,
                     passed: 0,
@@ -164,19 +222,18 @@ export const summarizeReport = (
                     skipped: 0,
                     errors: [],
                 };
-                for (const res of arr(t.results)) {
-                    if (!isObj(res)) continue;
+                for (const res of t.results ?? []) {
                     r.runs += 1;
-                    const status = str(res.status);
+                    const status = res.status ?? '';
                     if (status === 'passed') r.passed += 1;
                     else if (status === 'skipped') r.skipped += 1;
                     else {
                         r.failed += 1;
-                        const err = arr(res.errors).find(isObj) ?? (isObj(res.error) ? res.error : null);
-                        const key = runKey(project, str(spec.title), str(res.startTime), res.workerIndex);
+                        const err = res.errors?.[0] ?? res.error ?? null;
+                        const rk = runKey(project, title, res.startTime ?? '', res.workerIndex);
                         r.errors.push({
-                            message: errorText(str(err?.message), status),
-                            step: steps.has(key) ? (steps.get(key) ?? null) : failedStep(arr(res.steps)),
+                            message: errorText(err?.message ?? '', status),
+                            step: steps.has(rk) ? (steps.get(rk) ?? null) : failedStep(res.steps ?? []),
                             at: errorAt(err?.location),
                         });
                     }
@@ -184,59 +241,23 @@ export const summarizeReport = (
                 tests.set(key, r);
             }
         }
-        for (const child of arr(suite.suites)) walk(child, f);
+        for (const child of suite.suites ?? []) walk(child, f);
     };
-    const root = isObj(report) ? report : {};
-    for (const s of arr(root.suites)) walk(s, '');
-    const setupErrors = arr(root.errors)
-        .filter(isObj)
-        .map(e => plain(str(e.message)).split('\n')[0] ?? '')
-        .filter(Boolean);
+    const parsed = PlaywrightReportSchema.safeParse(report);
+    const root = parsed.success ? parsed.data : {};
+    for (const s of root.suites ?? []) walk(s, '');
+    const setupErrors = (root.errors ?? []).map(e => plain(e.message ?? '').split('\n')[0] ?? '').filter(Boolean);
 
     return { tests: [...tests.values()], ...(setupErrors.length ? { setupError: setupErrors.join(' | ') } : {}) };
 };
 
 const resultsDir = (work: string): string => path.join(work, 'e2e');
 const summaryFile = (work: string, label: string): string => path.join(resultsDir(work), `${label}.json`);
-const isTestResult = (v: unknown): v is TestResult =>
-    isObj(v) &&
-    isStr(v.file) &&
-    isStr(v.title) &&
-    isStr(v.project) &&
-    ['runs', 'passed', 'failed', 'skipped'].every(k => typeof v[k] === 'number') &&
-    Array.isArray(v.errors) &&
-    v.errors.every(
-        e =>
-            isObj(e) &&
-            isStr(e.message) &&
-            (e.step === null || isStr(e.step)) &&
-            (e.at === undefined || e.at === null || isStr(e.at)),
-    );
 /** A summary this file wrote; anything else in the dir is skipped. */
-export const isRunSummary = (v: unknown): v is RunSummary =>
-    isObj(v) &&
-    isStr(v.label) &&
-    isStr(v.side) &&
-    isStr(v.sha) &&
-    (v.target === 'web' || v.target === 'desktop') &&
-    isStrs(v.models) &&
-    typeof v.repeat === 'number' &&
-    isStrs(v.files) &&
-    isStr(v.at) &&
-    typeof v.exitCode === 'number' &&
-    Array.isArray(v.tests) &&
-    v.tests.every(isTestResult) &&
-    (v.setupError === undefined || isStr(v.setupError));
+export const isRunSummary = (v: unknown): v is RunSummary => RunSummarySchema.safeParse(v).success;
 /** The summary of the run labelled `label` in WORK, or null. */
-export const readSummary = (work: string, label: string): RunSummary | null => {
-    try {
-        const v: unknown = JSON.parse(fs.readFileSync(summaryFile(work, label), 'utf8'));
-
-        return isRunSummary(v) ? v : null;
-    } catch {
-        return null;
-    }
-};
+export const readSummary = (work: string, label: string): RunSummary | null =>
+    tryReadJsonFile(RunSummarySchema, summaryFile(work, label));
 export const removeSummary = (work: string, label: string): void =>
     fs.rmSync(summaryFile(work, label), { force: true });
 export const readSummaries = (work: string): RunSummary[] => {
@@ -247,13 +268,9 @@ export const readSummaries = (work: string): RunSummary[] => {
         .readdirSync(dir)
         .filter(f => f.endsWith('.json') && !f.endsWith('.report.json'))
         .flatMap(f => {
-            try {
-                const v: unknown = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+            const s = tryReadJsonFile(RunSummarySchema, path.join(dir, f));
 
-                return isRunSummary(v) ? [v] : [];
-            } catch {
-                return [];
-            }
+            return s ? [s] : [];
         });
 };
 
@@ -362,13 +379,9 @@ const stopGroup = (pid: number | undefined): void => {
  */
 const groupsFile = (clone: string): string => path.join(clone, '.suite-build', 'e2e-groups.json');
 const readGroups = (clone: string): number[] => {
-    try {
-        const v: unknown = JSON.parse(fs.readFileSync(groupsFile(clone), 'utf8'));
+    const v = tryReadJsonFile(E2eGroupsSchema, groupsFile(clone));
 
-        return Array.isArray(v) ? v.filter((g): g is number => Number.isInteger(g) && g > 1) : [];
-    } catch {
-        return [];
-    }
+    return v ? v.filter((g): g is number => typeof g === 'number' && Number.isInteger(g) && g > 1) : [];
 };
 const writeGroups = (clone: string, groups: number[]): void => {
     fs.mkdirSync(path.dirname(groupsFile(clone)), { recursive: true });

@@ -243,6 +243,14 @@ describe('scenarios', () => {
             () => scenarios.parseScenarios(JSON.stringify({ v: 1, pr: 1, scenarios: [one, one] }), 'f'),
             /evm-reconnect twice/,
         );
+        assert.throws(
+            () =>
+                scenarios.parseScenarios(
+                    JSON.stringify({ v: 1, pr: 1, scenarios: [{ ...one, confirmed: { web: { at: 123 } } }] }),
+                    'f',
+                ),
+            /confirmed\.web/,
+        );
     });
     test('the names a diff touches: exports it changes and the functions its hunks are in', () => {
         const patch = [

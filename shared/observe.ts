@@ -27,10 +27,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 
+import { type Cdp, attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { errorMessage } from './errors.ts';
 import { isObj, isStr } from './guards.ts';
-import { type Cdp, attach, browserWsUrl, connectCdp, evaluate, isSuitePage, targetsOf } from './cdp.ts';
 import { checkWork, readWork } from './suite-env.ts';
 import { PrepError } from './worktree.ts';
 
@@ -250,17 +251,18 @@ export const observe = async (o: ObserveOptions): Promise<void> => {
 };
 
 // ------------------------------------------------------------------ summary
-export interface Summary {
-    window: { from: number | null; to: number | null };
-    actions: Record<string, number>;
-    state: Record<string, number>;
-    ws: Record<string, number>;
-    mock: Record<string, number>;
-    console: string[];
-    notes: string[];
+export const SummarySchema = z.object({
+    window: z.object({ from: z.number().nullable(), to: z.number().nullable() }),
+    actions: z.record(z.string(), z.number()),
+    state: z.record(z.string(), z.number()),
+    ws: z.record(z.string(), z.number()),
+    mock: z.record(z.string(), z.number()),
+    console: z.array(z.string()),
+    notes: z.array(z.string()),
     /** the last text read of each selector (`observe text`) inside the window */
-    text?: Record<string, string>;
-}
+    text: z.exactOptional(z.record(z.string(), z.string())),
+});
+export type Summary = z.infer<typeof SummarySchema>;
 const count = (into: Record<string, number>, key: string): void => {
     into[key] = (into[key] ?? 0) + 1;
 };

@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, describe, test } from 'node:test';
 
+import type { SuiteState } from '../states.ts';
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-states-test-'));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 process.env.PERF_AB_HOME = path.join(dir, 'home');
@@ -13,7 +15,7 @@ process.env.PERF_AB_HOME = path.join(dir, 'home');
 const states = await import('../states.ts');
 const observe = await import('../observe.ts');
 
-const STATE = {
+const STATE: SuiteState = {
     name: 'two-wallets',
     description: 'd',
     model: 'T3W1',
@@ -47,7 +49,9 @@ describe('states from a checkout', () => {
             all.map(s => s.name),
             ['two-wallets'],
         );
-        assert.deepEqual(states.modesOf(all[0] as never), ['seed', 'device']);
+        const [first] = all;
+        assert.ok(first);
+        assert.deepEqual(states.modesOf(first), ['seed', 'device']);
     });
     test('refuses a file that exports no readable state, and a checkout without states', async () => {
         fs.writeFileSync(path.join(statesDir, 'broken.ts'), "export const broken = { name: 'Bad Name' };\n");
@@ -56,23 +60,20 @@ describe('states from a checkout', () => {
         await assert.rejects(states.loadStates(dir), /test\/e2e-named-states/);
     });
     test('says which field makes a value no state: a dash in a descriptor, a wallet the state lacks', () => {
-        const dash = { ...STATE, seedAccounts: [{ ...STATE.seedAccounts[0], descriptor: '0x-a' }] };
-        const wallet = { ...STATE, seedAccounts: [{ ...STATE.seedAccounts[0], wallet: -1 }] };
+        const firstAcc = STATE.seedAccounts?.[0];
+        assert.ok(firstAcc);
+        const dash = { ...STATE, seedAccounts: [{ ...firstAcc, descriptor: '0x-a' }] };
+        const wallet = { ...STATE, seedAccounts: [{ ...firstAcc, wallet: -1 }] };
         assert.equal(states.stateProblem(STATE), null);
-        assert.match(String(states.stateProblem(dash)), /seedAccounts\[0\] \(a descriptor holds no dash\)/);
+        assert.match(String(states.stateProblem(dash)), /seedAccounts\[0\]\.descriptor: a descriptor holds no dash/);
         assert.match(String(states.stateProblem(wallet)), /seedAccounts\[0\]\.wallet: 0 to 1/);
     });
 });
 
 describe('the seed payload', () => {
     test('one remembered device per wallet, the accounts on their wallet, synthetic ones after the given', () => {
-        const { storage, selectedDevice } = states.seedPayload(STATE as never);
-        const devices = storage.devices as {
-            state: { staticSessionId: string };
-            instance?: number;
-            remember: boolean;
-        }[];
-        const accounts = storage.accounts as { deviceState: string; key: string; index: number; descriptor: string }[];
+        const { storage, selectedDevice } = states.seedPayload(STATE);
+        const { devices, accounts } = storage;
         assert.equal(devices.length, 2);
         assert.ok(devices.every(d => d.remember));
         assert.equal(devices[1]?.instance, 1);
@@ -103,7 +104,7 @@ describe('the check after applying', () => {
         route: 'suite-index',
     });
     test('seed mode wants exactly the seeded accounts, synthetic ones included', () => {
-        const expected = states.expectedAccounts(STATE as never, 'seed');
+        const expected = states.expectedAccounts(STATE, 'seed');
         assert.deepEqual(expected, { exact: true, counts: { '0/eth': 4, '1/eth': 1 } });
         assert.deepEqual(states.mismatches(check({ '0/eth': 4, '1/eth': 1 }), expected), []);
         assert.deepEqual(states.mismatches(check({ '0/eth': 1, '1/eth': 1 }), expected), [
@@ -114,14 +115,14 @@ describe('the check after applying', () => {
         ]);
     });
     test('device mode wants at least one account per wallet and network', () => {
-        const expected = states.expectedAccounts(STATE as never, 'device');
+        const expected = states.expectedAccounts(STATE, 'device');
         assert.deepEqual(states.mismatches(check({ '0/eth': 3, '1/eth': 1 }), expected), []);
         assert.deepEqual(states.mismatches(check({ '0/eth': 3 }), expected), [
             '1/eth: 0 accounts, at least 1 expected',
         ]);
     });
     test('no selected device or no route is a mismatch', () => {
-        const expected = states.expectedAccounts(STATE as never, 'device');
+        const expected = states.expectedAccounts(STATE, 'device');
         const none = { accounts: { '0/eth': 1, '1/eth': 1 }, devices: 1, selectedDevice: false, route: null };
         assert.deepEqual(states.mismatches(none, expected), ['no device selected', 'no route']);
     });
