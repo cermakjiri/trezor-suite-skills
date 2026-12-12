@@ -28,13 +28,13 @@
  *   apps/, profiles/  desktop user-data and browser profile folders (`<run>-…`): removed when unused for a day, not
  *               in use (a live process has the folder on its command line, or its run is live) and their run has no
  *               KEEP.
- *   yarn-global/store, yarn-global-worktrees/store
- *               yarn's hardlinks stores, which every clone's (shared/builds.ts) and every linked worktree's
- *               (worktree.ts install --link) node_modules files link to: a content file nothing links (link count 1)
- *               and whose links did not change for a day goes, under the machine lease taken without waiting;
+ *   yarn-global/store, and ~/.local/share/yarn-worktrees/global/store ($YARN_WORKTREES_HOME)
+ *               yarn's hardlinks stores, which every clone's (shared/builds.ts) and every linked worktree's or
+ *               checkout's (worktree.ts worktreesHome) node_modules files link to: a content file nothing links (link
+ *               count 1) and whose links did not change for a day goes, under the machine lease taken without waiting;
  *               packages' indexes stay. A clone or worktree removed now frees its store files a day later.
- *   never       yarn-cache, the rest of yarn-global and yarn-global-worktrees, timings.json, machine.json, bin/,
- *               locks/, and runs/ apart from hidden checkouts.
+ *   never       yarn-cache, the rest of yarn-global and of yarn-worktrees, timings.json, machine.json, bin/, locks/,
+ *               and runs/ apart from hidden checkouts.
  *   suite-bundle-ab ($BUNDLE_AB_HOME, ~/.local/share/suite-bundle-ab): its runs stay too, a run's scratch (load/apps,
  *               load/profiles, load/brcache, babel-cache) follows the apps/ rule (KEEP in the run protects it), its
  *               clones/ are copies no build reuses (above); electron/ and logs/ stay.

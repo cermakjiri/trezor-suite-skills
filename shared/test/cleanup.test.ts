@@ -1,5 +1,5 @@
 // shared/cleanup.ts: the rule's decisions, the branch state from origin's answers, and one --auto --yes pass over a
-// temporary home (PERF_AB_HOME), so the real clones, runs and locks are never touched.
+// temporary home (PERF_AB_HOME, YARN_WORKTREES_HOME), so the real clones, runs, stores and locks are never touched.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -314,6 +314,7 @@ describe('--session on a home', () => {
         home = fs.mkdtempSync(path.join(os.tmpdir(), 'session-cleanup-test-'));
         Object.assign(process.env, {
             PERF_AB_HOME: home,
+            YARN_WORKTREES_HOME: path.join(home, 'yarn-worktrees'),
             BUNDLE_AB_HOME: path.join(home, 'bundle'),
             PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
             TENV_EMULATOR_LOCK: path.join(home, 'emulator.lock'),
@@ -485,6 +486,7 @@ describe('--auto --yes on a home', () => {
         home = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-test-'));
         Object.assign(process.env, {
             PERF_AB_HOME: home,
+            YARN_WORKTREES_HOME: path.join(home, 'yarn-worktrees'),
             // never the real one: --yes here removes
             BUNDLE_AB_HOME: path.join(home, 'bundle'),
             PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
@@ -633,6 +635,7 @@ describe("yarn's hardlinks store", () => {
         home = fs.mkdtempSync(path.join(os.tmpdir(), 'store-test-'));
         Object.assign(process.env, {
             PERF_AB_HOME: home,
+            YARN_WORKTREES_HOME: path.join(home, 'yarn-worktrees'),
             BUNDLE_AB_HOME: path.join(home, 'bundle'),
             PERF_HEAVY_LOCK: path.join(home, 'heavy.lock'),
             TENV_EMULATOR_LOCK: path.join(home, 'emulator.lock'),
@@ -674,9 +677,9 @@ describe("yarn's hardlinks store", () => {
         assert.equal(fs.readFileSync(path.join(s.clone, 'file.js'), 'utf8'), 'kept');
     });
     test("by default the linked worktrees' store is pruned too", async () => {
-        // the defaults follow $PERF_AB_HOME only
+        // the defaults follow $PERF_AB_HOME and $YARN_WORKTREES_HOME only
         delete process.env.YARN_GLOBAL_FOLDER;
-        const s = store('yarn-global-worktrees');
+        const s = store('yarn-worktrees/global');
         const lines: string[] = [];
         const r = await autoCleanup({ yes: true, repo: null, now: later, remote: remote({}), log: l => lines.push(l) });
         assert.equal(r.storeFiles, 1, lines.join('\n'));

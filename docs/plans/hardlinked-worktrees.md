@@ -61,24 +61,27 @@ What writes node_modules files, of what the trial ran:
 
 ## Decisions
 
-- **Worktrees get a store of their own, `$PERF_AB_HOME/yarn-global-worktrees`, not the build cache's** (the brief
+- **Worktrees get a store of their own, not the build cache's** (the brief
   preferred the build cache's). The two in-place writers above would change files under the build cache's clones,
   whose installs skip scripts and whose files nobody edits, so a debugging `console.log` in a worktree would reach a
   perf A/B or an e2e verification build unseen. The cost is a second 4.4 GiB once. `cleanup.ts --auto` prunes both
   stores by the same rule (a file nothing links, unchanged for a day), so pruning covers it.
+- **It lives in `~/.local/share/yarn-worktrees`** (`global/` for yarn's global folder, `zips/` for the cache folder;
+  `$YARN_WORKTREES_HOME`), not in suite-perf-ab's home: every trezor-suite checkout and worktree depends on it, not
+  a skill (Jiří, 2026-12-12; it began as `$PERF_AB_HOME/yarn-global-worktrees` and was moved, inodes and all).
 - **`seed-worktree` no longer clones node_modules or install-state:** a linked install replaces every cloned file
   (73 s against 56 s for a bare worktree), and the main checkout has no node_modules anyway.
-- **Zips:** the skills seed a worktree's own `.yarn/cache` from `$PERF_AB_HOME/yarn-cache` as APFS clones and keep
-  what it adds (as the build cache does), so `yarn cache clean` there stays local. A parent `.yarnrc.yml` cannot do
-  that: it points `cacheFolder` at `yarn-cache` itself, which yarn never cleans when outside the project (1,195 other
-  revisions' zips survived), but `yarn cache clean` would empty it for everyone.
+- **Zips:** `cacheFolder` points at `yarn-worktrees/zips`, for `install --link` and the parent `.yarnrc.yml` alike.
+  yarn never cleans a cache folder outside the project (1,195 other revisions' zips survived), but `yarn cache clean`
+  in any linked tree empties it for all of them; the next install copies the zips again from the mirror.
 - Option C (`yarn workspaces focus`) stays rejected (eb57509).
 
 ## Applied in suite-skills
 
-- `shared/worktree.ts`: `install --link` (nmMode `hardlinks-global` in every attempt, global folder
-  `worktreesYarnGlobal()` or `--global-folder`, its mirror seeded from `~/.yarn/berry/cache`, zips seeded from and kept
-  in `yarn-cache`); `seedMirror` and `sharedYarnCache` moved here from builds.ts; `SEED_PATHS` without node_modules.
+- `shared/worktree.ts`: `install --link` sets what the parent `.yarnrc.yml` sets, in every attempt (nmMode
+  `hardlinks-global`, global folder `worktreesYarnGlobal()` or `--global-folder`, its mirror seeded from
+  `~/.yarn/berry/cache`, cache folder `worktreesZips()`); `seedMirror` and `sharedYarnCache` moved here from builds.ts;
+  `SEED_PATHS` without node_modules.
 - `perf-code-splitting/scripts/prepare-worktree.sh`: `install --link`, no FATAL when the main checkout has no
   node_modules, no store in `$TMPDIR`.
 - `suite-bundle-ab/scripts/ab.sh`: a checkout-mode run installs a linked worktree with `--link`, so perf-code-splitting's
@@ -96,8 +99,8 @@ worktree folders; Jiří chose the folder above, which also covers both main che
 ```yaml
 # ~/dev/satoshilabs/.yarnrc.yml
 nmMode: hardlinks-global
-globalFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-global-worktrees
-cacheFolder: /Users/jiri.cermak/.local/share/suite-perf-ab/yarn-cache
+globalFolder: /Users/jiri.cermak/.local/share/yarn-worktrees/global
+cacheFolder: /Users/jiri.cermak/.local/share/yarn-worktrees/zips
 ```
 
 - Checked after it was written: `yarn config get` gives these three values in `~/dev/satoshilabs/trezor-suite`,

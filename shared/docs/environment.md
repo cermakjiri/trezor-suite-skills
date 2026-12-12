@@ -213,17 +213,19 @@ Measured on 2026-12-12 at develop with a developer's plain `yarn` (its allowlist
 Jest, ESLint with every rule, `tsc` and a web dev server compile work on linked files and leave the store as it was.
 What writes a linked file in place changes it in every worktree that links it: an edit under node_modules (vim, for
 one, saves a linked file in place) and, of the install scripts trezor-suite allows, detox's postinstall (it
-rewrites its gradle wrapper; the same bytes at today's react-native). The next install anywhere that links that package puts the store's copy back, the
-edit in the worktree that made it included. Never edit a file under a linked node_modules. That is why worktrees link
-to a store of their own, `$PERF_AB_HOME/yarn-global-worktrees/store`, never the build cache's, whose installs run no
-script and whose files nobody edits. `cleanup.ts --auto` removes a file of either store a day after nothing links it.
+rewrites its gradle wrapper; the same bytes at today's react-native). The next install anywhere that links that
+package puts the store's copy back, the edit in the worktree that made it included. Never edit a file under a linked
+node_modules. That is why worktrees link to a store of their own, never the build cache's, whose installs run no
+script and whose files nobody edits. It lives in a home of its own, `~/.local/share/yarn-worktrees`
+(`$YARN_WORKTREES_HOME`, worktree.ts `worktreesHome`): `global/` is yarn's global folder (the store in `global/store`,
+its mirror in `global/cache`), `zips/` the shared cache folder. `cleanup.ts --auto` removes a file of either store a
+day after nothing links it.
 Switching a worktree between classic and linked, either way, makes yarn replace every file (73-76 s), never write
 through a link.
 
 - Worktrees the skills prepare: `node shared/worktree.ts install --repo WT --link` (perf-code-splitting's
-  prepare-worktree.sh) links them, seeds the worktree's zips from `$PERF_AB_HOME/yarn-cache` as APFS clones and keeps
-  the ones it added there. A later plain `yarn` in that worktree writes classic node_modules again, unless the
-  `.yarnrc.yml` below links them.
+  prepare-worktree.sh) sets what the `.yarnrc.yml` below sets, for its own install. A later plain `yarn` in that
+  worktree writes classic node_modules again, unless that `.yarnrc.yml` is in place.
 - Any other worktree (the Copilot app's, a hand-made one): a `.yarnrc.yml` in a folder above it. yarn reads every
   `.yarnrc.yml` from the project up to `/` and the project's own wins where both set a key; trezor-suite's sets
   none of these three (yarn 4.18, checked with `yarn config get` and an install). `enableGlobalCache`, which
@@ -234,8 +236,8 @@ through a link.
   # ~/dev/satoshilabs/.yarnrc.yml on Jiří's Mac (every checkout and worktree below it); absolute paths: yarn reads ~
   # as a folder name
   nmMode: hardlinks-global
-  globalFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-global-worktrees
-  cacheFolder: /Users/<you>/.local/share/suite-perf-ab/yarn-cache
+  globalFolder: /Users/<you>/.local/share/yarn-worktrees/global
+  cacheFolder: /Users/<you>/.local/share/yarn-worktrees/zips
   ```
 
 The environment variables `YARN_NM_MODE`, `YARN_GLOBAL_FOLDER` and `YARN_CACHE_FOLDER` do the same for one command,

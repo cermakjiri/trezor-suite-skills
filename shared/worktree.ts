@@ -11,7 +11,7 @@
  *   install     `yarn install --immutable --mode=skip-build`: offline first or not, retries on the transient network
  *               errors an agent sandbox's proxy causes, the proxy handed to yarn explicitly, cache zips shared between
  *               clones, and the manifests yarn only reformats put back; `--link` links a worktree's node_modules files
- *               to the worktrees' store instead of writing them (yarn's hardlinks-global, worktreesYarnGlobal below)
+ *               to the worktrees' store instead of writing them (yarn's hardlinks-global, worktreesHome below)
  *   generate    what CI regenerates before a build: the message-system config, app-assets, transport-bridge
  *   fetch       git fetch that waits out another session's ref lock in the shared object store
  *
@@ -222,16 +222,22 @@ export const keepFetched = (repo: string, to: string, except: Set<string>): numb
 
     return fetched.length;
 };
-/** Zips a checkout's lock needs that the main checkout's cache lacks, kept for every clone and linked worktree. */
+/** Zips a checkout's lock needs that the main checkout's cache lacks, kept for every clone of the build cache. */
 export const sharedYarnCache = (): string => path.join(perfAbHome(), 'yarn-cache');
 /**
- * yarn's global folder for the worktrees `install --link` installs (the store their node_modules files link to, and its
- * mirror): not the build cache's (builds.ts yarnGlobalFolder). A worktree's node_modules files are written in place
- * now and then: a debugging edit (vim, for one, saves a linked file in place), or detox's postinstall, which rewrites
- * its gradle wrapper in place whenever it runs (2026-12-12). Through a shared store either would reach every clone's
- * build; the clones' own store never sees an install script or an edit.
+ * Where linked worktrees and checkouts keep what yarn shares between them (`install --link`, or a parent .yarnrc.yml
+ * that sets the same): not a skill's, so its own home, `~/.local/share/yarn-worktrees` ($YARN_WORKTREES_HOME).
+ * Never the build cache's store (builds.ts yarnGlobalFolder): a worktree's node_modules files are written in place now
+ * and then, by a debugging edit (vim, for one, saves a linked file in place) or detox's postinstall, which rewrites its
+ * gradle wrapper in place whenever it runs (2026-12-12). Through a shared store either would reach every clone's build;
+ * the clones' own store never sees an install script or an edit.
  */
-export const worktreesYarnGlobal = (): string => path.join(perfAbHome(), 'yarn-global-worktrees');
+export const worktreesHome = (): string =>
+    process.env.YARN_WORKTREES_HOME || path.join(os.homedir(), '.local', 'share', 'yarn-worktrees');
+/** Their yarn global folder: the store their node_modules files link to (`store/`), and its mirror (`cache/`). */
+export const worktreesYarnGlobal = (): string => path.join(worktreesHome(), 'global');
+/** Their yarn cache folder: zips named as in a project cache, which yarn never cleans outside a project. */
+export const worktreesZips = (): string => path.join(worktreesHome(), 'zips');
 /**
  * yarn's own mirror (`~/.yarn/berry/cache`, every zip any install on this machine fetched) seeds the mirror of another
  * global folder, so an install with it (offline attempt included) finds what a checkout without zips (the main
@@ -249,10 +255,11 @@ export const seedMirror = (globalFolder: string): number => {
 
     return missing.length;
 };
-/** What makes yarn link node_modules files to `<globalFolder>/store` rather than write them. */
-export const linkEnv = (globalFolder: string): Record<string, string> => ({
+/** What makes yarn link node_modules files to `<globalFolder>/store` rather than write them, and share the zips. */
+export const linkEnv = (globalFolder: string, cacheFolder: string): Record<string, string> => ({
     YARN_NM_MODE: 'hardlinks-global',
     YARN_GLOBAL_FOLDER: globalFolder,
+    YARN_CACHE_FOLDER: cacheFolder,
 });
 
 // ------------------------------------------------------------------ install
@@ -586,8 +593,8 @@ const USAGE = `usage: node worktree.ts <command> (see the header of shared/workt
   install --repo DIR [--link] [--offline-first] [--fallback yn0080|any] [--attempts N] [--retry transient|any]
           [--repair-manifests] [--log FILE] [--global-folder DIR] [--registry URL] [--proxy auto|always]
           [--concurrency N] [--seed DIR] [--keep-fetched DIR] [--dry-run]
-          --link: node_modules files link to the worktrees' store (--global-folder, default $PERF_AB_HOME/
-          yarn-global-worktrees), the cache is seeded from and keeps its zips in $PERF_AB_HOME/yarn-cache
+          --link: node_modules files link to the worktrees' store and the zips are shared, as a parent .yarnrc.yml
+          sets them (--global-folder, default ~/.local/share/yarn-worktrees/global; zips in …/zips)
   message-system --repo DIR [--script sign-config|build:lib] [--log FILE] [--dry-run]
   seed-worktree --from MAIN --to WORKTREE [--dry-run]
   clone --from CHECKOUT --to DEST
@@ -667,9 +674,11 @@ export const main = async (argv: string[]): Promise<number> => {
                 if (globalFolder) online.YARN_GLOBAL_FOLDER = globalFolder;
                 if (v.registry) online.YARN_NPM_REGISTRY_SERVER = v.registry;
                 if (v.concurrency) online.YARN_NETWORK_CONCURRENCY = v.concurrency;
-                const seedFrom = [...(v.seed ?? []), ...(v.link ? [sharedYarnCache()] : [])];
                 if (linkFolder) {
-                    if (v['dry-run']) say(`would link node_modules files to ${path.join(linkFolder, 'store')}`);
+                    if (v['dry-run'])
+                        say(
+                            `would link node_modules files to ${path.join(linkFolder, 'store')}, zips in ${worktreesZips()}`,
+                        );
                     else {
                         const mirrored = seedMirror(linkFolder);
                         if (mirrored) say(`${mirrored} zips of ~/.yarn/berry/cache cloned into ${linkFolder}/cache`);
@@ -678,14 +687,14 @@ export const main = async (argv: string[]): Promise<number> => {
                 const log = v.log;
                 const r = await yarnInstall({
                     repo,
-                    env: linkFolder ? linkEnv(linkFolder) : undefined,
+                    env: linkFolder ? linkEnv(linkFolder, worktreesZips()) : undefined,
                     offlineFirst: v['offline-first'],
                     fallback: v.fallback === 'any' ? 'any' : 'yn0080',
                     attempts,
                     retry: v.retry === 'any' ? 'any' : 'transient',
                     online,
-                    seedFrom,
-                    keepFetchedIn: v['keep-fetched'] ?? (v.link ? sharedYarnCache() : null),
+                    seedFrom: v.seed,
+                    keepFetchedIn: v['keep-fetched'] ?? null,
                     repairManifests: v['repair-manifests'],
                     logFile: log
                         ? on => (on && v['offline-first'] ? log.replace(/(\.log)?$/, '-network.log') : log)
@@ -705,9 +714,10 @@ export const main = async (argv: string[]): Promise<number> => {
 
                     return 3;
                 }
-                if (r.seeded) say(`seeded the yarn cache with ${r.seeded} zips from ${seedFrom.join(', ')}`);
-                if (r.kept) say(`kept ${r.kept} zips it added in ${v['keep-fetched'] ?? sharedYarnCache()}`);
-                if (linkFolder) say(`node_modules files link to ${path.join(linkFolder, 'store')}`);
+                if (r.seeded) say(`seeded the yarn cache with ${r.seeded} zips from ${(v.seed ?? []).join(', ')}`);
+                if (r.kept) say(`kept ${r.kept} zips it added in ${v['keep-fetched']}`);
+                if (linkFolder)
+                    say(`node_modules files link to ${path.join(linkFolder, 'store')}, zips in ${worktreesZips()}`);
                 say(
                     `yarn install done in ${Math.round(r.ms / 1000)}s${r.attempts > 1 ? ` after ${r.attempts} attempts` : ''}: ${r.changes ?? 'no package changes'}`,
                 );

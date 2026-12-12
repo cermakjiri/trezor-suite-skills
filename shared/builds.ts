@@ -125,7 +125,7 @@ const logsDir = (clone: string): string => path.join(clone, META, 'logs');
 export const yarnGlobalFolder = (): string => process.env.YARN_GLOBAL_FOLDER || path.join(perfAbHome(), 'yarn-global');
 /**
  * The content-addressed store `nmMode: hardlinks-global` links every clone's node_modules files to. Worktrees link to
- * a store of their own (worktree.ts worktreesYarnGlobal), whose installs run scripts and whose files get edited.
+ * a store of their own (worktree.ts worktreesHome), whose installs run scripts and whose files get edited.
  */
 export const hardlinksStore = (): string => path.join(yarnGlobalFolder(), 'store');
 /**
