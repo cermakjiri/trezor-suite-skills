@@ -13,17 +13,24 @@ flowchart TD
   WF --> EA[suite-e2e-author]
   WF --> AB[suite-ab-verify]
   WF --> DL[pr-deliver]
+  PTW[perf-task-workflow<br/>orchestrator] --> DL
+  PTW --> PA[suite-perf-ab]
+  PTW --> BA[suite-bundle-ab]
+  PTW --> RC[record-changes]
+  PTW --> DR[suite-drive]
+  PTW --> ENV[suite-env]
   SC --> ST[suite-states]
-  SC --> DR[suite-drive]
-  RC[record-changes] --> ST
-  SC & EA & AB & ST & DR --> ENV[suite-env]
+  SC --> DR
+  RC --> ST
+  SC & EA & AB & ST & DR --> ENV
   ENV & RC & PCS[perf-code-splitting] --> L[shared/e2e<br/>web and desktop launchers]
-  ENV & DL & RC & PA[suite-perf-ab] & BA[suite-bundle-ab] --> B[(shared/builds.ts<br/>one build cache)]
+  ENV & DL & RC & PA & BA --> B[(shared/builds.ts<br/>one build cache)]
 ```
 
-An arrow points from a skill to what it builds on. `pr-e2e-workflow` chains the four PR steps; `suite-env`,
-`suite-states` and `suite-drive` are the foundation under them. Every skill takes the machine, the emulator and port
-9222 through `shared/lock.ts` ([Several sessions at once](#several-sessions-at-once)).
+An arrow points from a skill to what it builds on. `pr-e2e-workflow` chains the four PR e2e steps, and
+`perf-task-workflow` chains runtime perf triage, delivery, profiling and UI checks; `suite-env`, `suite-states` and
+`suite-drive` are the foundation under them. Every skill takes the machine, the emulator and port 9222 through
+`shared/lock.ts` ([Several sessions at once](#several-sessions-at-once)).
 
 ## Layout
 
@@ -33,6 +40,7 @@ skills/
   suite-bundle-ab/       bundle size and load-time A/B (scripts/, references/)
   record-changes/        before/after UI clips of a change (scripts/rc.sh, references/)
   perf-code-splitting/   lazy-loading PR workflow (scripts/ are thin wrappers around shared/)
+  perf-task-workflow/    runtime perf issues to evidenced draft PR: triage, pr-deliver, suite-perf-ab, record-changes
   suite-env/             builds of a PR's sides, an app with the automation tools on, a device (`scripts/tenv.sh`, the stable CLI for other skills needing `suite-tenv` and the `emulator` lease), a backend
   suite-states/          named starting states (trezor-suite's e2e states) applied by seed or on the emulator
   suite-drive/           driving and observing a running app: MCP roles, the suite.* tools, an action/call observer
@@ -60,8 +68,9 @@ shared/
   scenarios.ts           pr-scenarios' CLI: context from the diff, scenarios.json checks, explore/record/compare
   e2e-run.ts             suite/e2e Playwright runs against a cached build, under the locks; the e2e gate
   abverify.ts            suite-ab-verify's CLI: base and PR runs, the sorting, results.md for a PR comment
-  deliver.ts             pr-deliver's CLI: check in a clone of HEAD on the base's tip, push, comment, CI
+  deliver.ts             pr-deliver's CLI: check in a clone of HEAD on the base's tip, push, keyed comments, patch-body, CI
   workflow.ts            pr-e2e-workflow's CLI: the steps, their checkpoints in work.json, start/next/run
+  perf-workflow.ts       perf-task-workflow's CLI: per-issue state in work.json, SHA sync & stale-evidence detection
   flakes.json            known e2e setup flakes by signature (described in docs/flakes.md)
   playwright-steps-reporter.mjs  the step each failed e2e run stopped in, inside hooks too (the JSON report drops them)
   guards.ts              the checks readers of outside data build their guards from
@@ -134,17 +143,17 @@ The agents load the skills from this checkout (not from a separate install), so 
 ```bash
 repo=/Users/jiri.cermak/dev/satoshilabs/trezor/suite-skills
 for root in ~/.claude/skills ~/.copilot/skills; do
-  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting suite-env suite-states suite-drive pr-scenarios suite-e2e-author suite-ab-verify pr-deliver pr-e2e-workflow; do
+  for name in suite-perf-ab suite-bundle-ab record-changes perf-code-splitting perf-task-workflow suite-env suite-states suite-drive pr-scenarios suite-e2e-author suite-ab-verify pr-deliver pr-e2e-workflow; do
     ln -sfn "$repo/skills/$name" "$root/.$name.tmp" && mv -fh "$root/.$name.tmp" "$root/$name"
   done
 done
 ```
 
 `ln -sfn` to a temporary name and `mv -fh` over the old link replaces each link in one rename, so a running agent
-never sees a missing skill. A real directory in the way (perf-code-splitting used to be one) has to be moved aside
-first, since `mv` would move the link into it. The pre-monorepo directories stay where they were as a fallback; to roll back a skill,
-point its links back at its old directory the same way (`~/.claude/skills.pre-monorepo/perf-code-splitting` for
-perf-code-splitting).
+never sees a missing skill. A real directory in the way (perf-code-splitting and perf-task-workflow used to be ones)
+has to be moved aside first, since `mv` would move the link into it. The pre-monorepo directories stay where they were
+as a fallback; to roll back a skill, point its links back at its old directory the same way
+(`~/.claude/skills.pre-monorepo/<name>` for perf-code-splitting and perf-task-workflow).
 
 Because the links point at this working tree, an edit here reaches every running session at once. Make changes on a
 branch in a separate `git worktree`, run `pnpm check` there, and merge into this checkout while

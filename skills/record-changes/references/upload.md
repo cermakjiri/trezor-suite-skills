@@ -56,9 +56,21 @@ stale after an upload; take a new snapshot when `upload_file` rejects it.
 A bare asset URL renders as a video player when it stands alone on a line or alone in a table cell,
 so a `| flow | before | after |` table gives side-by-side players.
 
-- First post: `gh pr comment <n> --repo <owner>/<repo> --body-file <file>`, keep the comment id.
-- Later changes patch the same comment. Fetch the live body first and edit that, because bots and
-  the user edit comments and descriptions too:
+- **Shared path (preferred):** post or update the single UI check comment via `pr-deliver`, which
+  adds the required `🤖 Agent <Model> <Version>:` prefix (`trezor-suite`'s
+  `skills/github-write-actions/SKILL.md`) and the `<!-- suite-skills:ui-check -->` marker so every
+  later run patches the same comment automatically:
+
+```bash
+bash ~/.claude/skills/pr-deliver/scripts/pr-deliver.sh comment \
+  --work "$WORK" --from <checkout> --pr <n> --key ui-check \
+  --agent "<Model> <Version>" --body-file <file>
+```
+
+- **Direct `gh` fallback:**
+  - First post: `gh pr comment <n> --repo <owner>/<repo> --body-file <file>`, keep the comment id.
+  - Later changes patch the same comment. Fetch the live body first and edit that, because bots and
+    the user edit comments and descriptions too:
 
 ```bash
 gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body > "$TMPDIR/body.md"
@@ -69,8 +81,7 @@ then write the new body into a JSON file as `{"body": …}` and send it with `gh
 
 - Verify the result: `gh api -H "Accept: application/vnd.github.full+json"
   repos/<owner>/<repo>/issues/comments/<id> --jq .body_html` must contain one `<video` per clip.
-- No agent prefix, no "Generated with" footer, no severity labels. Bare `#123` only for real issue
-  or PR references.
+- No severity labels; bare `#123` only for real issue or PR references.
 
 ## When the sign-in does not come
 

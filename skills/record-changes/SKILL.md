@@ -243,10 +243,10 @@ painting (it was covered by another window): bring nothing in front of it and re
   the after side, from the revision that is the fixed commit and nothing later:
   - the commit is the branch head: `rc.sh build <WORK> <target> <pair>-after` builds HEAD, fixup
     included;
-  - the commit has others on top: autosquash locally first (`GIT_SEQUENCE_EDITOR=true git rebase -i
+  - the commit has others on top: autosquash locally first (`git -c core.fsmonitor=false rebase
     --autosquash <base>`), take the rewritten commit's new SHA from `git log` and pass it:
     `rc.sh build <WORK> <target> <pair>-after <new-sha>`. Later pairs' SHAs changed too; update
-    `STATE.md`.
+    state (`perf-task-workflow.sh sync` or `STATE.md`).
 
   Record after again and compare. The local branch now differs from the pushed one: pushing it is a
   force-push, which is the user's call unless they already allowed it. Until then the comment says
@@ -259,11 +259,12 @@ painting (it was covered by another window): bring nothing in front of it and re
 because the upload tool reads only files under the workspace root.
 
 GitHub has no API for attachments: upload through a browser that is signed in, then put the
-returned asset URLs into one PR comment with `gh` (`references/upload.md` has the steps and the
-polling script). Use `assets/ui-check-comment.md` as the shape: what was compared and how, one row
-per flow with the change it covers and the verdict, the clips side by side, then the caveats. Keep a
-single "UI check" comment per PR and patch it when a flow is added; never post with an agent prefix
-or footer.
+returned asset URLs into one PR comment (`references/upload.md` has the steps and the polling
+script). Use `assets/ui-check-comment.md` as the shape: what was compared and how, one row per flow
+with the change it covers and the verdict, the clips side by side, then the caveats. Keep a single
+"UI check" comment per PR and patch it when a flow is added — preferably via
+`pr-deliver comment --key ui-check --agent "<Model> <Version>" --body-file <file>`, following
+`trezor-suite`'s `skills/github-write-actions/SKILL.md`.
 
 **The sign-in never blocks the work.** If the browser is not signed in, tell the user once where to
 sign in, keep the clips in `tmp/pr-<n>/`, go on with the next flow or stage, and check again after

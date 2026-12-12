@@ -10,7 +10,7 @@ description: >
   screenshots of each flow for the user. Use it whenever someone wants to run, dispatch,
   start, continue or retry the lazy-load / code-splitting / bundle-size issues, lists such issue
   numbers, or a session's brief says "run perf-code-splitting for issue #N". Not for measuring an
-  existing change (suite-bundle-ab), runtime performance (suite-perf-ab), or suite-native bundles.
+  existing change (suite-bundle-ab), runtime perf (perf-task-workflow, suite-perf-ab), or suite-native bundles.
 ---
 
 # Code-splitting issues, one session each
