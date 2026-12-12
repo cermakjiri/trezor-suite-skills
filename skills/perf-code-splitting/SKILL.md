@@ -2,16 +2,15 @@
 name: perf-code-splitting
 description: >
   Run trezor-suite code-splitting issues ("Lazy load <library>", sub-issues of #28882 "Reduce bundle size")
-  end to end, one fresh Claude Code session per issue, so each issue has a clean context and the whole story
-  of its change: branch perf/<label>-<issue> from origin/develop, a localized lazy load, a suite-bundle-ab
-  measurement, a draft PR assigned to the user when the boot set shrinks, a code-review pass, fixes for
-  medium-or-worse findings, and hands-on checks of the production web app (fresh Chrome, production
-  headers) and desktop app over the chrome-devtools MCP with an emulated Trezor connected through
-  trezor-user-env (the trezor-emulator MCP), with the test results posted to the PR and a video and
-  screenshots of each flow handed to the user. Use it whenever someone wants to run, dispatch, start, continue or retry the
-  lazy-load / code-splitting / bundle-size issues, gives a list of such issue numbers, or a session's brief
-  says "run perf-code-splitting for issue #N". Not for only measuring an existing change (suite-bundle-ab),
-  runtime performance (suite-perf-ab), or suite-native bundles.
+  end to end, one fresh session per issue so each has a clean context and the whole story of its change:
+  branch perf/<label>-<issue> from origin/develop, a localized lazy load, a suite-bundle-ab measurement, a
+  draft PR assigned to the user when the boot set shrinks, a code-review pass, fixes for medium-or-worse
+  findings, and hands-on checks of the production web app (fresh Chrome, production headers) and desktop app
+  over the chrome-devtools MCP with a trezor-user-env emulator, results posted to the PR, and a video and
+  screenshots of each flow for the user. Use it whenever someone wants to run, dispatch,
+  start, continue or retry the lazy-load / code-splitting / bundle-size issues, lists such issue
+  numbers, or a session's brief says "run perf-code-splitting for issue #N". Not for measuring an
+  existing change (suite-bundle-ab), runtime performance (suite-perf-ab), or suite-native bundles.
 ---
 
 # Code-splitting issues, one session each

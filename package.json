@@ -4,13 +4,14 @@
   "description": "Agent skills for Trezor Suite work and the scripts they share. Dev tooling only: the skills run on Node built-ins.",
   "license": "UNLICENSED",
   "scripts": {
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run check:scripts && pnpm run check:links && pnpm run test",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run check:scripts && pnpm run check:links && pnpm run check:skills && pnpm run test",
     "typecheck": "tsc --noEmit -p .",
     "lint": "oxlint --type-aware --deny-warnings",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "check:scripts": "node tools/check-scripts.ts",
     "check:links": "node tools/check-links.ts",
+    "check:skills": "node tools/check-skills.ts",
     "test": "node --test --test-timeout=120000 shared/test/*.test.ts"
   },
   "devDependencies": {

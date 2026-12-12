@@ -67,7 +67,7 @@ shared/
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
   docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
-tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check)
+tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check, SKILL.md front matter)
 docs/plans/              plans for larger changes across skills, with the decisions taken
 ```
 
@@ -150,7 +150,8 @@ branch in a separate `git worktree`, run `pnpm check` there, and merge into this
 
 ## Adding a skill
 
-1. Create `skills/<name>/SKILL.md` (front matter `name` and `description`) and its scripts, and link the shared docs
+1. Create `skills/<name>/SKILL.md` (front matter `name`, the directory's name, and `description`, at most 1,024
+   characters: a longer one makes Copilot drop the skill; `pnpm check:skills` checks both) and its scripts, and link the shared docs
    into it: `ln -s ../../../shared/docs skills/<name>/references/shared`.
 2. Reach shared code as above; take `machine` for heavy work, `emulator` before touching the device and `cdp` for an
    app on port 9222, in that order (`heavy_acquire` / `emulator_acquire` / `cdp_acquire` in bash, `acquire('machine')`
@@ -165,7 +166,8 @@ no install. The dev tooling does:
 
 ```bash
 pnpm install
-pnpm check     # tsc, oxlint (type-aware), oxfmt --check, shellcheck + bash -n, node --check, link check, tests
+pnpm check     # tsc, oxlint (type-aware), oxfmt --check, shellcheck + bash -n, node --check, link check,
+               # SKILL.md front matter (name, description length), tests
 pnpm format    # oxfmt over md, json, yaml, js and ts
 ```
 

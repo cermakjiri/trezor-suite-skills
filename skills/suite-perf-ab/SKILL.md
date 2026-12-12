@@ -2,17 +2,17 @@
 name: suite-perf-ab
 description: >
   Measure and compare runtime performance of a Trezor Suite branch or PR against its target
-  (develop), on web and Electron desktop, with a Playwright rig: checks the branch is up to date,
-  builds both sides as release production builds, proves which build each session ran, seeds
-  identical wallet state (synthetic or trezor-user-env emulator), replays the interaction at 4x
-  and 1x CPU in ABBA order, and compares medians of main-thread CPU, long tasks, frames, input
-  delay, React commits and memory across real-use input sizes. Use it whenever someone wants to
-  benchmark, profile or A/B a Suite branch or PR, verify a perf claim before merging, asks if a
-  change made Suite faster, slower, janky or leaky, or raises re-renders, TBT, reflow, dropped
-  frames, INP, memory growth, IndexedDB cost or DOM size, even without the word "profile". Not for
-  writing the fix, suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky
-  tests or branch summaries, or exploring a build without timing it (suite-drive); function-level
-  A/B: rig/fnbench.mjs.
+  (develop) on web and Electron desktop with a Playwright rig: checks the branch is current,
+  builds both sides as release builds, proves which build each session ran, seeds
+  identical wallets (synthetic or emulator), replays the interaction at 4x and 1x CPU in
+  ABBA order, and compares medians of main-thread CPU, long tasks, frames, input delay, React
+  commits and memory at real-use input sizes. Use it whenever someone wants to benchmark,
+  profile or A/B a Suite branch or PR, verify a perf claim before merging, asks if a change made
+  Suite faster, slower, janky or leaky, or raises re-renders, TBT, reflow, dropped frames, INP,
+  memory growth, IndexedDB cost or DOM size, even without the word "profile". Not for writing
+  the fix, suite-native, build, CI or jest timing, bundle size (suite-bundle-ab), flaky tests,
+  branch summaries or exploring a build untimed (suite-drive); function-level A/B:
+  rig/fnbench.mjs.
 ---
 
 # Suite performance A/B
