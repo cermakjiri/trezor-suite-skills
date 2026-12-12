@@ -1,8 +1,12 @@
 // shared/builds.ts: which clone a new one is copied from, and the free space a build is projected to need.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, test } from 'node:test';
 
-import { type BuildRecord, type SourceCandidate, projectNeed, rankSources } from '../builds.ts';
+import { type BuildRecord, type SourceCandidate, projectNeed, rankSources, repoOf } from '../builds.ts';
 
 const GiB = 2 ** 30;
 const target = { lockBlob: 'L', yarnPath: '.yarn/releases/yarn-4.18.0.cjs', nodeMajor: 24 };
@@ -64,5 +68,43 @@ describe('projectNeed', () => {
     test('no record of a kind: the measured default; an existing clone: the floor', () => {
         assert.match(projectNeed({ kind: 'clone', from: 'c', lockLines: 40 }, []).why, /measured 2026-12-11/);
         assert.equal(projectNeed(null, []).bytes, 10 * GiB);
+    });
+});
+
+describe('repoOf', () => {
+    const checkout = (name: string): string => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'repoof-'));
+        assert.equal(spawnSync('git', ['init', '-q'], { cwd: dir }).status, 0);
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name }));
+
+        return fs.realpathSync(dir);
+    };
+    test('a checkout that is not trezor-suite is refused (exit 2), with --repo and SUITE_REPO named', () => {
+        const dir = checkout('suite-skills');
+        try {
+            assert.throws(
+                () => repoOf(dir),
+                (e: Error & { exitCode?: number }) => {
+                    assert.equal(e.exitCode, 2);
+                    assert.match(e.message, /not a trezor-suite checkout .*"?suite-skills"?.*--repo or set SUITE_REPO/);
+
+                    return true;
+                },
+            );
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+    test('SUITE_REPO is the default checkout', () => {
+        const dir = checkout('trezor-suite');
+        const before = process.env.SUITE_REPO;
+        process.env.SUITE_REPO = dir;
+        try {
+            assert.equal(repoOf(undefined), dir);
+        } finally {
+            if (before === undefined) delete process.env.SUITE_REPO;
+            else process.env.SUITE_REPO = before;
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 });

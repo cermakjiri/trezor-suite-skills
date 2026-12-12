@@ -28,6 +28,7 @@
  *   node builds.ts list [--json]
  *   node builds.ts path <sha|clone name> [--profile …]               the clone of a build, exit 1 when there is none
  *   node builds.ts rm <clone name>                                    refuses while an app serves the clone
+ * The checkout is --repo, else $SUITE_REPO, else the one the command runs in (it must be trezor-suite).
  * Exit codes: 0 ok, 1 failed (see the log it names), 2 usage, 4/5 lock problems (shared/lock.ts).
  */
 import { spawnSync } from 'node:child_process';
@@ -48,6 +49,7 @@ import {
     hasScript,
     mainCheckout,
     nvmrcNode,
+    packageName,
     proxyEnv,
     resolveAppArgv,
     resolveAppDir,
@@ -1068,16 +1070,26 @@ export const parseProfile = (v: string | undefined): Profile => {
 
     return p;
 };
-/** The repo to build from: --repo, or the checkout the command runs in. */
+/**
+ * The trezor-suite checkout to build from: --repo, else $SUITE_REPO, else the checkout the command runs in, which must
+ * be trezor-suite (run from suite-skills, `gh` would look a PR up in the wrong repository).
+ */
 export const repoOf = (v: string | undefined): string => {
-    const dir = path.resolve(v ?? process.cwd());
+    const dir = path.resolve(v ?? (process.env.SUITE_REPO || process.cwd()));
     const top = spawnSync('git', ['-c', 'core.fsmonitor=false', 'rev-parse', '--show-toplevel'], {
         cwd: dir,
         encoding: 'utf8',
     });
-    if (top.status !== 0) throw new PrepError(`${dir} is not in a trezor-suite checkout (pass --repo)`, 2);
+    if (top.status !== 0)
+        throw new PrepError(`${dir} is not in a trezor-suite checkout (pass --repo or set SUITE_REPO)`, 2);
+    const root = top.stdout.trim();
+    if (packageName(root) !== 'trezor-suite' && !exists(path.join(root, 'suite-app')))
+        throw new PrepError(
+            `${root} is not a trezor-suite checkout (its package.json is ${packageName(root) ?? 'missing'}): pass --repo or set SUITE_REPO`,
+            2,
+        );
 
-    return mainCheckout(top.stdout.trim()) ?? top.stdout.trim();
+    return mainCheckout(root) ?? root;
 };
 export const main = async (argv: string[]): Promise<number> => {
     let parsed;

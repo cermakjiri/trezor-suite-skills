@@ -38,20 +38,22 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 
 ## Rules
 
+- **Tools by capability**: where a step names a tool, the capability comes first and Claude Code's
+  tool follows in brackets; other harnesses use their own equivalent, or skip the step.
 - **Small context**: no whole log, file or table in the conversation — `tail`/`grep`,
-  `aggregate.mjs --brief`, `report.txt`, references by section (`grep '^## '`), code through an
-  Explore subagent (read a file yourself only to edit it): a 30k-token read followed by 100 calls
+  `aggregate.mjs --brief`, `report.txt`, references by section (`grep '^## '`), code through a
+  read-only exploring subagent (Claude: Explore; read a file yourself only to edit it): a 30k-token read followed by 100 calls
   costs ~3M tokens.
 - **Every permission up front**, one batch: the sandbox-off commands below and the hosts
   `github.com`, `api.github.com`, `registry.yarnpkg.com` (+ backends for `network: live`). Never
   `chmod +x`; run scripts as `node <file>`.
-- **Wait in the background**: `build`, `plan`, `open`, `tenv up` and anything over ~1 min with
-  `run_in_background`; no foreground sleep loops or repeated status polls, never `--watch` in your
+- **Wait in the background**: `build`, `plan`, `open`, `tenv up` and anything over ~1 min as a
+  background command (Claude: `run_in_background`); no foreground sleep loops or repeated status polls, never `--watch` in your
   own Bash. After starting one, tell the user what runs, its estimate and finish time, and:
-  **Run `node <skill>/rig/status.mjs --run=<id> --watch` in a terminal tab, not with `!` in the
-  Claude prompt — a `!` check re-enters the conversation and my reply re-reads the whole context
-  (8 such checks cost 6.8M tokens).** With the terminal tools (`mcp__terminal__run_in_terminal`),
-  open that tab yourself when a plan starts and link it.
+  **Run `node <skill>/rig/status.mjs --run=<id> --watch` in a terminal tab, not as a shell escape in
+  the agent's prompt (Claude: `!`) — such a check re-enters the conversation and my reply re-reads the whole context
+  (8 such checks cost 6.8M tokens).** With a terminal tool (Claude:
+  `mcp__terminal__run_in_terminal`), open that tab yourself when a plan starts and link it.
 - **No timing number from an MCP-attached page**: its debugger makes spreads ~25x slower.
 - **Parallel runs** take turns on the machine (stage `queued`); say so when another run holds it.
 
@@ -66,7 +68,7 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 | `open.mjs --run=<id> --side=B`                                        | one side open for the MCPs                                                            | **off**, bg  |
 | `run.mjs --run=<id> --side=A --out=<f>`                               | one page session                                                                      | **off**      |
 | `plan.mjs --run=<id> [--only=counts,pilot]`                           | the plan, resumable                                                                   | **off**, bg  |
-| `status.mjs --run=<id> [--watch \| --events]`                         | where it stands · Monitor events                                                      | on           |
+| `status.mjs --run=<id> [--watch \| --events]`                         | where it stands · events to watch                                                     | on           |
 | `aggregate.mjs --run=<id> [--brief]` · `report.mjs --run=<id> --text` | statistics · report                                                                   | on           |
 | `attr.mjs <x.cpuprofile> --run=<id> --side=A`                         | CPU profile → source                                                                  | on           |
 | `fnbench.mjs --config=<file> [--run=<id>] [--dry]`                    | Node function-level A/B: code no page reaches, a pure function by size (`fnbench.md`) | on, bg       |
@@ -74,16 +76,16 @@ rig is `rig/` (`references/rig.md`); the why behind each rule: `references/workf
 
 ## Workflow
 
-**Checklist** (the app's task list, `mcp__ccd_turn__update_plan`), each item with its estimate and
+**Checklist** (the app's task list (Claude: `mcp__ccd_turn__update_plan`)), each item with its estimate and
 `≈ HH:MM`, the current one in progress: `Pin + preflight` · `Brief the diff` · `Build <targets>` ·
 `Scenario + smoke` · `Counts + pilot` · `<pass> · N sessions · ≈ HH:MM` per timing pass · `Control`
 · `Aggregate + report` · `Cleanup`.
 
 ### 0. Before pinning
 
-Read the context size (`mcp__ccd_session_mgmt__get_usage`, else estimate). Above ~150k tokens stop:
+Read the context size (a usage tool (Claude: `mcp__ccd_session_mgmt__get_usage`), else estimate). Above ~150k tokens stop:
 tell the user the size, that each of the run's ~55–75 calls re-reads it (calls × size), and offer a
-fresh session with a brief (`start_session`) — or continue on their word. Then `preflight.mjs`: a
+fresh session with a brief (a new-session tool (Claude: `start_session`)) — or continue on their word. Then `preflight.mjs`: a
 power BLOCK (battery, Low Power Mode) means timing will wait — ask the user to plug in. A branch
 behind its target: step 1.
 
@@ -97,7 +99,7 @@ with **rebase first** (recommended: as it stands the result can be inconclusive)
 
 ### 2. Diff → suspects → scenarios
 
-An Explore subagent reads `git diff <A> <B>` (changed files in full, both revisions where needed)
+A read-only exploring subagent (Claude: Explore) reads `git diff <A> <B>` (changed files in full, both revisions where needed)
 and returns a brief: entry points, thunks, selectors, testids, routes, mechanism, what to seed.
 Work it through `references/problem-classes.md` and `house-rules.md` (both to the subagent for a
 large diff); write the suspects down before measuring. The PR description is a hypothesis: shared
@@ -115,7 +117,7 @@ code has consumers the author never measured.
   references/desktop.md, "Code outside the renderer", says where a changed module runs and what to
   time instead.
 - **Device**: synthetic or emulator (`workflow-details.md`). Manual or accept-edits mode (or none
-  named): ask (AskUserQuestion, recommendation first); bypass or auto: choose and say why. Record it in
+  named): ask (a question tool (Claude: AskUserQuestion), recommendation first); bypass or auto: choose and say why. Record it in
   `run.json` (`device`; emulator: `network: live`) and the reason in the caveats.
 - **Persistence off** (`remember: false`) unless the diff touches storage (`packages/suite/src/
   storage`, the storage middleware, IndexedDB code), plus one persisted pass as a negative control:
@@ -173,8 +175,8 @@ counts and logs, then `plan.mjs` (sandbox off, background). The plan by itself:
   **performance cores** (a quiet machine is still cleanest; read 1x next to the E-share flag);
 - logs to `out/plan.log`, every attempt to `out/<session>.attempt<n>.log`.
 
-While it runs, arm `status.mjs --run=<id> --events` with the Monitor tool (`timeout_ms` 1800000,
-re-arm on expiry) and refresh the checklist on each event (each wake is one model call, ~0.15–0.25M
+While it runs, arm `status.mjs --run=<id> --events` with an event-watching tool (Claude: Monitor,
+`timeout_ms` 1800000, re-arm on expiry) and refresh the checklist on each event (each wake is one model call, ~0.15–0.25M
 tokens in a fresh session; ~6–10 a run). It ends with
 `aggregate.mjs --brief`: draft the result right after; `--only=more` only when the advice says
 more sessions could change a verdict. Prefer 4x for CPU totals (after idle the first ~30 ms of work
@@ -197,8 +199,8 @@ profile where; they disagree on promise-heavy code such as IndexedDB).
 ### 7. Report
 
 Write `narrative.json` (`rig/templates/`), run `report.mjs --run=<id> --text` and review
-**`report.txt`**, not the HTML (~8–10k vs ~40k tokens); load `artifact-design`, publish
-`report.html` with the Artifact tool. **Lead with the regression**; check the stated motivation
+**`report.txt`**, not the HTML (~8–10k vs ~40k tokens); publish `report.html` as an
+artifact (Claude: load `artifact-design`, then the Artifact tool). **Lead with the regression**; check the stated motivation
 apart from the result; fill `inputSizes` (the "Input sizes in real use" section: what `n` counts,
 one row per real case with where its size comes from, the pass or size that stands for it and the
 effect there, then how `n` grows and from which size a user would notice; a change whose cost does

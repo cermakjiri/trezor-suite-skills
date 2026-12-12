@@ -27,7 +27,8 @@
  *   node tenv.ts up [--profile e2e|rc|perf-ab] [--repo DIR] [--regtest] [--pull] [--dry-run]
  *   node tenv.ts down [--profile …] [--force]
  *   node tenv.ts regtest [--profile …] [--fresh]
- *   node tenv.ts enumerate [origin]        the devices the bridge lists for origin (default http://localhost:8000)
+ *   node tenv.ts enumerate [origin]        the devices the bridge lists for origin (default http://localhost:8000);
+ *                                          exits 1 when the bridge lists none (it is the "bridge sees a device" check)
  *   node tenv.ts serving                   the container that publishes 9001, if any
  *   node tenv.ts status [--json]
  * Env: TENV_WS_URL, TENV_BRIDGE_PORT, TENV_BLOCKBOOK_URL, TENV_IMAGE (image override), TENV_PULL=1 (as --pull),
