@@ -300,3 +300,52 @@ heads).
     (`modules/trezor-connect.ts`) together.
   - Codesigned builds therefore never have it, so suite-perf-ab's `release` timing builds keep the patch variant
     (phase 3 step 2).
+
+### Taken while implementing (2026-12-12, the recommended option each time)
+
+- **The `--bridge-port` switch already existed.** Another session committed it at 08:03 (trezor-suite 46181c7f25, branch
+  `feat/desktop-bridge-port`, also pushed to origin by that session). It matches the decision above (the gate, both
+  places, the `Starting (Test: No, port: N)` line, unit tests), so it is used as is rather than written twice.
+- **Builds without the switch** keep the existing fallback in suite-env and record-changes (the emulator held, stopped,
+  for the app's life); the patch variant is the rig's path, where builds are codesigned.
+- **A clone is copied only from a clone of the same checkout**: another checkout's `.git` failed the checkout step's
+  fetch (refs that differ only in case on a case-insensitive volume).
+- **Phase 1's hypothesis was wrong**, measured: the main checkout (`~/dev/satoshilabs/trezor-suite`) has no node_modules,
+  so a clone of it installs all of it (6.3 GiB of 8.4). A clone of a clone with 1,427 yarn.lock lines different took
+  1.24 GiB. Also found: `git checkout --force` in a copy rewrote every tracked file (0.45 GiB, new inodes); the build
+  refreshes the index first.
+- **Phase 5 step 3**: the report keeps pairing A and B and says which sides it leaves out; `boot.mjs --aggregate` and
+  `aggregate.mjs` cover every side.
+- **Phase 7 additions**: a checkout hidden in a run is kept while it holds work found nowhere else (another origin,
+  uncommitted changes, a HEAD on no remote branch; a submodule pointer does not count); the low-space cleanup runs
+  before a build takes any lock. The `~/.local/share` survey extended the rule to suite-bundle-ab's home (its runs
+  stay, a run's scratch goes after a day, its pre-shared-cache `clones/` follow the clone rule).
+- **Phase 2**: the window is attached paused so the probe installs at document start (~55 ms, every side alike);
+  device boots are refused for now.
+
+## Results (2026-12-12)
+
+All on local `main` of suite-skills; nothing pushed. `pnpm check` green after every commit (148 tests at the end).
+Each phase's commits were reviewed (code-review agent) and every finding of Low or higher fixed.
+
+| Phase          | Commits                    | Verified                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4 descriptions | ca7cbf0 (fixes in 2c75a32) | check fails before the trim (1,054 and 1,108 as parsed), passes after (1,000 and 1,003); no trigger evals exist for these two skills                                                                                                                                                                                                                                                    |
+| 1 clone cost   | 39e9c07, 2c75a32           | develop 546a6516d0 desktop release from the main checkout: recorded 8.16 GiB + 0.25 Electron = df 8.41 GiB; from that clone (same yarn.lock): recorded 1.005, df 1.006 GiB; from a clone 1,427 yarn.lock lines off: recorded 1.241, df 1.241 GiB; with the index refresh a clone of a clone took 0.56–0.63 GiB; source picker unit tests                                                |
+| 7 cleanup      | 39e9c07, 2c75a32, 098ab72  | unit tests (age, open/merged/closed PR, branch gone, gh/ls-remote failure, in use, named by a recent run, KEEP, hidden checkouts with and without unpushed work, suite-bundle-ab's home); dry runs kept every run, all retro-26-12 data (KEEP in the three runs and in suite-bundle-ab's) and every live-branch clone                                                                   |
+| 6 small fixes  | c40225a                    | repoOf unit tests (another repo refused with exit 2, SUITE_REPO)                                                                                                                                                                                                                                                                                                                        |
+| 3 bridge port  | a39a751, c21e518           | tenv up, its emulator on (bridge lists 1 device): develop as built saw BridgeTransport 1 / 1 device; its port variant 9c1f61b2fa and the switch build 46181c7f25 (isolated suite-env launch, `Starting (Test: No, port: 21338)` in its log) saw BridgeTransport 0 / 0 devices; preflight blocked a run without bridgePort naming `com.docker.backend`                                   |
+| 5 revs.mjs     | c1741d6, 2e0eabc           | `--pr=35393 --accept-behind=replay --also-pr=34961` pinned 27c13e9680 and 547ef866f1 on 546a6516d0, as `builds.ts pr --rebased`                                                                                                                                                                                                                                                         |
+| 2 boot.mjs     | f65ebe4, 2e0eabc           | A/A (develop on both sides, 8 launches each): no median moved more than 5 ms, all overlapping. develop vs #35393 rebased (16 each, 48/48 valid with #34961): `suite:ready` −343 ms from spawn (CI −428…−200), −323 ms from navigation start (CI −339…−287); #34961 −256 / −318 ms. After the probe fix: installs at `readyState` loading; a SIGTERMed pass leaves no Electron or helper |
+
+Disk (`df`, the data volume): 32.3 GiB free at the start; the verification builds took ~12 GiB; the cleanup freed 0.1 GiB
+(stale app and profile folders) and then 17.2 GiB (suite-bundle-ab's stale run scratch and seven orphaned clones); the
+six clones this work built were removed (12.4 GiB): 49.2 GiB free at the end. The seven clones built on 2026-12-11 were
+all used within a day, so the rule kept them; it removes those whose branches are dead once they are a day old.
+
+Follow-ups found on the way, not done here:
+
+- The rig's desktop scenarios (`examples/account-switch`) wait for `window.TrezorConnect`, which current develop's
+  codesigned desktop build does not expose: `run.mjs` desktop sessions stop at "app did not get ready" (develop and
+  its port variant alike).
+- `boot.mjs`: device boots, a web cold load, `report.mjs` integration (as planned).
