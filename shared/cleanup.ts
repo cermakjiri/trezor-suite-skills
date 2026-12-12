@@ -44,7 +44,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { type BuildRecord, cloneCost, gib, readRecord, variantRef } from './builds.ts';
+import { type BuildRecord, cloneCost, gib, readRecord, repoOf, variantRef } from './builds.ts';
 import { isObj } from './guards.ts';
 import {
     LEASES,
@@ -84,6 +84,11 @@ export interface CloneFacts {
     namedByActive: string[];
     /** asked only when nothing cheaper keeps the clone (it may call gh) */
     branch: () => BranchState;
+    /**
+     * For a checkout hidden in a run: what it holds that exists nowhere else (uncommitted changes, commits on no
+     * remote branch, another repository), or null. Asked only once its branch reads dead.
+     */
+    unique?: () => string | null;
 }
 const ago = (ms: number): string => (ms < DAY_MS ? `${(ms / 3600000).toFixed(1)} h` : `${(ms / DAY_MS).toFixed(1)} d`);
 /** The clone rule; a checkout hidden in a run follows it too. */
@@ -97,6 +102,8 @@ export const decideClone = (f: CloneFacts, now: number): Decision => {
     const b = f.branch();
     if (b.state === 'alive') return { keep: true, why: b.why };
     if (b.state === 'unknown') return { keep: true, why: `branch state unknown (${b.why}): kept` };
+    const u = f.unique?.();
+    if (u) return { keep: true, why: `holds work found nowhere else (${u}): kept` };
 
     return { keep: false, why: `last used ${ago(age)} ago; ${b.why}` };
 };
@@ -316,6 +323,8 @@ export interface CloneInfo {
     name: string;
     path: string;
     record: BuildRecord | null;
+    /** a hidden checkout's work found nowhere else (CloneFacts.unique) */
+    unique?: () => string | null;
     /** the commit whose branch decides: a replay's or variant's head, else the build's */
     head: string | null;
     lastUsedMs: number;
@@ -342,11 +351,16 @@ const headOf = (c: string, r: BuildRecord | null, repo: string | null): string |
     const sha = r?.sha ?? (isObj(st) && typeof st.buildSha === 'string' ? st.buildSha : null);
     if (isObj(st) && typeof st.sha === 'string' && st.sha !== sha && /^[0-9a-f]{40}$/.test(st.sha)) return st.sha;
     if (!sha) return isObj(st) && typeof st.sha === 'string' ? st.sha : null;
-    const meta = repo ? gitIn(repo, ['log', '-1', '--format=%P%n%s', sha]) : null;
-    const [parents, subject] = meta?.split('\n') ?? [];
-    if (subject?.startsWith('variant of ') && parents && !parents.includes(' ')) return parents;
+    // a variant of a variant (a patch, then the bridge port moved): back to the revision both vary
+    let head = sha;
+    for (let i = 0; repo && i < 3; i++) {
+        const meta = gitIn(repo, ['log', '-1', '--format=%P%n%s', head]);
+        const [parents, subject] = meta?.split('\n') ?? [];
+        if (!subject?.startsWith('variant of ') || !parents || parents.includes(' ')) break;
+        head = parents;
+    }
 
-    return sha;
+    return head;
 };
 export const clones = (repo: string | null): CloneInfo[] =>
     ls(path.join(home(), 'clones'))
@@ -363,8 +377,30 @@ export const clones = (repo: string | null): CloneInfo[] =>
                 inUse: inUseText(cloneUsers(c), queue(`clone-${path.basename(c)}`)),
             };
         });
+/**
+ * What a checkout hidden in a run holds that exists nowhere else, or null: an agent's copy, unlike a clone, may have
+ * uncommitted changes, commits never pushed, or be another repository altogether.
+ */
+const uniqueWork = (p: string, repo: string | null): string | null => {
+    const url = gitIn(p, ['remote', 'get-url', 'origin']);
+    if (!url || !/[/:]trezor\/trezor-suite(\.git)?$/.test(url))
+        return `its origin is ${url || 'none'}, not trezor-suite`;
+    // --no-optional-locks: no index refresh written, which would make it look used
+    const dirty = gitIn(p, ['--no-optional-locks', 'status', '--porcelain'], 120000);
+    if (dirty === null) return 'git status failed';
+    if (dirty) return `uncommitted changes in ${dirty.split('\n').length} paths`;
+    const onRemote = (cwd: string): boolean =>
+        !!gitIn(cwd, ['for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/remotes']);
+    const head = gitIn(p, ['rev-parse', 'HEAD']);
+    const inRepo =
+        !!repo &&
+        !!head &&
+        !!gitIn(repo, ['for-each-ref', '--contains', head, '--count=1', '--format=%(refname)', 'refs/remotes']);
+
+    return onRemote(p) || inRepo ? null : 'HEAD is on no remote branch: commits only it has';
+};
 /** Folders with their own .git inside run folders (not under node_modules), three levels deep at most. */
-export const hiddenCheckouts = (rs: readonly RunInfo[], lines: string[]): CloneInfo[] => {
+export const hiddenCheckouts = (rs: readonly RunInfo[], lines: string[], repo: string | null): CloneInfo[] => {
     const out: CloneInfo[] = [];
     const walk = (d: string, run: RunInfo, left: number): void => {
         let entries: fs.Dirent[];
@@ -377,16 +413,21 @@ export const hiddenCheckouts = (rs: readonly RunInfo[], lines: string[]): CloneI
             if (!e.isDirectory() || e.name === 'node_modules' || e.name === '.git') continue;
             const p = path.join(d, e.name);
             if (exists(path.join(p, '.git'))) {
-                const head = gitIn(p, ['rev-parse', '--verify', '-q', 'HEAD']);
+                const record = readRecord(p);
+                // before anything runs git in it: the age is its own files'
+                const lastUsedMs = Math.max(
+                    newestUnder(p, Infinity),
+                    newest(['HEAD', 'index', path.join('logs', 'HEAD')].map(f => path.join(p, '.git', f))),
+                );
+                const own = gitIn(p, ['rev-parse', '--verify', '-q', 'HEAD']);
+                const head = record ? headOf(p, record, repo) : own && /^[0-9a-f]{40}$/.test(own) ? own : null;
                 out.push({
                     name: path.relative(path.join(home(), 'runs'), p),
                     path: p,
-                    record: null,
-                    head: head && /^[0-9a-f]{40}$/.test(head) ? head : null,
-                    lastUsedMs: Math.max(
-                        newestUnder(p, Infinity),
-                        newest(['HEAD', 'index', path.join('logs', 'HEAD')].map(f => path.join(p, '.git', f))),
-                    ),
+                    record,
+                    head,
+                    unique: () => uniqueWork(p, repo),
+                    lastUsedMs,
                     inUse: run.live ?? (usedOnCommandLine(p, lines) ? 'a process runs in it' : null),
                     hiddenIn: run.id,
                 });
@@ -500,9 +541,17 @@ export const remoteOf = (repo: string | null): Remote => {
         },
     };
 };
-/** The trezor-suite checkout to ask about branches: --repo, else the one most clones were built from. */
+/**
+ * The trezor-suite checkout to ask about branches (and --refs acts on): --repo, else $SUITE_REPO or the one the command
+ * runs in, else the one most clones were built from.
+ */
 export const repoFor = (flag: string | undefined): string | null => {
     if (flag) return mainCheckout(path.resolve(flag)) ?? path.resolve(flag);
+    try {
+        return repoOf(undefined);
+    } catch {
+        // not run inside a trezor-suite checkout, and no SUITE_REPO
+    }
     const counts = new Map<string, number>();
     for (const c of ls(path.join(home(), 'clones'))) {
         const r = readRecord(c);
@@ -551,7 +600,7 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
         });
     }
     const byId = new Map(rs.map(r => [r.id, r]));
-    for (const h of hiddenCheckouts(rs, lines)) {
+    for (const h of hiddenCheckouts(rs, lines, repo)) {
         const run = h.hiddenIn ? byId.get(h.hiddenIn) : undefined;
         items.push({
             kind: 'hidden checkout',
@@ -565,6 +614,7 @@ export const plan = (o: { repo?: string | null; now?: number; remote?: Remote } 
                     keptBy: run?.keep ? [run.id] : [],
                     namedByActive: [],
                     branch: branch(h.head),
+                    unique: h.unique,
                 },
                 now,
             ),
@@ -595,9 +645,10 @@ export const removePath = async (
     why: string,
     log: Log,
 ): Promise<boolean> => {
-    const doIt = (): void => {
+    // asynchronous: a clone's node_modules takes 10-15 s to remove, and the lock's heartbeat must keep beating
+    const doIt = async (): Promise<void> => {
         const before = freeBytes(home());
-        fs.rmSync(item.path, { recursive: true, force: true });
+        await fs.promises.rm(item.path, { recursive: true, force: true });
         const freed = freeBytes(home()) - before;
         fs.appendFileSync(
             logFile(),
@@ -606,7 +657,7 @@ export const removePath = async (
         log(`removed ${item.name} (${gib(freed)} freed): ${why}`);
     };
     if (item.kind !== 'clone') {
-        doIt();
+        await doIt();
 
         return true;
     }
@@ -623,7 +674,7 @@ export const removePath = async (
 
             return false;
         }
-        doIt();
+        await doIt();
 
         return true;
     } finally {
@@ -735,7 +786,7 @@ const list = (o: { du: boolean; repo: string | null }): void => {
             `  ${c.name.padEnd(22)} ${(r ? gib(cloneCost(r)) : 'no record').padStart(9)}${o.du ? ` ${gib(du(c.path)).padStart(9)} du` : ''}  ${r ? Object.keys(r.targets).join('+') || 'no build' : ''}  used ${ago(now - c.lastUsedMs)} ago${r?.source ? `  from ${r.source.kind === 'main' ? 'main' : r.source.from}` : ''}${by.length ? `  · runs: ${by.join(', ')}` : ''}${c.inUse ? `  · IN USE: ${c.inUse}` : ''}`,
         );
     }
-    const hidden = hiddenCheckouts(rs, lines);
+    const hidden = hiddenCheckouts(rs, lines, o.repo);
     if (hidden.length) {
         console.log('\ncheckouts hidden in runs (follow the clone rule):');
         for (const h of hidden)

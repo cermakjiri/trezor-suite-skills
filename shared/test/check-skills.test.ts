@@ -17,6 +17,10 @@ describe('parseFrontMatter', () => {
         assert.equal(parseFrontMatter(doc("d: 'it''s'"))?.d, "it's");
         assert.equal(parseFrontMatter(doc('d: "a\\"b"'))?.d, 'a"b');
     });
+    test('a plain or quoted scalar continued over indented lines is folded, as YAML reads it', () => {
+        assert.equal(parseFrontMatter(doc('d: one\n  two\n\n  three\nx: y'))?.d, 'one two\nthree');
+        assert.equal(parseFrontMatter(doc('d: "one\n  two"'))?.d, 'one two');
+    });
     test('no front matter', () => {
         assert.equal(parseFrontMatter('# Title\n'), null);
     });

@@ -245,8 +245,8 @@ are not compared with anything; builds always take it (`shared/builds.ts`). A se
 then the emulator, the way every skill does (`shared/suite-env.ts` takeResources): it waits for the
 emulator while holding the machine for 5 min at most, then lets the machine go until the emulator is free.
 
-Disk is the other shared limit: every pinned commit × profile is a clone, which takes 1.0–1.3 GiB of real disk when copied from a built clone with the same yarn.lock (the build cache's default), 6–9.5 GiB from the main checkout
-(yarn.lock 300–400 lines off: `yarn install` rewrites most of node_modules). `builds.ts list` and `cleanup.mjs` show
+Disk is the other shared limit: every pinned commit × profile is a clone, which takes 1.0–1.3 GiB of real disk when copied from a built clone of the same checkout (the build cache's default; 1.2 GiB even with 1,427 yarn.lock lines different), 6–9.5 GiB from the main checkout
+(it had no node_modules on 2026-12-12: `yarn install` writes all of it, 6.3 GiB). `builds.ts list` and `cleanup.mjs` show
 each clone's recorded cost (`diskBytes` in its build.json: the free-space drop per step; `du` counts the blocks a clone
 shares again). A build checks free space against the most a recent clone of the same kind of source took, +25 %, 10 GiB
 at least, and runs the automatic cleanup first when short; `preflight.mjs` checks free space too.

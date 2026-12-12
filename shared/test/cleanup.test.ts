@@ -108,8 +108,14 @@ describe('--auto --yes on a home', () => {
     const old = (NOW - 3 * DAY_MS) / 1000;
     /** Ages every file and folder under p (the walk follows no links). */
     const age = (p: string, t = old): void => {
-        for (const e of fs.readdirSync(p, { withFileTypes: true, recursive: true }))
-            fs.utimesSync(path.join(e.parentPath, e.name), t, t);
+        for (const e of fs.readdirSync(p, { withFileTypes: true, recursive: true })) {
+            try {
+                fs.utimesSync(path.join(e.parentPath, e.name), t, t);
+            } catch (err) {
+                // a lock file git removed meanwhile
+                if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+            }
+        }
         fs.utimesSync(p, t, t);
     };
     const clone = (name: string, sha: string): string => {
@@ -169,16 +175,39 @@ describe('--auto --yes on a home', () => {
         fs.writeFileSync(path.join(keepRun, 'KEEP'), '');
         run('busy', { A: { sha: '4'.repeat(40) } }, true);
         const oldRun = run('old', { A: { clone: stale } });
-        const hidden = path.join(oldRun, 'verify', 'copy');
-        fs.mkdirSync(hidden, { recursive: true });
-        const git = (...a: string[]): void => {
-            const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: hidden });
-            assert.equal(r.status, 0, String(r.stderr));
+        // two copies of a trezor-suite checkout: one whose HEAD is on a remote branch, one with a commit only it has
+        const checkout = (dir: string, pushed: boolean): string => {
+            const p = path.join(oldRun, 'verify', dir);
+            fs.mkdirSync(p, { recursive: true });
+            const git = (...a: string[]): void => {
+                const r = spawnSync(
+                    'git',
+                    [
+                        '-c',
+                        'user.name=t',
+                        '-c',
+                        'user.email=t@t',
+                        '-c',
+                        'maintenance.auto=false',
+                        '-c',
+                        'gc.auto=0',
+                        ...a,
+                    ],
+                    { cwd: p },
+                );
+                assert.equal(r.status, 0, String(r.stderr));
+            };
+            git('init', '-q');
+            git('remote', 'add', 'origin', 'https://github.com/trezor/trezor-suite.git');
+            fs.writeFileSync(path.join(p, 'f'), 'x');
+            git('add', 'f');
+            git('commit', '-qm', 'c');
+            if (pushed) git('update-ref', 'refs/remotes/origin/gone', 'HEAD');
+
+            return p;
         };
-        git('init', '-q');
-        fs.writeFileSync(path.join(hidden, 'f'), 'x');
-        git('add', 'f');
-        git('commit', '-qm', 'c');
+        const hidden = checkout('copy', true);
+        const unpushed = checkout('local', false);
         age(oldRun);
         for (const f of ['apps/retro-A', 'apps/old-A', 'profiles/old-web-B']) {
             fs.mkdirSync(path.join(home, f), { recursive: true });
@@ -194,13 +223,22 @@ describe('--auto --yes on a home', () => {
         });
         const gone = r.removed.map(i => i.name).sort();
         assert.deepEqual(gone, ['111111111111.e2e', 'apps/old-A', 'profiles/old-web-B', 'runs/old/verify/copy']);
-        for (const p of [kept, served, recent, keepRun, path.join(oldRun, 'run.json'), path.join(home, 'apps/retro-A')])
+        for (const p of [
+            kept,
+            served,
+            recent,
+            keepRun,
+            unpushed,
+            path.join(oldRun, 'run.json'),
+            path.join(home, 'apps/retro-A'),
+        ])
             assert.ok(fs.existsSync(p), p);
         assert.ok(!fs.existsSync(stale) && !fs.existsSync(hidden));
         const why = (name: string): string => r.items.find(i => i.name === name)?.decision.why ?? '';
         assert.match(why('222222222222.release'), /KEEP in retro/);
         assert.match(why('333333333333.e2e'), /in use/);
         assert.match(why('444444444444.release'), /named by busy/);
+        assert.match(why('runs/old/verify/local'), /holds work found nowhere else \(HEAD is on no remote branch/);
         const log = fs.readFileSync(path.join(home, 'cleanup.log'), 'utf8').trim().split('\n');
         assert.equal(log.length, 4);
         assert.match(

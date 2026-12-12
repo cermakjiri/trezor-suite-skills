@@ -637,7 +637,7 @@ reinstalled for the restored checkout (every run does it) — other sessions sha
 
 With `--clones` nothing in the working tree changed (say so: the run's `git status` before and after
 are identical) and no install ran there. A clone's build dir is back as it was; the clones stay
-in the shared build cache for the next run (`du` reports ~15 GB each, but they are copy-on-write: 1.0–1.3 GiB of real disk when copied from a built clone with the same yarn.lock (the build cache's default), 6–9.5 GiB from the main checkout) — `node <suite-skills>/shared/builds.ts rm <clone>` removes one,
+in the shared build cache for the next run (`du` reports ~15 GB each, but they are copy-on-write: 1.0–1.3 GiB of real disk when copied from a built clone of the same checkout (the build cache's default; 1.2 GiB even with 1,427 yarn.lock lines different), 6–9.5 GiB from the main checkout) — `node <suite-skills>/shared/builds.ts rm <clone>` removes one,
 `node <suite-skills>/shared/cleanup.ts --auto --yes` every stale one (run it at the end). `--load` adds ~130 MB per kept release build, the `load/` folder (sessions,
 profiles, brotli cache ~10 MB per side) and `load/report.md`; keep the folder until the report is
 written up. Desktop loading adds per side the kept renderer (~300 MB, mostly firmware binaries,

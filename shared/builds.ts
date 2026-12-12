@@ -5,7 +5,7 @@
  * with CI's recipe (the same steps as suite-perf-ab's rig/build.mjs): the drivers in shared/e2e/ serve and run a build
  * from inside its clone, and the desktop app needs the clone's node_modules anyway. A new clone is copied from the
  * nearest built clone (the same yarn.lock, else the fewest lines of it changed; `--from main` forces the main
- * checkout): its node_modules then mostly stays shared, ~1 GiB of real disk instead of 6-9.5 GiB.
+ * checkout): its node_modules then stays shared, ~1-1.3 GiB of real disk instead of 6-9.5 GiB.
  * `<clone>/.suite-build/build.json` is the provenance: the commit, the profile and its environment, the Node, per
  * target the commit the bundle itself names and the automation tools version the revision ships, the source it was
  * copied from and the real disk each step took (`diskBytes`), which the next build's free-space check projects from.
@@ -619,11 +619,12 @@ export const cloneCost = (r: BuildRecord): number | null =>
 
 // ------------------------------------------------------------------ where a new clone is copied from
 /**
- * A clone is an APFS copy: it costs nothing until a file changes. Checkout and `yarn install` then rewrite what differs
- * from the source, and a node_modules installed for another yarn.lock is rewritten nearly whole: a clone of the main
- * checkout (yarn.lock 300-400 lines off) took 6-9.5 GiB, a clone of a built clone with the same yarn.lock 1.0-1.3 GiB.
- * So a new clone is copied from the nearest built clone: the same yarn.lock, else the fewest lines of it changed, with
- * the same yarnPath and Node major in both cases; else from the main checkout.
+ * A clone is an APFS copy: it costs nothing until a file changes. Checkout and `yarn install` then write what differs
+ * from the source. The main checkout has had no node_modules (2026-12-12), so a clone of it installs all of it: 6.3 GiB
+ * of the 8.4 GiB such a clone took. A clone of a built clone took 1.0 GiB with the same yarn.lock and 1.2 GiB with
+ * 1,427 lines of it different (yarn rewrites only the packages that changed). So a new clone is copied from the
+ * nearest built clone of the same checkout: the same yarn.lock, else the fewest lines of it changed, with the same
+ * yarnPath and Node major in both cases; else from the main checkout.
  */
 export interface LockFacts {
     /** git blob of yarn.lock at the commit */
@@ -680,10 +681,20 @@ export const lockLinesBetween = (repo: string, a: string, b: string): number | n
 
     return m ? Number(m[1]) + Number(m[2]) : 0;
 };
-/** Every installed clone but `except`, as a source candidate for a clone of `sha`. */
+/**
+ * Every installed clone of the same checkout but `except`, as a source candidate for a clone of `sha`. A clone of another
+ * checkout carries that one's .git: the checkout step's fetch of this one's refs into it can fail (refs that differ
+ * only in case, on a case-insensitive volume).
+ */
 const sourceCandidates = (repo: string, sha: string, target: LockFacts, except: string): SourceCandidate[] =>
     list()
-        .filter(r => r.name !== except && (r.installedAt || Object.keys(r.targets).length) && exists(r.clone))
+        .filter(
+            r =>
+                r.name !== except &&
+                path.resolve(r.repo) === path.resolve(repo) &&
+                (r.installedAt || Object.keys(r.targets).length) &&
+                exists(r.clone),
+        )
         .flatMap(r => {
             const facts = lockFactsAt(repo, r.sha);
             const installedAt =
@@ -704,12 +715,12 @@ const sourceCandidates = (repo: string, sha: string, target: LockFacts, except: 
 type SourceKind = 'main' | 'clone-same-lock' | 'clone-other-lock';
 const kindOf = (s: CloneSource): SourceKind =>
     s.kind === 'main' ? 'main' : s.lockLines === 0 ? 'clone-same-lock' : 'clone-other-lock';
-/** With no recorded clone of a kind yet: the 2026-12-11 measurements (release desktop builds). */
+/** With no recorded clone of a kind yet: the 2026-12-11/12 measurements (release desktop builds). */
 const DEFAULT_COST: Record<SourceKind, number> = {
     main: 9.5 * 2 ** 30,
     'clone-same-lock': 1.3 * 2 ** 30,
-    // unmeasured: assume the worst
-    'clone-other-lock': 9.5 * 2 ** 30,
+    // 1.24 GiB with yarn.lock 1,427 lines off (2026-12-12): yarn rewrites only the packages that changed
+    'clone-other-lock': 1.3 * 2 ** 30,
 };
 /** A build that runs out of disk halfway leaves a broken clone: never start one with less than this free. */
 const MIN_FREE_BYTES = 10 * 2 ** 30;
@@ -744,13 +755,20 @@ export const projectNeed = (
 };
 /**
  * Free space for a build: below its projected need, the automatic cleanup (shared/cleanup.ts) removes what its rule
- * allows first; still short, the build stops naming the estimate.
+ * allows first (only with `cleanup`: before the build takes any lock, since the cleanup's git, gh and removals can
+ * outlast a held lock's heartbeat); still short, the build stops naming the estimate.
  */
-const checkFreeSpace = async (need: { bytes: number; why: string }, log: Log): Promise<void> => {
+const checkFreeSpace = async (
+    need: { bytes: number; why: string },
+    log: Log,
+    { cleanup }: { cleanup: boolean },
+): Promise<void> => {
     if (freeBytes() >= need.bytes) return;
-    log(`${gib(freeBytes())} free, the build needs about ${gib(need.bytes)} (${need.why}): automatic cleanup`);
-    const { autoCleanup } = await import('./cleanup.ts');
-    await autoCleanup({ yes: true, log: line => log(`   ${line}`) });
+    if (cleanup) {
+        log(`${gib(freeBytes())} free, the build needs about ${gib(need.bytes)} (${need.why}): automatic cleanup`);
+        const { autoCleanup } = await import('./cleanup.ts');
+        await autoCleanup({ yes: true, log: line => log(`   ${line}`) });
+    }
     const free = freeBytes();
     if (free >= need.bytes) return;
     throw new PrepError(
@@ -799,6 +817,21 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
 
         return r;
     };
+
+    // the space a build will need, and the cleanup when short, before any lock is held: a build found cached under
+    // the lock never gets here, one that does is checked again there (without the cleanup)
+    const cached = readRecord(clone);
+    if (o.rebuild || !cached || !o.targets.every(t => cached.targets[t])) {
+        const target = exists(clone) ? null : lockFactsAt(repo, o.sha);
+        const best =
+            target && o.from !== 'main' ? rankSources(target, sourceCandidates(repo, o.sha, target, name))[0] : null;
+        const kind: CloneSource | null = !target
+            ? null
+            : best
+              ? { kind: 'clone', from: best.name, lockLines: best.lockLines }
+              : { kind: 'main', from: repo, lockLines: null };
+        await checkFreeSpace(projectNeed(kind, list()), log, { cleanup: true });
+    }
 
     return withLock(
         `clone-${name}`,
@@ -859,7 +892,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 source ??= { kind: 'main', from: repo, lockLines: lockLinesBetween(repo, 'HEAD', o.sha) };
                 const src = source;
                 try {
-                    await checkFreeSpace(projectNeed(src, list()), log);
+                    await checkFreeSpace(projectNeed(src, list()), log, { cleanup: false });
                     await step('clone', async () => {
                         log(
                             `${name}: cloning ${src.kind === 'main' ? `the main checkout ${repo}` : `the clone ${src.from}`} (yarn.lock ${src.lockLines === 0 ? 'the same' : src.lockLines === null ? 'differs' : `${src.lockLines} lines off`})`,
@@ -871,7 +904,7 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 } finally {
                     from?.held.release();
                 }
-            } else await checkFreeSpace(projectNeed(null, []), log);
+            } else await checkFreeSpace(projectNeed(null, []), log, { cleanup: false });
             await step('checkout', async () => {
                 // an older clone predates commits fetched or replayed in the main checkout since: fetch them from there
                 if (spawnSync('git', ['cat-file', '-e', `${o.sha}^{commit}`], { cwd: clone }).status !== 0)
@@ -885,6 +918,9 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                         ],
                         { log },
                     );
+                // a copy's files have new inodes, so the index's stat data matches none of them and `checkout --force`
+                // rewrites every tracked file (0.45 GiB of new blocks); refreshed, it writes only what differs
+                spawnSync('git', ['-c', 'core.fsmonitor=false', 'update-index', '-q', '--refresh'], { cwd: clone });
                 git(['checkout', '--quiet', '--force', '--detach', o.sha], clone);
                 if (git(['rev-parse', 'HEAD'], clone) !== o.sha)
                     throw new PrepError(`checkout of ${o.sha} did not land in ${clone}`, 1);
@@ -1006,8 +1042,12 @@ export const build = async (o: BuildOptions): Promise<BuildRecord> => {
                 }
                 for (const [label, argv] of TARGET_STEPS[t].steps)
                     await yarnStep(label, argv, PROFILES[profile].env[t]);
-                if (t === 'desktop')
+                if (t === 'desktop') {
+                    // not a step of its own (callers estimate by steps), but its ~0.25 GiB is part of the clone's cost
+                    const before = freeBytes();
                     await ensureElectron(clone, node.bin, path.join(logs, 'electron-install.log'), log);
+                    disk['electron binary'] = (disk['electron binary'] ?? 0) + before - freeBytes();
+                }
                 const out = outputsOf(clone, t);
                 out.check();
                 const files = out.dirs.flatMap(jsFilesUnder);

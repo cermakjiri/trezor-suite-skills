@@ -16,8 +16,9 @@ const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const chars = (s: string): number => Array.from(s).length;
 
 /**
- * The top-level scalars of a front matter block: plain or quoted on one line, or a literal (`|`) or folded (`>`)
- * block with an optional chomping indicator. Enough for SKILL.md headers; nested maps are skipped.
+ * The top-level scalars of a front matter block: plain or quoted (continued over indented lines, folded), or a
+ * literal (`|`) or folded (`>`) block with an optional chomping indicator. Enough for SKILL.md headers; nested maps
+ * are skipped.
  */
 export const parseFrontMatter = (text: string): Record<string, string> | null => {
     const m = /^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)/.exec(text);
@@ -31,12 +32,25 @@ export const parseFrontMatter = (text: string): Record<string, string> | null =>
         const raw = (kv[2] ?? '').trim();
         const block = /^([|>])([+-]?)$/.exec(raw);
         if (!block) {
-            const quoted = /^(["'])([\s\S]*)\1$/.exec(raw);
+            // a plain or quoted scalar may go on over indented lines: folded, a break a space, an empty line a newline
+            const parts = [raw];
+            while (i + 1 < lines.length && /^(\s+\S|\s*$)/.test(lines[i + 1] ?? '')) {
+                parts.push((lines[i + 1] ?? '').trim());
+                i += 1;
+            }
+            while (parts.length > 1 && parts.at(-1) === '') parts.pop();
+            let text = '';
+            parts.forEach((p, n) => {
+                if (n === 0) text = p;
+                else if (p === '') text += '\n';
+                else text += `${text.endsWith('\n') ? '' : ' '}${p}`;
+            });
+            const quoted = /^(["'])([\s\S]*)\1$/.exec(text);
             out[key] = quoted
                 ? quoted[1] === "'"
                     ? (quoted[2] ?? '').replaceAll("''", "'")
-                    : JSON.parse(`"${quoted[2] ?? ''}"`)
-                : raw;
+                    : JSON.parse(`"${(quoted[2] ?? '').replaceAll('\n', '\\n')}"`)
+                : text;
             continue;
         }
         const body: string[] = [];
