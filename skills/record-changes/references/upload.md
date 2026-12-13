@@ -53,8 +53,9 @@ stale after an upload; take a new snapshot when `upload_file` rejects it.
 
 ## The comment
 
-A bare asset URL renders as a video player when it stands alone on a line or alone in a table cell,
-so a `| flow | before | after |` table gives side-by-side players.
+A bare video asset URL renders as a video player when it stands alone on a line or alone in a table
+cell, and a PNG screenshot renders as an inline image with `![<alt>](<asset URL>)`, so a
+`| flow / step | before | after |` table gives side-by-side players or images.
 
 - **Shared path (preferred):** post or update the single UI check comment via `pr-deliver`, which
   adds the required `🤖 Agent <Model> <Version>:` prefix (`trezor-suite`'s
@@ -80,7 +81,8 @@ then write the new body into a JSON file as `{"body": …}` and send it with `gh
   repos/<owner>/<repo>/issues/comments/<id> --input <file.json>`.
 
 - Verify the result: `gh api -H "Accept: application/vnd.github.full+json"
-  repos/<owner>/<repo>/issues/comments/<id> --jq .body_html` must contain one `<video` per clip.
+  repos/<owner>/<repo>/issues/comments/<id> --jq .body_html` must contain one `<video` per clip
+  and one `<img` per screenshot.
 - No severity labels; bare `#123` only for real issue or PR references.
 
 ## When the sign-in does not come

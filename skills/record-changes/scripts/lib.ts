@@ -33,6 +33,7 @@ export interface RcPage extends SharedPage {
     setDefaultTimeout: (timeout: number) => void;
     getByTestId: (id: string | RegExp) => RcLocator;
     locator: (selector: string) => RcLocator;
+    screenshot: (options: { path: string; [key: string]: unknown }) => Promise<unknown>;
     evaluate: {
         (expression: string): Promise<unknown>;
         <R, A>(fn: (arg: A) => R, arg: A): Promise<R>;
@@ -223,6 +224,23 @@ export const dump = (data: unknown): string => {
     mkdirSync(dir, { recursive: true });
     const file = path.join(dir, `${process.env.RC_STEM ?? FLOW}${VARIANT ? `-${VARIANT}` : ''}.json`);
     writeFileSync(file, `${JSON.stringify(data, null, 1)}\n`);
+
+    return file;
+};
+
+/**
+ * Saves a PNG screenshot of `page` to `<WORK>/out/<pair>-<flow>-<before|after>.<step>.png` (or
+ * `trial-<flow>.<step>.png` under `rc.sh trial`). Use with `RC_CAPTURE=shots` (or `both`) when screenshots are easier
+ * to inspect side by side than a video clip. `step` is lowercase letters, digits and dashes.
+ */
+export const shot = async (page: RcPage, step: string, options: Record<string, unknown> = {}): Promise<string> => {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(step))
+        throw new Error(`shot step must be lowercase letters, digits and dashes: ${step}`);
+    const dir = path.join(WORK ?? process.cwd(), 'out');
+    mkdirSync(dir, { recursive: true });
+    const clip = `${process.env.RC_STEM ?? FLOW}${VARIANT ? `-${VARIANT}` : ''}`;
+    const file = path.join(dir, `${clip}.${step}.png`);
+    await page.screenshot({ ...options, path: file });
 
     return file;
 };

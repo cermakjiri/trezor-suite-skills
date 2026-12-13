@@ -78,7 +78,7 @@ shared/
   workflow-state.ts      shared WorkflowState Zod schema (used by both suite-env.ts and workflow.ts)
   clonefile.py           APFS clonefile copies (whole tree, --missing)
   e2e/                   web-e2e.sh, desktop-e2e.sh, tenv.sh, evidence.sh: the build/serve/launch drivers
-  docs/environment.md    what every skill shares on the machine: tenv, the emulator, the bridge, port 9222, the locks
+  docs/                  shared docs linked into every skill via references/shared/: environment.md, flakes.md, testing-scope.md
   test/                  node:test suites for the lock and tenv (fixtures/ holds the pre-monorepo copies, verbatim)
 tools/                   pnpm check helpers (script syntax and shellcheck, Markdown link check, SKILL.md front matter; `--root <dir>` and `tools/run.mjs` let other skill repos reuse them as a devDependency)
 docs/plans/              plans for larger changes across skills, with the decisions taken

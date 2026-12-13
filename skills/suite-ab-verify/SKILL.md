@@ -1,13 +1,13 @@
 ---
 name: suite-ab-verify
 description: >
-  Run a Trezor Suite pull request's e2e tests (and the related existing ones) on the base build and on the PR build,
-  on web and desktop, and sort every outcome: the new tests show the change (fail on base, pass on the PR), a failure
-  the PR causes, one that fails on base too, a known setup flake (by its signature), a flake that passes on a rerun.
-  The result is a table ready for a PR comment. Use it when asked whether a PR breaks e2e tests, to compare e2e results
-  of base and PR, to prove the new tests catch the change, to tell the PR's failures from flakes or old failures, or
-  for the "verify against the target branch" step of a PR e2e workflow. Needs suite-env's builds of both sides. Not
-  for writing or fixing the tests (suite-e2e-author), timing (suite-perf-ab), or CI results.
+  Run a Trezor Suite pull request's e2e tests (and the existing tests across its affected surface) on the base build
+  and on the PR build, on web and desktop, and sort every outcome: new tests showing the change, failures caused by the
+  PR, failures on base too, known setup flakes, or rerun flakes. Produces a table ready for a PR comment. Use when
+  asked whether a PR breaks e2e tests, "make sure nothing broke" across affected areas (including wide
+  compiler/bundler/config or shared-layer changes), to compare base vs PR e2e results, to prove new tests catch the
+  change, or for the verify step of pr-e2e-workflow. Needs suite-env's builds of both sides. Not for writing or fixing
+  tests (suite-e2e-author), timing (suite-perf-ab), or CI results.
 ---
 
 # suite-ab-verify
@@ -23,8 +23,24 @@ bash $V sort --work $W --from <the PR's checkout>   # sorts the saved runs again
 ```
 
 Run it as one plain command with the sandbox off; it takes the machine and the emulator per run (suite-e2e's runner)
-and runs a while (each file on each side and target). Pick the related existing tests from pr-scenarios' context
-(the tests near the changed code) or the scenarios' `existingTests`.
+and runs a while (each file on each side and target).
+
+## Choosing test scope (before running)
+
+Read [references/shared/testing-scope.md](references/shared/testing-scope.md) before picking which spec files to run:
+
+- **Localized PR:** run the PR's new/changed tests plus the related existing tests from `pr-scenarios` (`existingTests`
+  / tests near the changed code).
+- **Wide or indirect blast-radius PR** (compiler/bundler/build config, allow-list removal such as
+  `REACT_COMPILER_PATHS`, dependency upgrades, CSP, or shared primitives/providers/hooks): "tests near the changed
+  code" only hits directly diffed files — just like CI's narrow test selection — and misses untouched newly affected
+  packages. Map every newly affected area to its `suite/e2e/tests/` specs (or plan the full Web & Desktop E2E suite),
+  plus live `suite-drive` checks for affected areas without E2E specs.
+- **Ask before running an incomplete scope:** when the affected surface is wide or the user's prompt is open-ended
+  ("make sure nothing broke"), **ask the user up front** with the full list of affected areas and propose either full
+  affected E2E coverage or a specific subset (and confirm models/targets), rather than silently running a handful of
+  diff-adjacent specs and reporting "nothing broke". In unattended runs with no user to answer, cover all affected
+  areas rather than only directly diffed files.
 
 ## The outcomes
 
@@ -56,5 +72,7 @@ the saved runs.
 
 ## For the PR comment
 
-`results.md` is written to be pasted under a short summary of what was run. Posting it is a GitHub write: only when
-the user asked for it, following the repo's rules for comments (pr-deliver does it).
+`results.md` is written to be pasted under a short summary of what was run **and** what affected areas had no E2E spec
+(or were left out of scope / environment-limited) per [references/shared/testing-scope.md](references/shared/testing-scope.md):
+never report "nothing broke" across untested affected areas. Posting it is a GitHub write: only when the user asked
+for it, following the repo's rules for comments (pr-deliver does it).

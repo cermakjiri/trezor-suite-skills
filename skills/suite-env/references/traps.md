@@ -19,6 +19,18 @@ walkthrough. Use a local build (`suite-env variant`) for anything that needs the
 **Your desktop Suite lost its wallets after an e2e run:** suite/e2e's desktop launcher starts from the dev profile and
 removes it. `suite-env launch --target desktop` uses `$W/app-desktop/userdata` instead.
 
+**Desktop dev (`yarn suite:dev:desktop`) writes into `~/Library/Application Support/@trezor/suite-desktop-local` even
+with a custom `$HOME`:** Electron ignores `$HOME` for `appData` on macOS, and Suite's dev `initUserData()` targets
+`<appData>/@trezor/suite-desktop-local`. Redirect Electron's `appData` to a scratch directory under
+`/private/tmp/claude/…` (for example with `app.setPath('appData', …)`) before `initUserData()` runs so the developer's
+dev profile stays untouched.
+
+**`yarn suite:build:web:preview` passed, yet `vite build` fails with `[UNRESOLVED_ENTRY]` (or plugin errors):**
+`suite:build:web:preview` runs `preview.vite.config.mts` over the **Webpack** production build, never invoking
+`vite build`. Plugins with `apply: 'serve'` (such as worker URL resolvers) do not run during `vite build`. When Vite
+config, plugins, or workspace aliases change, always test raw `yarn workspace @suite-app/web-app vite build --outDir
+/private/tmp/claude/…` against base too.
+
 **`.nvmrc wants 24.x, which is not installed`:** the build uses the newest installed Node of the same major, as the
 drivers do. `nvm install <version>` and build again for the exact one; the cache rebuilds when the Node changes.
 

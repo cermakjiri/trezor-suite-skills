@@ -33,7 +33,11 @@ checkout, so other changes there stop the workflow at `tests`.
 1. `run`. It does what needs no judgment (builds, the PR's context, the gate, the base-vs-PR run, the checks) and stops
    at the first step that needs you, printing the task.
 2. Do the task with its skill, then `run` again:
-   - **scenarios:** write `$W/scenarios/scenarios.json` from `context.md` (pr-scenarios);
+   - **scenarios:** write `$W/scenarios/scenarios.json` from `context.md` (pr-scenarios). When `context.md` flags a
+     wide or indirect blast radius (compiler/bundler/config/shared-layer changes) or the user's testing scope is
+     unclear, follow [references/shared/testing-scope.md](references/shared/testing-scope.md) and **ask the user up
+     front** whether to test the full affected surface (including untouched newly affected areas' existing E2E specs in
+     `existingTests` for `suite-ab-verify`) or a chosen subset;
    - **confirm:** confirm each scenario on base and PR (pr-scenarios `explore`, drive it with suite-drive, `record`,
      `compare`); one that is not as expected is fixed or reported to the user;
    - **tests:** write the tests in the checkout (suite-e2e-author), then

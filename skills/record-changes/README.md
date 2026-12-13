@@ -2,13 +2,15 @@
 
 > **Status: alpha.** Shared for early testing. Expect rough edges, and please report what breaks.
 
-An [Agent Skill](https://agentskills.io) that records **before/after UI clips** of a **Trezor
-Suite** change, for the web app and the Electron desktop app. It shows that a flow behaves the same
-with and without the change, or exactly what differs.
+An [Agent Skill](https://agentskills.io) that captures **before/after UI screenshots or clips** of a
+**Trezor Suite** change, for the web app and the Electron desktop app. It shows that a flow behaves
+the same with and without the change, or exactly what differs.
 
-The proof is not the video. One scripted flow runs on a production build without the change and on
-one with it, starting from the same clean state. After every step it dumps what was on screen, and
-the two dumps are compared byte for byte. The clips illustrate that comparison for a reviewer.
+The proof is not the media alone. One scripted flow runs on a production build without the change
+and on one with it, starting from the same clean state. After every step it dumps what was on
+screen, and the two dumps are compared byte for byte. Screenshots (`RC_CAPTURE=shots`, easier to
+compare side by side) or clips (`RC_CAPTURE=clip`, default) illustrate that comparison for a
+reviewer.
 
 ## What it does
 
@@ -95,8 +97,9 @@ bash $RC collect $W tmp/pr-<n>
 bash $RC quit $W
 ```
 
-- **Settings for `run`:** `RC_DEVICE` (emulator model, or `none`), `RC_DEVICE_KEEP=1` (use the
-  running emulator as it is), `RC_CHAIN` (`regtest`, `electrs`), `RC_SECONDS`, `RC_CSP`.
+- **Settings for `run`:** `RC_CAPTURE` (`clip` default, `shots`, or `both`), `RC_DEVICE` (emulator
+  model, or `none`), `RC_DEVICE_KEEP=1` (use the running emulator as it is), `RC_CHAIN` (`regtest`,
+  `electrs`), `RC_SECONDS`, `RC_CSP`.
 - **Web port:** `PERF_WEB_PORT` when port 8000 is taken. Set it on every command of the run.
 - **Where to read more:**
   - `SKILL.md` has the method.

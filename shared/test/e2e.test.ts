@@ -338,4 +338,50 @@ describe('scenarios', () => {
             '@a': ['x', '(not read)'],
         });
     });
+    test('flags wide blast-radius diffs (compiler/bundler configs, shared primitives, wide fan-out) and leaves localized diffs alone', () => {
+        const localized = scenarios.blastRadiusSignals([
+            'suite/send/src/components/SendForm.tsx',
+            'suite/send/src/components/SendForm.test.tsx',
+            'suite/referrals/src/invite.ts',
+        ]);
+        assert.equal(localized.wide, false);
+        assert.deepEqual(localized.crossCuttingFiles, []);
+        assert.deepEqual(localized.wideFanout, []);
+
+        const compilerPr = scenarios.blastRadiusSignals(
+            [
+                'suite-app/app/webpack/reactCompiler.ts',
+                'suite-app/web-app/vite.config.mts',
+                'suite-app/web-app/preview.vite.config.mts',
+                'suite-app/web-app/viteShared.ts',
+                'packages/components/src/components/Markdown/Markdown.tsx',
+                'packages/components/src/components/Markdown/Markdown.test.tsx',
+                'suite/send/src/components/SendForm.tsx',
+            ],
+            [
+                { name: 'QrCode', file: 'packages/product-components/src/QrCode.tsx', callers: 12 },
+                { name: 'LoadingContent', file: 'packages/components/src/LoadingContent.tsx', callers: 47 },
+            ],
+        );
+        assert.equal(compilerPr.wide, true);
+        assert.deepEqual(compilerPr.crossCuttingFiles, [
+            'suite-app/app/webpack/reactCompiler.ts',
+            'suite-app/web-app/vite.config.mts',
+            'suite-app/web-app/preview.vite.config.mts',
+            'suite-app/web-app/viteShared.ts',
+            'packages/components/src/components/Markdown/Markdown.tsx',
+        ]);
+        assert.deepEqual(
+            compilerPr.wideFanout.map(w => w.name),
+            ['LoadingContent', 'QrCode'],
+        );
+
+        // wide fan-out alone (without a config/shared-layer path) still flags wide blast radius
+        const fanoutOnly = scenarios.blastRadiusSignals(
+            ['suite-common/wallet-core/src/accounts/selectors.ts'],
+            [{ name: 'selectAccounts', file: 'suite-common/wallet-core/src/accounts/selectors.ts', callers: 80 }],
+        );
+        assert.equal(fanoutOnly.wide, true);
+        assert.deepEqual(fanoutOnly.crossCuttingFiles, []);
+    });
 });

@@ -20,6 +20,10 @@
     "query": "which existing e2e tests already cover the code this PR touches, and what is missing?",
     "should_trigger": true
   },
+  {
+    "query": "this PR removes the React Compiler allow-list and changes Vite aliases — what flows and packages actually need testing?",
+    "should_trigger": true
+  },
   { "query": "write the playwright test for the evm-reconnect scenario", "should_trigger": false },
   {
     "query": "run the new e2e tests on base and PR and tell me which failures are caused by the PR",

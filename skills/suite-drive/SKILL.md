@@ -63,3 +63,13 @@ The summary counts, for the window between the marks (without `--from`, from the
 A reload of the page (Settings' resets, an MCP `navigate_page`) is noted, and actions are read from the new page's
 log from then on. Observe both sides the same way (same state, same steps, same marks) and compare the summaries. Counts on real
 backends move with every new block: count on the mock.
+
+## Checking reactivity and coverage honestly
+
+When driving the app to verify changes that can cause stale state, missed re-renders, or broken memoization (React
+Compiler, hooks, selectors, providers, Redux), loading a screen once is not enough: exercise **repeated state
+transitions** (toggle switches/discreet mode on and off, change chart ranges/tabs/themes/locales/accounts, edit and
+resubmit forms) and verify the UI reflects every transition. Follow
+[references/shared/testing-scope.md](references/shared/testing-scope.md): map the full affected runtime surface (not
+only diffed files), ask up front if scope is wide or unclear, and separate runtime-tested areas from untested ones in
+your report.

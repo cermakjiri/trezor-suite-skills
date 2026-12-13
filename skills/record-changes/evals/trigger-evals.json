@@ -1,0 +1,32 @@
+[
+  {
+    "query": "now let's make sure nothing did break. Also record changes before/after as proof of it, screenshots are preferred over clips as they're easier to check",
+    "should_trigger": true
+  },
+  {
+    "query": "record before/after clips of PR 36002 on web and desktop to prove the UI still works",
+    "should_trigger": true
+  },
+  {
+    "query": "capture before and after screenshots of the receive and send flows for my PR",
+    "should_trigger": true
+  },
+  {
+    "query": "show that nothing changed visually after refactoring LoadingContent and QrCode",
+    "should_trigger": true
+  },
+  {
+    "query": "re-record the txlist flow on desktop after my fixup commit and update the PR comment",
+    "should_trigger": true
+  },
+  {
+    "query": "add visual regression proof to the PR for the new SegmentedBar on the Earn page",
+    "should_trigger": true
+  },
+  { "query": "is account switching faster on this branch than on develop?", "should_trigger": false },
+  { "query": "did lazy loading qrcode.react shrink the web boot bundle?", "should_trigger": false },
+  { "query": "write Playwright e2e tests in suite/e2e for the reconnect flow", "should_trigger": false },
+  { "query": "review PR 36401 for stale state bugs", "should_trigger": false },
+  { "query": "record a clip of the suite-native Android app", "should_trigger": false },
+  { "query": "run the existing e2e test suite on base and PR without recording media", "should_trigger": false }
+]

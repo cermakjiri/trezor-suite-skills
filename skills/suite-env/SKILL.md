@@ -104,6 +104,21 @@ bash "$T" status                               # container, ports, lease and fir
 
 Do not call `tenv.sh device` ahead of `suite-env.sh launch --device` (section 2).
 
+## 5. Dev servers, `vite preview` and raw `vite build`
+
+`suite-env` builds and launches **production Webpack bundles** (`e2e` and `plain` profiles). When a task also asks to
+verify dev servers (`yarn suite:dev`, `yarn suite:dev:vite`, desktop dev) or `vite preview` / `vite build`, run those
+from the worktree while observing two critical rules (details in [references/traps.md](references/traps.md)):
+
+- **Isolate Desktop dev's `userData`:** in dev mode, `initUserData()` targets `<appData>/@trezor/suite-desktop-local`,
+  and Electron ignores `$HOME` for `appData` on macOS. Redirect `appData` into a scratch directory under
+  `/private/tmp/claude/…` (for example via `app.setPath('appData', …)`) so the user's real desktop dev profile is never
+  touched.
+- **Test raw `vite build` separately from `vite preview`:** `yarn suite:build:web:preview` serves the **Webpack**
+  production output via `preview.vite.config.mts`, not `vite build`. Whenever Vite config, plugins, or workspace
+  aliases change, also test `yarn workspace @suite-app/web-app vite build --outDir /private/tmp/claude/…` against base
+  — plugins scoped to `apply: 'serve'` pass dev and `vite preview` but fail `vite build`.
+
 ## When something fails
 
 [references/traps.md](references/traps.md) lists the known failures by their symptom. Look there before working

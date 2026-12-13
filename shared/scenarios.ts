@@ -243,6 +243,35 @@ const NETWORK_TYPES: Record<string, string> = {
 /** A name with more callers than this is used everywhere (messages, a store): it names no flow. */
 const FLOW_CALLERS_MAX = 10;
 
+export interface WideFanout {
+    name: string;
+    file: string;
+    callers: number;
+}
+export interface BlastRadius {
+    wide: boolean;
+    crossCuttingFiles: string[];
+    wideFanout: WideFanout[];
+}
+
+const CROSS_CUTTING_FILE =
+    /(?:^|[/._-])(?:webpack|babel|swc|vite|rolldown|esbuild|metro|reactCompiler|react[-_]?compiler|csp|security[-_]?headers)(?=[A-Z._/-]|\b)[^/]*\.(?:[cm]?[jt]sx?|json)$|(?:^|\/)webpack\/|^(?:package\.json|yarn\.lock|\.yarnrc\.yml|tsconfig(?:\.[^/]+)?\.json)$|^packages\/(?:components|product-components|react-utils|lazy-loading|dependency-injection|styles-common)\/src\/|^packages\/suite\/src\/support\/|^suite-app\/(?:app|web-app|desktop-app-renderer)\/src\/(?:Main|Router|App)/;
+
+/**
+ * Signals that a diff's runtime blast radius reaches untouched files beyond `git diff`: build/compiler/bundler/CSP
+ * configs, root manifests, shared UI/provider layers, or touched symbols with more than FLOW_CALLERS_MAX callers.
+ */
+export const blastRadiusSignals = (files: readonly string[], wideFanout: readonly WideFanout[] = []): BlastRadius => {
+    const crossCuttingFiles = files.filter(f => !isTest(f) && CROSS_CUTTING_FILE.test(f));
+    const sortedFanout = [...wideFanout].sort((a, b) => b.callers - a.callers || a.name.localeCompare(b.name));
+
+    return {
+        wide: crossCuttingFiles.length > 0 || sortedFanout.length > 0,
+        crossCuttingFiles,
+        wideFanout: sortedFanout,
+    };
+};
+
 /** Parts of file names too common to name a user flow. */
 const GENERIC_WORDS = new Set(
     (
@@ -366,6 +395,7 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
     const touched = new Map(sources.map(f => [f.file, touchedNames(sh(repo, ['diff', '-U0', range, '--', f.file]))]));
     const allNames = new Set([...touched.values()].flat());
     const usedIn = usages(repo, pr.head, [...allNames]);
+    const wideFanout: WideFanout[] = [];
     for (const f of sources) {
         const names = touched.get(f.file) ?? [];
         out.push(`### \`${f.file}\` (${packageOf(repo, pr.head, f.file)})`, '');
@@ -379,10 +409,44 @@ export const context = async (o: { work: string; pr: number; suite?: string; log
                     .join(', ')}${xs.length > 10 ? `, +${xs.length - 10}` : ''}`;
             const code = callers.filter(c => !isTest(c));
             const tests = callers.filter(isTest);
+            if (code.length > FLOW_CALLERS_MAX) wideFanout.push({ name: n, file: f.file, callers: code.length });
             if (code.length) out.push(`- \`${n}\` is used in ${list(code)}`);
             if (tests.length) out.push(`- \`${n}\` is tested in ${list(tests)}`);
         }
         out.push('');
+    }
+    const blast = blastRadiusSignals(
+        files.map(x => x.file),
+        wideFanout,
+    );
+    if (blast.wide) {
+        out.push(
+            '## Scope & blast-radius check',
+            '',
+            'This diff touches cross-cutting config, shared primitives, or wide fan-out symbols whose runtime effect reaches **untouched** files beyond `git diff`:',
+            '',
+        );
+        if (blast.crossCuttingFiles.length)
+            out.push(
+                `- Cross-cutting / config / shared-layer files: ${blast.crossCuttingFiles
+                    .slice(0, 20)
+                    .map(f => `\`${f}\``)
+                    .join(
+                        ', ',
+                    )}${blast.crossCuttingFiles.length > 20 ? `, +${blast.crossCuttingFiles.length - 20}` : ''}`,
+            );
+        if (blast.wideFanout.length)
+            out.push(
+                `- Wide fan-out symbols (>${FLOW_CALLERS_MAX} callers, omitted from flow-word matching below): ${blast.wideFanout
+                    .slice(0, 15)
+                    .map(w => `\`${w.name}\` (${w.callers} callers)`)
+                    .join(', ')}${blast.wideFanout.length > 15 ? `, +${blast.wideFanout.length - 15}` : ''}`,
+            );
+        out.push(
+            '',
+            'The diff-stem `E2e tests of the same flows` list below only catches directly named flows and **misses untouched newly affected areas**. Map the full affected runtime surface (base vs PR; see `references/shared/testing-scope.md`), and if testing scope is unclear or broad, **ask the user up front** whether to test the full affected surface or a chosen subset.',
+            '',
+        );
     }
     // the flows the change serves, by name: the e2e tests of those flows are the regression candidates
     const desktopCode = [

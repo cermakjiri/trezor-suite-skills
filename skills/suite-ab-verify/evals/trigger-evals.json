@@ -11,6 +11,10 @@
   },
   { "query": "verify it didn't break anything compared to the target branch, web and desktop", "should_trigger": true },
   { "query": "make me a table of base vs PR e2e results for the PR comment", "should_trigger": true },
+  {
+    "query": "we enabled React Compiler repo-wide in PR 36401, make sure nothing broke across all newly compiled packages on web and desktop",
+    "should_trigger": true
+  },
   { "query": "write e2e tests for the scenarios", "should_trigger": false },
   { "query": "why did the e2e job fail on CI for my PR?", "should_trigger": false },
   { "query": "is the PR faster than develop?", "should_trigger": false },

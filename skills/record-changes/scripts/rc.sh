@@ -31,19 +31,21 @@
 #   rc.sh env info | down
 #   rc.sh run <WORK> <web|desktop> <label> <setup.mjs|-> [flow-<flow>.mjs …]
 #                                        clean state (apps of this WORK quit, fresh profile, wiped emulator, fresh
-#                                        chain) → the kept build → setup → each flow recorded. For the label
-#                                        <pair>-before it leaves <WORK>/out/<pair>-<flow>-before.mp4 and .json.
+#                                        chain) → the kept build → setup → each flow captured. For the label
+#                                        <pair>-before it leaves <WORK>/out/<pair>-<flow>-before.mp4 (and/or
+#                                        <pair>-<flow>-before.<step>.png) and .json.
 #                                        With no flow it stops after setup and leaves the app up on CDP :9222.
 #   rc.sh trial <WORK> <web|desktop> <flow-<flow>.mjs>
 #                                        runs a flow against the app `run` left up, unrecorded, for writing it;
 #                                        its dump goes to <WORK>/out/trial-<flow>.json
 #   rc.sh compare <WORK> <pair> <flow>   the two dumps of a flow: identical, or the values that differ (exit 1)
-#   rc.sh collect <WORK> <dir>           copies clips and dumps into <dir> inside the worktree (the MCP upload reads
-#                                        only files under the workspace root; use the gitignored tmp/)
+#   rc.sh collect <WORK> <dir>           copies clips, screenshots and dumps into <dir> inside the worktree (the MCP
+#                                        upload reads only files under the workspace root; use the gitignored tmp/)
 #   rc.sh quit <WORK>                    closes the apps this WORK started and frees the heavy-work lock
 #
 # Names: <pair> and <flow> are lowercase letters, digits and dashes, and "<pair>-<flow>-before" must fit 48
-# characters (the recorder's limit). Env for `run`: RC_DEVICE (emulator model, default T2T1; `none` for no
+# characters (the recorder's limit). Env for `run`: RC_CAPTURE (`clip` default, `shots` for PNG screenshots via shot()
+# with no mp4 recorder, or `both`), RC_DEVICE (emulator model, default T2T1; `none` for no
 # device: the app kept off the bridge, web by blocking its URLs, desktop by holding the emulator stopped), RC_STATE
 # (the named state setup-synthetic.mjs seeds, with SUITE_STATES_CHECKOUT where the states are), RC_DEVICE_KEEP=1 (use the running emulator as it is: no wipe, no re-seed), RC_CHAIN (`regtest`,
 # `electrs` or both, comma separated: a fresh chain before the run; default none =
@@ -436,6 +438,8 @@ case "$CMD" in
       *-before) PAIR="${LABEL%-before}"; VARIANT=before ;;
       *-after) PAIR="${LABEL%-after}"; VARIANT=after ;;
     esac
+    CAPTURE="${RC_CAPTURE:-clip}"
+    case "$CAPTURE" in clip | shots | both) ;; *) die "RC_CAPTURE is clip, shots or both, not '$CAPTURE'" ;; esac
     SECONDS_MAX="${RC_SECONDS:-300}"
     [[ "$SECONDS_MAX" =~ ^[0-9]+$ ]] && [ "$SECONDS_MAX" -ge 5 ] && [ "$SECONDS_MAX" -le 600 ] || die "RC_SECONDS is 5–600 (the recorder's limit); split a longer flow"
     FLOWS=()
@@ -445,13 +449,15 @@ case "$CMD" in
       # `die` inside $(…) only leaves the subshell: stop here too
       name="$(flow_name "$f")" || exit 2
       clip="$PAIR-$name${VARIANT:+-$VARIANT}"
-      [ ${#clip} -le 48 ] || die "the clip name $clip is over 48 characters (the recorder's limit): shorten the pair or the flow name"
+      [ "$CAPTURE" = shots ] || [ ${#clip} -le 48 ] || die "the clip name $clip is over 48 characters (the recorder's limit): shorten the pair or the flow name"
       case "$CLIPS" in *" $clip "*) die "two flows record as $clip (the second would replace the first's clip and dump): name them apart" ;; esac
       CLIPS="$CLIPS$clip "
       FLOWS+=("$(abs "$f")")
     done
     # Nothing from an earlier run may pass as this run's evidence, also for flows a run that fails never reaches.
-    for clip in $CLIPS; do rm -f "$OUT/evidence/$clip.mp4" "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"; done
+    for clip in $CLIPS; do
+      rm -f "$OUT/evidence/$clip.mp4" "$WORK/out/$clip.mp4" "$WORK/out/$clip.json" "$WORK/out/$clip".*.png
+    done
     if [ "$SETUP" != - ]; then
       [ -f "$SETUP" ] || die "no such setup script: $SETUP"
       SETUP="$(abs "$SETUP")"
@@ -612,20 +618,39 @@ case "$CMD" in
       name="$(flow_name "$flow")" || exit 2
       stem="$PAIR-$name"
       clip="$stem${VARIANT:+-$VARIANT}"
-      step "record $clip"
-      bash "$DRIVER" record "$OUT" "$clip" "$SECONDS_MAX" | tail -1
-      [ "${PIPESTATUS[0]}" -eq 0 ] || die "the recording did not start" 1
-      sleep 1
-      (RC_FLOW="$name" RC_STEM="$stem" node "$flow")
-      rc=$?
-      sleep 1
-      bash "$DRIVER" record-stop "$OUT" 2>&1 | tail -3
-      stopped=${PIPESTATUS[0]}
-      [ ! -f "$OUT/evidence/$clip.mp4" ] || cp "$OUT/evidence/$clip.mp4" "$WORK/out/"
-      [ "$rc" -eq 0 ] || die "FLOW $name FAILED on $LABEL (the clip up to the failure, if any, is in $WORK/out/)" 1
-      [ "$stopped" -eq 0 ] && [ -f "$WORK/out/$clip.mp4" ] || die "the recording of $clip was not saved" 1
-      [ -f "$WORK/out/$clip.json" ] || die "the flow $name wrote no dump (call dump() from flows/lib.mjs)" 1
-      ls -la "$WORK/out/$clip.mp4" "$WORK/out/$clip.json"
+      if [ "$CAPTURE" = shots ]; then
+        step "capture screenshots $clip"
+        (RC_FLOW="$name" RC_STEM="$stem" node "$flow")
+        rc=$?
+        [ "$rc" -eq 0 ] || die "FLOW $name FAILED on $LABEL" 1
+        shopt -s nullglob
+        shots=( "$WORK/out/$clip".*.png )
+        shopt -u nullglob
+        [ ${#shots[@]} -gt 0 ] || die "the flow $name saved no screenshots (call shot(page, '<step>') from flows/lib.mjs, or use RC_CAPTURE=clip)" 1
+        [ -f "$WORK/out/$clip.json" ] || die "the flow $name wrote no dump (call dump() from flows/lib.mjs)" 1
+        ls -la "${shots[@]}" "$WORK/out/$clip.json"
+      else
+        step "record $clip"
+        bash "$DRIVER" record "$OUT" "$clip" "$SECONDS_MAX" | tail -1
+        [ "${PIPESTATUS[0]}" -eq 0 ] || die "the recording did not start" 1
+        sleep 1
+        (RC_FLOW="$name" RC_STEM="$stem" node "$flow")
+        rc=$?
+        sleep 1
+        bash "$DRIVER" record-stop "$OUT" 2>&1 | tail -3
+        stopped=${PIPESTATUS[0]}
+        [ ! -f "$OUT/evidence/$clip.mp4" ] || cp "$OUT/evidence/$clip.mp4" "$WORK/out/"
+        [ "$rc" -eq 0 ] || die "FLOW $name FAILED on $LABEL (the clip up to the failure, if any, is in $WORK/out/)" 1
+        [ "$stopped" -eq 0 ] && [ -f "$WORK/out/$clip.mp4" ] || die "the recording of $clip was not saved" 1
+        [ -f "$WORK/out/$clip.json" ] || die "the flow $name wrote no dump (call dump() from flows/lib.mjs)" 1
+        shopt -s nullglob
+        shots=( "$WORK/out/$clip".*.png )
+        shopt -u nullglob
+        if [ "$CAPTURE" = both ] && [ ${#shots[@]} -eq 0 ]; then
+          die "RC_CAPTURE=both but the flow $name saved no screenshots (call shot(page, '<step>') from flows/lib.mjs)" 1
+        fi
+        ls -la "$WORK/out/$clip.mp4" "${shots[@]}" "$WORK/out/$clip.json"
+      fi
     done
     exit 0
     ;;
@@ -659,7 +684,7 @@ case "$CMD" in
     DEST="$(abs "$2")"
     case "$DEST" in "$WT"/*) ;; *) die "the folder must be inside the worktree ($WT), for example tmp/pr-12345" ;; esac
     mkdir -p "$DEST" || die "cannot create $DEST"
-    for f in "$WORK/out"/*.mp4 "$WORK/out"/*.json; do
+    for f in "$WORK/out"/*.mp4 "$WORK/out"/*.png "$WORK/out"/*.json; do
       [ -e "$f" ] || continue
       cp "$f" "$DEST/"
     done

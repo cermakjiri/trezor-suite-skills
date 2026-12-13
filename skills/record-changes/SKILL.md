@@ -1,26 +1,27 @@
 ---
 name: record-changes
 description: >
-  Record before/after UI clips of a Trezor Suite change (web or desktop) to prove nothing broke or
-  show exactly what changed: one scripted flow replayed on production builds without and with the
-  change, from the same clean state (fresh profile, wiped emulator, fresh chain), with a visible
-  pointer on every click and the visible state dumped after each step and compared byte for byte;
-  clips go on the PR (or stay local without GitHub sign-in). Use it whenever someone asks to
-  record, capture, film or clip a change, wants a before/after video, a visual regression check,
-  "show that nothing changed", "prove the UI still works", or evidence clips for a PR, commit or
-  branch, or a re-record after a fix, even if they only say "record it" or "add clips to the PR";
-  also at perf-task-workflow's recording step. Not for performance (suite-perf-ab), bundle size
-  (suite-bundle-ab), lazy-load PR checks (perf-code-splitting), suite-native, or writing
-  Playwright e2e tests for the repo.
+  Capture before/after UI screenshots or clips of a Trezor Suite change (web or desktop) to prove
+  nothing broke or show what changed: one flow replayed on production builds without and with the
+  change from a clean state (fresh profile, wiped emulator, fresh chain), dumping visible state
+  after each step to compare byte for byte; screenshots (preferred for static states) or clips go
+  on the PR (or stay local). Maps the full affected surface — not only diffed files — asking up
+  front when scope is wide or unclear, and pairing with suite-ab-verify for broad regression
+  coverage. Use for recording, capturing, screenshotting, clipping, "show nothing changed", "make
+  sure nothing broke", or visual regression checks; also at perf-task-workflow's recording step.
+  Not for perf (suite-perf-ab), bundles (suite-bundle-ab), lazy-load checks (perf-code-splitting),
+  suite-native, or authoring e2e tests.
 ---
 
 # Record a change, before and after
 
 The deliverable is a claim a reviewer can check without running anything: _this flow behaves the
-same with and without the change_ (or: _here is the one thing that differs_). The clips illustrate
-the claim. The proof is the pair of dumps: what was on screen after every step, written by the same
-script on both builds and compared with `cmp`. A clip alone proves little, because nobody diffs two
-videos by eye.
+same with and without the change_ (or: _here is the one thing that differs_). Screenshots or clips
+illustrate the claim; screenshots are easier to compare side by side for static states, layouts,
+or many flows, while clips suit transitions, loading states, or pointer interactions. The proof is
+the pair of dumps: what was on screen after every step, written by the same script on both builds
+and compared with `cmp`. A clip or screenshot alone proves little, because nobody diffs media by
+eye.
 
 Everything runs through one script, `scripts/rc.sh` (run it with no arguments for its commands). It
 builds and keeps both revisions, starts the emulator and the chains, replays a flow under the
@@ -65,10 +66,18 @@ checks them).
   checkout per commit, built there), so a commit another session or skill built is reused, and this
   checkout is never switched: edit and commit in it while a build or a run goes on. A build of `HEAD`
   needs a clean tracked tree, so the build has a commit to name.
-- **Questions only up front, none mid-run.** Two things may be asked before any build: a rebase
-  when the branch is far behind (step 1), and synthetic state when a real wallet cannot reach the
-  changed code (step 3). Ask both in one question, together. After that, choose, go on, and report
-  the choices at the end. The GitHub sign-in for the upload never blocks (step 8).
+- **Questions only up front, none mid-run.** Three things may be asked before any build:
+  1. **testing scope** when the change has a wide or indirect blast radius (compiler/bundler/config,
+     allow-list removal, dependency upgrade, shared primitive/provider) or the request is broad or
+     ambiguous ("make sure nothing broke", "prove nothing changed") — rather ask than silently run
+     an incomplete diff-only subset ([references/shared/testing-scope.md](references/shared/testing-scope.md));
+  2. a rebase when the branch is far behind (step 1);
+  3. synthetic state when a real wallet cannot reach the affected code (step 3).
+     Ask all applicable ones in one up-front message, together. After that, choose, go on, and report
+     the choices at the end. In an unattended/autopilot run with no user to answer, never shrink a
+     wide-impact PR to diffed files alone: cover the full affected surface (pairing with
+     `suite-ab-verify` / broader E2E) and report any untested areas honestly. The GitHub sign-in for
+     the upload never blocks (step 8).
 
 ## 1. Pin the two revisions
 
@@ -85,12 +94,29 @@ checks them).
 - If the branch is rebased while you work, the SHAs are gone. Resolve them again from `git log`
   before any rebuild, and say in the PR comment which clips were recorded against the old base.
 
-## 2. Choose flows that run the changed code
+## 2. Map the full affected surface and choose flows
 
-A flow is worth recording only if the changed line executes in it. Trace it before writing anything:
-changed function → its callers → the thunk, middleware or component → the screen and the action
-that triggers it. Then check the conditions on the way, because they are where a flow silently
-misses the code:
+Read [references/shared/testing-scope.md](references/shared/testing-scope.md) first. A flow is
+worth capturing only if the affected code actually runs in it, **and** "affected code" is not
+limited to `git diff`:
+
+- **Direct changes:** trace changed function → its callers → the thunk, middleware or component →
+  the screen and the action that triggers it.
+- **Indirect / wide blast-radius changes:** when the PR changes a compiler, bundler, build config,
+  allow-list (such as `REACT_COMPILER_PATHS`), dependency, CSP/headers, or a widely shared
+  primitive, hook, or root provider, **untouched** files and packages become newly affected at
+  runtime. Enumerate them by comparing base vs PR before picking flows. A handful of visual flows
+  covering directly edited components proves only those flows — it does **not** prove "nothing
+  broke" across dozens of untouched newly affected packages.
+  - When the blast radius is wide or the user's scope is unclear, **ask up front** with the full
+    grouped list of affected areas: full affected surface (pairing `suite-ab-verify` / broad
+    Playwright E2E + live state-transition checks + targeted before/after screenshots or clips) vs
+    a specific subset.
+  - For compiler, memoization, hook, or state changes, exercise **repeated state transitions**
+    (toggle on/off, switch tabs/ranges/accounts, edit & resubmit), not just first paint, so stale
+    state surfaces if present.
+
+Check the conditions on the way, because they are where a flow silently misses the code:
 
 - Testnets and regtest fetch no fiat rates (`isTestnet` returns early), so anything about rates
   needs a mainnet coin.
@@ -99,11 +125,27 @@ misses the code:
 - Code in a worker, in connect or in the desktop main process still shows through the UI, but only
   on the target that hosts it.
 
-Say per flow which change it covers. Several changes can share a flow, and one change may need two.
-When no UI path reaches a change (a pure refactor of a rarely hit branch), do not record a
-decorative clip: say that the change is covered by its unit test only. Check the claim afterwards
-too: dump the store slice or the visible value the change produces, so the dump shows the code ran
-(for example the stored rates, not only the rows).
+**Screenshots vs clips:** pick whichever lets a reviewer verify the flow fastest (and honour the
+user's preference when stated):
+
+- `RC_CAPTURE=shots` (screenshots via `shot(page, '<step>')` in `flows/lib.mjs`, no video recorder):
+  preferred for static layouts, states, or large sets of flows that are easier to inspect side by
+  side.
+- `RC_CAPTURE=clip` (default, `.mp4` with visible pointer) or `RC_CAPTURE=both`: use when motion,
+  transitions, loading indicators, or multi-step interactions make a clip more informative.
+
+**Dev servers and `vite preview` / `vite build`:** `rc.sh` builds and serves production Webpack
+bundles (`plain` profile). When the user also asks to verify dev servers (`yarn suite:dev`,
+`yarn suite:dev:vite`, desktop dev) or `vite preview` / `vite build`, run those from the worktree
+following `suite-env`'s [references/shared/environment.md](references/shared/environment.md) and
+`suite-env`'s traps (isolate desktop dev's `appData` so the user's real desktop profile is untouched,
+and test raw `vite build` separately when Vite config or aliases changed).
+
+Say per flow which change or affected area it covers. Several changes can share a flow, and one
+change may need two. When no UI path reaches a change (a pure refactor of a rarely hit branch), do
+not capture decorative media: say what unit or compiled test covers it instead. Check the claim
+afterwards too: dump the store slice or the visible value the change produces, so the dump shows
+the code ran (for example the stored rates, not only the rows).
 
 ## 3. Pick the environment
 
@@ -165,10 +207,11 @@ characters.
 
 `init` copies two templates into `<WORK>/flows/`: `setup.mjs` (onboarding and state, not recorded)
 and `flow-example.mjs` (the recorded steps). Copy the example to `flow-<flow>.mjs`; `<flow>` names
-what the clip shows (`txlist`, `send`). `flows/lib.mjs` gives `connect`, `onboard`, `click`, `type`,
-`aim`, `dispatch`, `state`, `waitForDiscovery`, `tenv`, `pressYes`, `rc`, `text`, `texts`, `dump`, and for
-synthetic state `enableAutomationTools`, `suiteTool`, `pinExperimentVariant` and `hold`.
-A flow must call `dump()`: `run` fails one that leaves no dump.
+what the capture shows (`txlist`, `send`). `flows/lib.mjs` gives `connect`, `onboard`, `click`,
+`type`, `aim`, `dispatch`, `state`, `waitForDiscovery`, `tenv`, `pressYes`, `rc`, `text`, `texts`,
+`dump`, `shot`, and for synthetic state `enableAutomationTools`, `suiteTool`,
+`pinExperimentVariant` and `hold`. A flow must call `dump()` (and `shot(page, '<step>')` under
+`RC_CAPTURE=shots` or `both`): `run` fails one that leaves no dump or expected capture.
 
 To write a flow against the real app, start it once with setup only and leave it up:
 
@@ -219,11 +262,11 @@ bash ~/.claude/skills/record-changes/scripts/rc.sh compare /private/tmp/claude/<
 
 Each `run` starts clean: this WORK's apps (web and desktop) are quit, the profile is fresh, the
 emulator is wiped and seeded (unless `RC_DEVICE_KEEP=1`), and the chain is recreated when `RC_CHAIN` names one. It removes
-every given flow's earlier clip and dump when it starts, so a failed run can never pass off old files as new.
+every given flow's earlier clip, screenshots and dump when it starts, so a failed run can never pass off old files as new.
 It prints which build it uses with its commit: keep those two lines, they are the proof of what
-each clip ran. Several flows can follow one setup in one `run`; put a flow that needs its own clean
-state in its own `run`. Environment settings go in front of the command (`RC_CHAIN=regtest bash
-…/rc.sh run …`); a clip is capped at `RC_SECONDS` (default 300, at most 600).
+each capture ran. Several flows can follow one setup in one `run`; put a flow that needs its own clean
+state in its own `run`. Environment settings go in front of the command (`RC_CAPTURE=shots bash
+…/rc.sh run …` or `RC_CHAIN=regtest bash …/rc.sh run …`); a clip is capped at `RC_SECONDS` (default 300, at most 600).
 
 `record-stop` prints each clip's length. A clip much shorter than its flow means the window stopped
 painting (it was covered by another window): bring nothing in front of it and record again.
@@ -255,33 +298,36 @@ painting (it was covered by another window): bring nothing in front of it and re
 
 ## 8. Attach to the pull request
 
-`rc.sh collect <WORK> tmp/pr-<n>` copies clips and dumps into the worktree's gitignored `tmp/`,
-because the upload tool reads only files under the workspace root.
+`rc.sh collect <WORK> tmp/pr-<n>` copies clips, screenshots and dumps into the worktree's gitignored
+`tmp/`, because the upload tool reads only files under the workspace root.
 
 GitHub has no API for attachments: upload through a browser that is signed in, then put the
 returned asset URLs into one PR comment (`references/upload.md` has the steps and the polling
-script). Use `assets/ui-check-comment.md` as the shape: what was compared and how, one row per flow
-with the change it covers and the verdict, the clips side by side, then the caveats. Keep a single
-"UI check" comment per PR and patch it when a flow is added — preferably via
+script). Use `assets/ui-check-comment.md` as the shape: what was compared and how, explicit coverage
+vs untested affected areas, one row per flow with the change it covers and the verdict, the
+screenshots or clips side by side, then the caveats. Keep a single "UI check" comment per PR and
+patch it when a flow is added — preferably via
 `pr-deliver comment --key ui-check --agent "<Model> <Version>" --body-file <file>`, following
 `trezor-suite`'s `skills/github-write-actions/SKILL.md`.
 
 **The sign-in never blocks the work.** If the browser is not signed in, tell the user once where to
-sign in, keep the clips in `tmp/pr-<n>/`, go on with the next flow or stage, and check again after
+sign in, keep the files in `tmp/pr-<n>/`, go on with the next flow or stage, and check again after
 each later step. Upload everything pending as soon as the sign-in is there. If it never comes, the
 final message lists the local files and says they are not on the PR.
 
 ## 9. Keep the evidence honest afterwards
 
-- A clip shows the code as it was when recorded. When the code changes later (a review fix, a
-  rebase onto a base that touches the same area), rebuild after and record again, or say in the
-  comment which clip predates which change. Do not leave an "identical" verdict standing over code
-  it never ran.
-- State what the flow did **not** cover: a branch that never occurred (no timestamp without a rate,
-  no failed request), a target that was not recorded.
-- After each flow, write its state to `<WORK>/STATE.md`: revisions, builds, flows done, verdicts,
-  asset URLs, the comment id, what is pending. A compaction or a restart then loses nothing, and the
-  next flow starts by reading it.
+- A capture shows the code as it was when run. When the code changes later (a review fix, a rebase
+  onto a base that touches the same area), rebuild after and capture again, or say in the comment
+  which capture predates which change. Do not leave an "identical" verdict standing over code it
+  never ran.
+- **Never claim "nothing broke" or "complete" over untested affected areas.** Lead with what was
+  runtime-tested vs static/compile-only vs not tested (untouched newly affected packages, branches
+  that never occurred, targets or environments not run) per
+  [references/shared/testing-scope.md](references/shared/testing-scope.md).
+- After each flow, write its state to `<WORK>/STATE.md`: revisions, builds, affected areas covered
+  and remaining, flows done, verdicts, asset URLs, the comment id, what is pending. A compaction or
+  a restart then loses nothing, and the next flow starts by reading it.
 
 ## 10. Clean up
 
